@@ -756,7 +756,7 @@ mod round {
         let lead = team.m("lead");
         assert!(
             up.lines()
-                .any(|l| l.contains(&lead) && l.ends_with("started")),
+                .any(|l| l.contains(&lead) && l.ends_with("started  [timer]")),
             "{up}"
         );
         assert!(
