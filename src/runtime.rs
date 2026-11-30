@@ -234,8 +234,7 @@ fn append(outcomes: &mut BTreeMap<String, String>, id: &str, text: String) {
 }
 
 pub struct UpOutcome {
-    /// The team as a tree, each member with what happened to it, then the
-    /// plugin processes.
+    /// The team tree with each member’s start outcome and plugin processes.
     pub tree: String,
     /// Anything else to tell the person, after the tree.
     pub notes: Vec<String>,
@@ -765,7 +764,6 @@ fn start_members(
     // Whether this start has created a window yet.
     let mut any_window = false;
     let mut outcomes: BTreeMap<String, String> = BTreeMap::new();
-    let mut plugin_outcomes: Vec<(String, String)> = Vec::new();
     let mut failed = false;
     let mut started: Vec<Started> = Vec::new();
 
@@ -1094,7 +1092,6 @@ fn start_members(
             };
             if let Some(w) = tmux.window(&session, &window) {
                 if !w.dead {
-                    plugin_outcomes.push((name.clone(), "already running".into()));
                     continue;
                 }
                 let _ = tmux.kill_window(&session, &window);
@@ -1143,7 +1140,6 @@ fn start_members(
             }
             result?;
             any_window = true;
-            plugin_outcomes.push((name.clone(), "started".into()));
         }
     }
 
@@ -1423,16 +1419,24 @@ fn start_members(
         }
     }
 
-    let nodes = member_nodes(inst, v, |id| outcomes.get(id).cloned().unwrap_or_default());
-    let plugins: Vec<(String, Vec<String>, tree::Look)> = plugin_outcomes
-        .into_iter()
-        .map(|(name, o)| (name, vec![o], tree::Look::default()))
-        .collect();
+    let mut nodes = member_nodes(inst, v, |id| outcomes.get(id).cloned().unwrap_or_default());
+    if full {
+        for plugin in processes(inst, v, &tmux.windows(&session)) {
+            if let Some(node) = nodes
+                .iter_mut()
+                .find(|n| Some(&n.id) == plugin.member.as_ref())
+            {
+                if node.plugins.is_empty() {
+                    node.cols.push(String::new());
+                }
+                node.plugins.push(plugin.label());
+            }
+        }
+    }
     Ok(UpOutcome {
         tree: tree::render(
             &header(inst),
             &nodes,
-            &plugins,
             tree::colour_wanted(std::io::stdout().is_terminal()),
         ),
         notes,
@@ -1510,6 +1514,7 @@ fn member_nodes(
         let ids = inst.record.members_of(role_name);
         if ids.is_empty() {
             nodes.push(tree::Node {
+                plugins: Vec::new(),
                 id: role_name.clone(),
                 parent: parent_of(role),
                 cols: if inst.record.overrides.contains_key(role_name) {
@@ -1528,6 +1533,7 @@ fn member_nodes(
         }
         for id in ids {
             nodes.push(tree::Node {
+                plugins: Vec::new(),
                 cols: vec![
                     // Deletion also uses this topology when a choice no longer resolves.
                     // A stale choice must not hide the member's row.
@@ -3862,6 +3868,9 @@ pub struct Delivery {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct StatusRow {
+    /// Process labels on this member in the human-readable tree.
+    #[serde(skip)]
+    pub plugins: tree::Plugins,
     /// The local member or child team ID, a role with nothing created yet, or
     /// a plugin's name.
     pub name: String,
@@ -4130,6 +4139,7 @@ fn status_with_counts(
                 restricted_access: member.posture == Posture::Locked,
                 state: not_created(member),
                 rule: None,
+                plugins: Vec::new(),
                 activity: None,
                 remote_control_url: None,
                 detail: resolved.as_ref().err().cloned(),
@@ -4204,6 +4214,7 @@ fn status_with_counts(
             expected_running: false,
             start: member.start,
             rule: None,
+            plugins: Vec::new(),
             activity: None,
             remote_control_url: None,
             detail: None,
@@ -4402,13 +4413,15 @@ fn status_with_counts(
         }
         rows.push(row);
     }
-    for (name, plugin) in &v.team.plugins {
-        if plugin.process.is_none() {
-            continue;
+    for plugin in processes(inst, &v, &windows) {
+        if let Some(member) = rows
+            .iter_mut()
+            .find(|r| r.kind == "member" && r.member == plugin.member)
+        {
+            member.plugins.push(plugin.label());
         }
-        let window = format!("_{name}");
-        let mut row = StatusRow {
-            name: name.clone(),
+        let row = StatusRow {
+            name: plugin.name.into(),
             kind: "plugin",
             instance: inst.id.clone(),
             team: inst.record.team.clone(),
@@ -4423,11 +4436,12 @@ fn status_with_counts(
             parent: None,
             liveness: None,
             restricted_access: false,
-            state: "stopped".into(),
+            state: plugin.state.into(),
             rule: None,
+            plugins: Vec::new(),
             activity: None,
             remote_control_url: None,
-            detail: None,
+            detail: plugin.detail,
             vendor_version: None,
             delivery: None,
             input_unreadable: false,
@@ -4439,27 +4453,6 @@ fn status_with_counts(
             expected_running: false,
             start: false,
         };
-        if let Some(w) = windows.iter().find(|w| w.name == window) {
-            row.state = if w.dead {
-                "exited".into()
-            } else {
-                "alive".into()
-            };
-            let mut details = Vec::new();
-            if w.dead
-                && let Some(s) = w.dead_status
-            {
-                details.push(format!("status {s}"));
-            }
-            if !w.dead
-                && let Some(h) = health(&state.plugin_dir(name))
-            {
-                details.push(h);
-            }
-            if !details.is_empty() {
-                row.detail = Some(details.join(", "));
-            }
-        }
         rows.push(row);
     }
     if let Some(note) = bus_note
@@ -4506,6 +4499,7 @@ fn status_with_counts(
                     NOT_STARTING.into()
                 },
                 rule: None,
+                plugins: Vec::new(),
                 activity: None,
                 remote_control_url: None,
                 detail: None,
@@ -4572,6 +4566,7 @@ fn status_with_counts(
                 }
                 .into(),
                 rule: None,
+                plugins: Vec::new(),
                 activity: None,
                 remote_control_url: None,
                 detail: error.clone(),
@@ -4628,6 +4623,69 @@ fn printable(text: &str) -> String {
     text.chars().filter(|c| !c.is_control()).take(200).collect()
 }
 
+struct Process<'a> {
+    name: &'a str,
+    member: Option<String>,
+    state: &'static str,
+    detail: Option<String>,
+}
+
+impl Process<'_> {
+    fn label(&self) -> (String, tree::Tone) {
+        let fault = match (self.state, self.detail.as_deref()) {
+            ("alive", None | Some("ok")) => return (self.name.into(), tree::Tone::Faded),
+            ("alive", Some(detail)) => detail.into(),
+            (state, None | Some("ok")) => state.into(),
+            (state, Some(detail)) => format!("{state} ({detail})"),
+        };
+        (format!("{}: {fault}", self.name), tree::Tone::Alert)
+    }
+}
+
+/// Read each declared process once, targeting a kept member in this team.
+fn processes<'a>(
+    inst: &Instance,
+    v: &'a Validated,
+    windows: &[tmux::WindowInfo],
+) -> Vec<Process<'a>> {
+    let root = inst.record.kept_members().find(|(_, m)| {
+        v.team
+            .roles
+            .get(&m.role)
+            .is_some_and(|r| r.parent.is_none())
+    });
+    v.team
+        .plugins
+        .iter()
+        .filter(|(_, plugin)| plugin.process.is_some())
+        .map(|(name, plugin)| {
+            let member = plugin
+                .delivers_to
+                .as_ref()
+                .and_then(|role| inst.record.members_of(role).into_iter().next())
+                .or_else(|| root.map(|(id, _)| id.clone()));
+            let (state, detail) = match windows
+                .iter()
+                .find(|w| w.name.strip_prefix('_') == Some(name.as_str()))
+            {
+                Some(w) if w.dead => ("exited", w.dead_status.map(|s| format!("status {s}"))),
+                Some(_) => ("alive", health(&inst.state.plugin_dir(name))),
+                None => ("stopped", None),
+            };
+            Process {
+                name,
+                member,
+                state: if inst.record.stopping {
+                    "stopping"
+                } else {
+                    state
+                },
+                detail,
+            }
+        })
+        .collect()
+}
+
 /// A plugin's `health.json`: `{ok, at, detail}`.
 fn health(dir: &Path) -> Option<String> {
     let path = dir.join("health.json");
@@ -4653,7 +4711,7 @@ fn health(dir: &Path) -> Option<String> {
 }
 
 /// `brg status` as text: the team's tree with each member's vendor, model,
-/// state and details, then the plugin processes.
+/// state and details.
 /// The columns `status` and `status -i` show after a row's name: a
 /// member's vendor and model, state and details; a role with no member
 /// yet, `not created (start: <setting>)` and any chosen vendor/model; a plugin's state and detail.
@@ -4682,10 +4740,6 @@ pub fn status_cells(r: &StatusRow, short: bool) -> Vec<String> {
     let mut detail = Vec::new();
     if r.restricted_access {
         detail.push("restricted".to_string());
-    }
-    // A turn's topic leads; an idle member's would be its last one.
-    if matches!(r.state.as_str(), "working" | "blocked") {
-        detail.extend(r.activity.clone());
     }
     detail.extend(r.detail.clone());
     if let Some(unacked) = r.unacked.filter(|&n| n > 0) {
@@ -4740,12 +4794,7 @@ pub fn render_status_as(
     } else {
         rows
     };
-    let nodes = status_nodes_as(rows, short);
-    let plugins: Vec<(String, Vec<String>, tree::Look)> = rows
-        .iter()
-        .filter(|r| r.kind == "plugin" && r.parent.is_none())
-        .map(|r| (r.name.clone(), status_cells(r, short), status_look(r)))
-        .collect();
+    let nodes = status_nodes_as(rows.iter().filter(|r| r.kind != "plugin"), short);
     let names: BTreeMap<_, _> = rows
         .iter()
         .map(|r| {
@@ -4757,9 +4806,7 @@ pub fn render_status_as(
             (status_key(r), name)
         })
         .collect();
-    tree::render_named(header, &nodes, &plugins, colour, spin, short, |id| {
-        names[id].clone()
-    })
+    tree::render_named(header, &nodes, colour, spin, short, |id| names[id].clone())
 }
 
 /// A row's identity stays unique when local IDs repeat in different child teams.
@@ -4782,33 +4829,34 @@ pub fn status_name(row: &StatusRow) -> String {
 
 /// Qualified nodes shared by status ordering and both tree renderers.
 pub fn status_nodes(rows: &[StatusRow]) -> Vec<tree::Node> {
-    status_nodes_as(rows, false)
+    // JSON orders nested processes within the tree and root processes after it.
+    status_nodes_as(
+        rows.iter()
+            .filter(|r| r.kind != "plugin" || r.parent.is_some()),
+        false,
+    )
 }
 
-fn status_nodes_as(rows: &[StatusRow], short: bool) -> Vec<tree::Node> {
-    rows.iter()
-        .filter(|r| r.kind != "plugin" || r.parent.is_some())
-        .map(|r| tree::Node {
-            id: status_key(r),
-            parent: parent_key(r),
-            cols: {
-                let mut cols = status_cells(r, short);
-                if short && r.kind == "plugin" {
-                    cols.insert(0, String::new());
+fn status_nodes_as<'a>(rows: impl Iterator<Item = &'a StatusRow>, short: bool) -> Vec<tree::Node> {
+    rows.map(|r| tree::Node {
+        plugins: r.plugins.clone(),
+        id: status_key(r),
+        parent: parent_key(r),
+        cols: {
+            let mut cols = status_cells(r, short);
+            if short {
+                match r.kind {
+                    "member" | "team" => cols.swap(0, 1),
+                    "role" if !r.overrides.is_empty() => cols.swap(0, 1),
+                    "role" => {}
+                    _ => cols.insert(1, String::new()),
                 }
-                if short {
-                    match r.kind {
-                        "member" | "team" | "plugin" => cols.swap(0, 1),
-                        "role" if !r.overrides.is_empty() => cols.swap(0, 1),
-                        "role" => {}
-                        _ => cols.insert(1, String::new()),
-                    }
-                }
-                cols
-            },
-            look: status_look(r),
-        })
-        .collect()
+            }
+            cols
+        },
+        look: status_look(r),
+    })
+    .collect()
 }
 
 /// The [`status_key`] of a row's parent.
@@ -5848,6 +5896,7 @@ mod tests {
             restricted_access: false,
             state: "working".into(),
             rule: None,
+            plugins: Vec::new(),
             activity: Some("Review issues".into()),
             remote_control_url: None,
             detail: None,
@@ -5866,14 +5915,8 @@ mod tests {
         let cells = |r: &StatusRow, short| status_cells(r, short).join("|");
         let mut claude = row("claude", Some("opus"));
         claude.effort = Some("high".into());
-        assert_eq!(
-            cells(&claude, true),
-            "§ opus high|working|Review issues; 2 unacked"
-        );
-        assert_eq!(
-            cells(&claude, false),
-            "claude opus high|working|Review issues; 2 unacked"
-        );
+        assert_eq!(cells(&claude, true), "§ opus high|working|2 unacked");
+        assert_eq!(cells(&claude, false), "claude opus high|working|2 unacked");
         let codex = row("codex", None);
         assert!(cells(&codex, true).starts_with("Λ|"));
         // Working is one colour whatever the vendor: red is only for alerts.
@@ -5905,6 +5948,7 @@ mod tests {
             restricted_access: false,
             state: "idle".into(),
             rule: None,
+            plugins: Vec::new(),
             activity: None,
             remote_control_url: None,
             detail: None,
@@ -5951,6 +5995,7 @@ mod tests {
             restricted_access: false,
             state: state.into(),
             rule: None,
+            plugins: Vec::new(),
             activity: None,
             remote_control_url: None,
             detail: None,
@@ -6010,6 +6055,7 @@ mod tests {
                     restricted_access: false,
                     state: state.into(),
                     rule: None,
+                    plugins: Vec::new(),
                     activity: None,
                     remote_control_url: None,
                     detail: None,

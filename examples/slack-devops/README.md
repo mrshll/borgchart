@@ -93,8 +93,8 @@ private token file; `brg start slack-devops-k3f9` starts it again.
 After the plugin reports healthy, post “deploys are failing on main.” The
 triager should promote it and the lead should reply in its thread. Post
 “lunch?”; it should stay with the triager. A new reply in the deployment thread
-should also reach the triager. `brg status slack-devops-k3f9` shows the `slack`
-plugin alive, with both members idle between notices.
+should also reach the triager. `brg status slack-devops-k3f9` shows `[slack]` on the
+triager’s row, with both members idle between notices.
 
 To let the lead use vendor settings and more tools, leave out
 `restricted_access: true` locally. Anyone posting in the channel can then try to steer

@@ -1,6 +1,5 @@
 //! The team as a tree: a start and `brg status` print a team's header line,
-//! then each member under its parent with aligned columns, then the
-//! plugin processes.
+//! then each member under its parent with aligned columns.
 //!
 //! ```text
 //! oncall
@@ -20,6 +19,33 @@ pub struct Node {
     pub parent: Option<String>,
     pub cols: Vec<String>,
     pub look: Look,
+    pub plugins: Plugins,
+}
+
+/// Process labels in name order on their delivery member.
+pub type Plugins = Vec<(String, Tone)>;
+
+/// Pieces of the last cell, shared by plain text, ANSI and the live screen.
+pub fn detail_spans<'a>(
+    plugins: &'a [(String, Tone)],
+    detail: &'a str,
+    row_tone: Tone,
+) -> Vec<(&'a str, Tone)> {
+    let mut spans = Vec::new();
+    for (i, (label, tone)) in plugins.iter().enumerate() {
+        spans.push((if i == 0 { "[" } else { ", " }, Tone::Faded));
+        spans.push((label.as_str(), *tone));
+    }
+    if !plugins.is_empty() {
+        spans.push((if detail.is_empty() { "]" } else { "] " }, Tone::Faded));
+    }
+    let detail_tone = if row_tone == Tone::Alert {
+        Tone::Plain
+    } else {
+        Tone::Faded
+    };
+    spans.push((detail, detail_tone));
+    spans
 }
 
 /// How a line is drawn on a terminal. Piped output ignores it entirely, so
@@ -40,9 +66,7 @@ pub struct Look {
 
 impl Look {
     pub(crate) fn sorts_last(self) -> bool {
-        // Unmarked and stopping rows follow live rows. Healthy plugins are
-        // faded too, but carry the small live mark.
-        self.tone == Tone::Faded && self.mark != Some('·')
+        self.tone == Tone::Faded
     }
 }
 
@@ -266,6 +290,7 @@ fn painted(
     look: Look,
     state: usize,
     metadata: Option<usize>,
+    styled_detail: bool,
 ) -> String {
     let faded = fg(palette::FADED);
     let tone = ink(look.tone);
@@ -283,6 +308,10 @@ fn painted(
     }
     for (i, cell) in cells.enumerate() {
         let i = i + 1;
+        if styled_detail && i + 1 == row.len() {
+            line.push_str(cell);
+            continue;
+        }
         if i == state && look.tone == Tone::Alert {
             let body = cell.trim();
             // Separators and alignment stay outside the filled label.
@@ -309,16 +338,9 @@ fn painted(
     trimmed.to_string()
 }
 
-/// The team's tree, then one `plugin <name>` line per plugin process.
-pub fn render(
-    team: &str,
-    nodes: &[Node],
-    plugins: &[(String, Vec<String>, Look)],
-    colour: bool,
-) -> String {
-    render_named(team, nodes, plugins, colour, None, false, |id| {
-        id.to_string()
-    })
+/// The team's tree with plugin processes on their members.
+pub fn render(team: &str, nodes: &[Node], colour: bool) -> String {
+    render_named(team, nodes, colour, None, false, |id| id.to_string())
 }
 
 /// Render qualified tree keys with caller-provided display names.
@@ -326,7 +348,6 @@ pub fn render(
 pub fn render_named(
     team: &str,
     nodes: &[Node],
-    plugins: &[(String, Vec<String>, Look)],
     colour: bool,
     spin: Option<usize>,
     state_first: bool,
@@ -341,9 +362,7 @@ pub fn render_named(
     };
     // A mark slot only when some line carries a mark, on terminal layouts:
     // piped text stays exactly as it was.
-    let marked = terminal
-        && (nodes.iter().any(|n| n.look.mark.is_some())
-            || plugins.iter().any(|p| p.2.mark.is_some()));
+    let marked = terminal && nodes.iter().any(|n| n.look.mark.is_some());
     let mark = |look: &Look| {
         if marked {
             format!("{} ", state_mark(*look, spin).unwrap_or(' '))
@@ -357,6 +376,19 @@ pub fn render_named(
             let n = &nodes[*i];
             let mut row = vec![format!("{prefix}{}{}", mark(&n.look), name(&n.id))];
             row.extend(n.cols.iter().cloned());
+            if !n.plugins.is_empty() {
+                let detail = row.last_mut().unwrap();
+                *detail = detail_spans(&n.plugins, detail, n.look.tone)
+                    .into_iter()
+                    .map(|(text, tone)| {
+                        if colour {
+                            paint(text, &ink(tone))
+                        } else {
+                            text.to_owned()
+                        }
+                    })
+                    .collect();
+            }
             if terminal {
                 let state = if state_first || n.cols.len() == 1 {
                     1
@@ -390,38 +422,18 @@ pub fn render_named(
                 2
             };
             let metadata = (nodes[i].cols.len() > 1).then_some(if state_first { 2 } else { 1 });
-            out.push_str(&painted(&prefix, &row, nodes[i].look, state, metadata));
+            out.push_str(&painted(
+                &prefix,
+                &row,
+                nodes[i].look,
+                state,
+                metadata,
+                !nodes[i].plugins.is_empty(),
+            ));
             out.push('\n');
         }
     } else {
         for line in columns(&rows) {
-            out.push_str(&line);
-            out.push('\n');
-        }
-    }
-    let mut plugins: Vec<&(String, Vec<String>, Look)> = plugins.iter().collect();
-    if terminal {
-        // Stable: running plugins first, each group in its given order.
-        plugins.sort_by_key(|p| p.2.sorts_last());
-    }
-    let plugin_rows: Vec<Vec<String>> = plugins
-        .iter()
-        .map(|(name, cols, look)| {
-            let mut row = vec![format!("{}plugin {name}", mark(look))];
-            row.extend(cols.iter().cloned());
-            if terminal && let Some(cell) = row.get_mut(1) {
-                *cell = format!(" {cell} ");
-            }
-            row
-        })
-        .collect();
-    if colour {
-        for (row, (_, _, look)) in cells(&plugin_rows).into_iter().zip(plugins) {
-            out.push_str(&painted("", &row, *look, 1, None));
-            out.push('\n');
-        }
-    } else {
-        for line in columns(&plugin_rows) {
             out.push_str(&line);
             out.push('\n');
         }
@@ -438,6 +450,7 @@ mod tests {
             id: id.into(),
             parent: parent.map(String::from),
             cols: cols.iter().map(|c| c.to_string()).collect(),
+            plugins: Vec::new(),
             look: Look::default(),
         }
     }
@@ -470,34 +483,18 @@ mod tests {
     }
 
     #[test]
-    fn columns_align_and_plugins_follow() {
-        let nodes = [
-            node("lead", None, &["claude default", "idle", ""]),
-            node(
-                "helper",
-                Some("lead"),
-                &["codex o3", "stopped", "restricted"],
-            ),
-        ];
-        let plugins = [
-            (
-                "slackbot".to_string(),
-                vec!["alive".to_string(), "ok".into()],
-                Look::default(),
-            ),
-            (
-                "pager".to_string(),
-                vec!["stopped".to_string(), "".into()],
-                Look::default(),
-            ),
-        ];
+    fn plugin_details_keep_warnings_and_member_columns_aligned() {
+        let mut lead = node("lead", None, &["claude default", "idle", ""]);
+        lead.plugins.push(("feed".into(), Tone::Faded));
+        let mut helper = node(
+            "helper",
+            Some("lead"),
+            &["codex o3", "stopped", "restricted"],
+        );
+        helper.plugins.push(("pager: stopped".into(), Tone::Alert));
         assert_eq!(
-            render("team", &nodes, &plugins, false),
-            "team\n\
-             └─ lead      claude default  idle\n   \
-             └─ helper codex o3        stopped  restricted\n\
-             plugin slackbot alive    ok\n\
-             plugin pager    stopped\n"
+            render("team", &[lead, helper], false),
+            "team\n└─ lead      claude default  idle     [feed]\n   └─ helper codex o3        stopped  [pager: stopped] restricted\n"
         );
     }
 
@@ -564,8 +561,8 @@ mod tests {
             italic: true,
             ..look(None, Tone::Faded)
         };
-        let plain = render("team  team /t · folder /w", &nodes, &[], false);
-        let painted = render("team  team /t · folder /w", &nodes, &[], true);
+        let plain = render("team  team /t · folder /w", &nodes, false);
+        let painted = render("team  team /t · folder /w", &nodes, true);
         assert_ne!(painted, plain);
         assert!(
             painted.contains("\x1b[7m"),
@@ -591,7 +588,7 @@ mod tests {
         assert!(absent.contains(&format!("{}{ITALIC}  absent", fg(palette::FADED))));
         let mut team = node("copy", None, &["dev-team", "2 running", ""]);
         team.look = look(Some('◆'), Tone::Team);
-        let painted = render("team", &[team], &[], true);
+        let painted = render("team", &[team], true);
         assert!(painted.contains(&format!("{BOLD}{}◆ copy{RESET}", fg(palette::TEAM))));
         assert!(painted.contains(&format!("{} dev-team{RESET}", fg(palette::TEAM))));
         assert!(painted.contains("   2 running"));
@@ -619,11 +616,8 @@ mod tests {
                 italic: false,
             };
         }
-        let frame = |colour, spin| {
-            render_named("team", &nodes, &[], colour, spin, false, |id| {
-                id.to_string()
-            })
-        };
+        let frame =
+            |colour, spin| render_named("team", &nodes, colour, spin, false, |id| id.to_string());
         let still = frame(true, None);
         assert_eq!(frame(true, Some(0)), still.replace("● worker", "⠋ worker"));
         assert_eq!(frame(true, Some(1)), still.replace("● worker", "⠙ worker"));
@@ -632,7 +626,7 @@ mod tests {
             node.cols.swap(0, 1);
         }
         let monochrome =
-            |spin| render_named("team", &nodes, &[], false, spin, true, |id| id.to_string());
+            |spin| render_named("team", &nodes, false, spin, true, |id| id.to_string());
         assert_eq!(monochrome(Some(0)), monochrome(None));
     }
 }

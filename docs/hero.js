@@ -7,13 +7,11 @@
 // wakes. Then it starts again. It draws like a terminal: characters and
 // rows appear at once, and the block cursor blinks only while idle.
 //
-// The team side is simpler than `brg status` (no details column for
-// members, no refresh footer) but keeps its marks, tones, order and
+// The team side omits the refresh footer but keeps the marks, tones, order and
 // columns, from src/tree.rs and src/runtime.rs:
 //   marks, tones and spinner frames  src/tree.rs (state_mark, painted)
 //   which state gets which look      src/runtime.rs status_look
 //   columns and vendor marks         src/runtime.rs status_cells, vendor_mark
-//   root plugins after the tree      src/tree.rs render_named
 //   summary band                     src/runtime.rs summary_band
 //   spinner speed                    src/tui.rs SPIN_INTERVAL (500 ms)
 "use strict";
@@ -192,7 +190,6 @@
     kind: "child", name, template, children: [], get running() { return live(this.children); },
   });
   let top = []; // the team's top-level members
-  let plugin = null; // the Slack plugin's row, once started
 
   // src/runtime.rs status_look, for the states shown here.
   function look(node) {
@@ -236,12 +233,9 @@
     return span("faded", esc(prefix)) + span(tone, markBox(mark) + " " + esc(node.name)) +
       " ".repeat(W[0] - [...prefix].length - 2 - node.name.length) + "  " +
       span(lk.tone === "busy" ? tone : lk.tone === "faded" ? "faded" : "", esc(state)) +
-      " ".repeat(W[1] - state.length) + "   " + third;
+      " ".repeat(W[1] - state.length) + "   " + third +
+      (node.plugin ? span("faded", "  [" + esc(node.plugin) + "]") : "");
   }
-  // A healthy root plugin: the whole row recedes, below the tree.
-  const paintPlugin = (p) => span("faded", markBox("·") + " plugin " + esc(p.name) + "  alive" +
-    `<span class="model">   ${esc(p.detail)}</span>`);
-
   const rows = new Map();
   let spin = still ? null : 0;
   // Rows appear at once and move to their place in one step, as a
@@ -261,7 +255,6 @@
   function render() {
     const ordered = order(top, "", []);
     ordered.forEach(({ node, prefix }, i) => place(node, paintRow(node, prefix, spin), i));
-    if (plugin) place(plugin, paintPlugin(plugin), ordered.length);
     // src/runtime.rs summary_band: working, then idle.
     const members = ordered.map((o) => o.node).filter((n) => n.kind === "member");
     const working = members.filter((n) => n.state === "working").length;
@@ -305,7 +298,6 @@
     const lead = m("lead-q8m3", MODEL.lead, "idle");
     lead.children.push(m("coder-7k2m", MODEL.coder, "working"));
     top = [lead];
-    plugin = null;
     return lead;
   }
 
@@ -354,19 +346,13 @@
     await type(ONCALL[1]);
     await sleep(500);
     await command(`brg start ${TEAM}`);
-    plugin = { name: "slack", detail: "watching #ops-high" };
     const oncall = m("oncall-m5rt", MODEL.oncall);
+    oncall.plugin = "slack";
     await join(top, oncall, true);
     await sleep(1400);
     if (my !== run) return;
-    plugin.detail = "1 new in #ops-high";
-    render();
-    await sleep(700);
     oncall.state = "working";
     oncall.since = performance.now();
-    render();
-    await sleep(1400);
-    plugin.detail = "watching #ops-high";
     render();
     await sleep(2300);
   }
@@ -405,8 +391,7 @@
     const qa = childTeam("qa-x2b9", "qa");
     qa.children.push(m("lead-h4nw", MODEL.qaLead, "working"));
     lead.children.push(m("reviewer-p7xm", MODEL.reviewer, "idle"), qa);
-    top.push(m("oncall-m5rt", MODEL.oncall, "working"));
-    plugin = { name: "slack", detail: "1 new in #ops-high" };
+    top.push({ ...m("oncall-m5rt", MODEL.oncall, "working"), plugin: "slack" });
     render();
     for (const [node, row] of rows) if (node !== lead && node.name !== "coder-7k2m") row.classList.add("fresh");
   }

@@ -378,15 +378,15 @@ struct Section {
 
 impl Section {
     fn new(inst: Instance, header: String, rows: Vec<StatusRow>, all: bool) -> Self {
-        let rows = live_first(if all {
-            rows
-        } else {
-            runtime::hide_empty_roles(rows)
-        });
+        let tree_rows = rows
+            .iter()
+            .filter(|r| r.kind != "plugin")
+            .cloned()
+            .collect();
         let tree = if all {
-            rows.clone()
+            live_first(tree_rows)
         } else {
-            fold(rows.clone())
+            fold(runtime::hide_empty_roles(tree_rows))
         };
         Self {
             inst,
@@ -429,7 +429,7 @@ fn fold(rows: Vec<StatusRow>) -> Vec<StatusRow> {
     let mut kept = BTreeSet::new();
     for row in rows
         .iter()
-        .filter(|r| runtime::status_look(r).mark.is_some())
+        .filter(|r| runtime::status_look(r).mark.is_some() || !r.plugins.is_empty())
     {
         let mut key = runtime::status_key(row);
         while kept.insert(key.clone()) {
@@ -451,18 +451,12 @@ fn fold(rows: Vec<StatusRow>) -> Vec<StatusRow> {
                 .and_then(Option::as_deref)
                 .filter(|parent| parents.contains_key(*parent));
             if parent.is_none_or(|parent| kept.contains(parent)) {
-                // Top-level plugins sit outside the tree, including their fold.
-                let kind = if row.kind == "plugin" && row.parent.is_none() {
-                    "plugin"
-                } else {
-                    "fold"
-                };
-                groups.entry((parent, kind)).or_default().push(row);
+                groups.entry(parent).or_default().push(row);
             }
         }
     }
-    visible.extend(groups.into_iter().map(|((parent, kind), rows)| StatusRow {
-        kind,
+    visible.extend(groups.into_iter().map(|(parent, rows)| StatusRow {
+        kind: "fold",
         // The reserved instance keeps each group's key stable and sorts it last.
         instance: FOLD_INSTANCE.into(),
         name: parent.unwrap_or_default().into(),
@@ -491,7 +485,6 @@ fn fold_label(rows: &[StatusRow]) -> String {
             ("member", runtime::STOPPED) => (0, "stopped"),
             ("member", runtime::NOT_STARTED) => (1, "not started"),
             ("team", runtime::STOPPED) => (2, "stopped team"),
-            ("plugin", runtime::STOPPED) => (3, "stopped plugin"),
             ("role", "on demand") => (4, "on demand"),
             ("role", "not created") => (5, "not created"),
             _ => (6, state),
@@ -501,11 +494,7 @@ fn fold_label(rows: &[StatusRow]) -> String {
     counts
         .into_iter()
         .map(|((order, label), count)| {
-            let suffix = if count > 1 && matches!(order, 2 | 3) {
-                "s"
-            } else {
-                ""
-            };
+            let suffix = if count > 1 && order == 2 { "s" } else { "" };
             format!("{count} {label}{suffix}")
         })
         .collect::<Vec<_>>()
@@ -516,22 +505,11 @@ fn fold_label(rows: &[StatusRow]) -> String {
 /// terminal, siblings that are not running after the ones that are.
 fn live_first(rows: Vec<StatusRow>) -> Vec<StatusRow> {
     let nodes = runtime::status_nodes(&rows);
-    let mut slots: Vec<Option<StatusRow>> = rows.into_iter().map(Some).collect();
-    let mut keyed: BTreeMap<String, usize> = BTreeMap::new();
-    for (i, row) in slots.iter().enumerate() {
-        if let Some(row) = row {
-            keyed.insert(runtime::status_key(row), i);
-        }
-    }
-    let mut out: Vec<StatusRow> = tree::order_live_first(&nodes)
+    let mut rows: Vec<_> = rows.into_iter().map(Some).collect();
+    tree::order_live_first(&nodes)
         .into_iter()
-        .filter_map(|(i, _)| keyed.get(&nodes[i].id).and_then(|&r| slots[r].take()))
-        .collect();
-    // Top-level plugins have no node: running ones first, as `brg status`.
-    let mut rest: Vec<StatusRow> = slots.into_iter().flatten().collect();
-    rest.sort_by_key(|r| runtime::status_look(r).sorts_last());
-    out.extend(rest);
-    out
+        .map(|(i, _)| rows[i].take().unwrap())
+        .collect()
 }
 
 /// A screen line by what it shows: its team and, unless it is the
@@ -776,13 +754,12 @@ fn draw(
                     },
                 ),
                 // What a person must do next stays readable.
-                Cell::from(detail).style(
-                    if r.is_some_and(|r| runtime::status_look(r).tone == tree::Tone::Alert) {
-                        Style::default()
-                    } else {
-                        faded
-                    },
-                ),
+                Cell::from(Line::from(r.map_or_else(Vec::new, |r| {
+                    tree::detail_spans(&r.plugins, &detail, runtime::status_look(r).tone)
+                        .into_iter()
+                        .map(|(text, tone)| Span::styled(text.to_owned(), tone_style(tone, colour)))
+                        .collect()
+                }))),
             ]);
             if r.is_some_and(|r| runtime::status_look(r).tone == tree::Tone::Faded) {
                 row.style(faded)
@@ -1069,6 +1046,7 @@ mod tests {
                 restricted_access: false,
                 state: "working".into(),
                 rule: None,
+                plugins: Vec::new(),
                 activity: None,
                 remote_control_url: None,
                 detail: None,
@@ -1110,6 +1088,7 @@ mod tests {
             restricted_access: false,
             state: crate::runtime::ON_DEMAND.into(),
             rule: None,
+            plugins: Vec::new(),
             activity: None,
             remote_control_url: None,
             detail: None,
@@ -1714,7 +1693,6 @@ mod fold_tests {
             worker,
             status(build, "worker-b", busy, "member", "stopped"),
             status(build, "worker-c", busy, "member", "not started"),
-            status(build, "clock", Some(build), "plugin", "stopped"),
             status(
                 archive,
                 "archive",
@@ -1730,13 +1708,9 @@ mod fold_tests {
                 "member",
                 "stopped",
             ),
-            status(archive, "timer", Some(archive), "plugin", "stopped"),
             reviewer,
             status("demo", "planner", lead, "role", "not created (start: true)"),
             scout,
-            status("demo", "mail", None, "plugin", "stopped"),
-            status("demo", "queue", None, "plugin", "stopped"),
-            status("demo", "github", None, "plugin", "alive"),
         ]
     }
 
@@ -1793,37 +1767,43 @@ mod fold_tests {
         let screen = watch_frame(&section(fixture(), false), false, false);
         for line in [
             "│└─ · lead-root",
-            "│   │  │  └─ ▸ 2 stopped · 1 not started",
-            "│   │  └─ ▸ 1 stopped plugin",
+            "│   │     └─ ▸ 2 stopped · 1 not started",
             "│   └─ ▸ 1 stopped team · 1 on demand · 1 not created",
             "3 unacked",
         ] {
             assert!(screen.contains(line), "missing {line:?}:\n{screen}");
         }
-        assert!(
-            screen
-                .lines()
-                .zip(screen.lines().skip(1))
-                .any(|(healthy, fold)| {
-                    healthy.starts_with("│· plugin github")
-                        && fold.starts_with("│▸ 2 stopped plugins")
-                }),
-            "{screen}"
-        );
         for hidden in [
-            "worker-a", "worker-b", "worker-c", "clock", "archive", "exporter", "timer",
-            "reviewer", "planner", "scout", "mail", "queue",
+            "worker-a", "worker-b", "worker-c", "archive", "exporter", "reviewer", "planner",
+            "scout",
         ] {
             assert!(!screen.contains(hidden), "visible {hidden:?}:\n{screen}");
         }
         let mut rows = fixture();
         rows.push(status("demo", "spare-root", None, "member", "stopped"));
         let screen = watch_frame(&section(rows, false), false, false);
-        for line in ["│└─ ▸ 1 stopped", "│▸ 2 stopped plugins"] {
+        let line = "│└─ ▸ 1 stopped";
+        assert!(
+            screen
+                .lines()
+                .any(|row| row.trim_end_matches('│').trim_end() == line),
+            "{screen}"
+        );
+    }
+
+    #[test]
+    fn watch_keeps_a_stopped_delivery_member_visible_with_its_plugin_fault() {
+        let mut rows = fixture();
+        let member = rows.iter_mut().find(|r| r.name == "lead-archive").unwrap();
+        member
+            .plugins
+            .push(("clock: stopped".into(), tree::Tone::Alert));
+        for all in [false, true] {
+            let screen = watch_frame(&section(rows.clone(), all), false, all);
             assert!(
                 screen
                     .lines()
-                    .any(|row| row.trim_end_matches('│').trim_end() == line),
+                    .any(|line| line.contains("lead-archive") && line.contains("[clock: stopped]")),
                 "{screen}"
             );
         }
@@ -1833,10 +1813,6 @@ mod fold_tests {
     fn fold_keeps_marked_rows_and_their_path_through_a_stopped_team() {
         let marked = |kind, state| status("demo", "marked", Some("lead-root"), kind, state);
         let member = |state| marked("member", state);
-        let plugin = |detail: &str| StatusRow {
-            detail: Some(detail.into()),
-            ..marked("plugin", "alive")
-        };
         let delivery = serde_json::from_value(serde_json::json!({
             "outcome": "blocked", "reason": "input busy", "at": "2026-01-01T00:00:00Z",
             "id": "m1", "incarnation": "example"
@@ -1855,9 +1831,6 @@ mod fold_tests {
             (expected_running, '!'),
             (undelivered, '!'),
             (unreadable_input, '!'),
-            (plugin("error: unavailable"), '!'),
-            (plugin("stale (600s since last report)"), '!'),
-            (plugin("ok"), '·'),
             (member("stopping"), '◌'),
             (member("unknown"), '◌'),
             (marked("team", "unreadable"), '◌'),
@@ -1968,45 +1941,42 @@ mod fold_tests {
         rows.push(row("demo", "spare-abcd", Some("lead-root")));
         let mut stopped = rows.clone();
         stopped.last_mut().unwrap().state = runtime::STOPPED.into();
-        for label in ["1 stopped team", "plugin github"] {
-            let mut sections = vec![section(rows.clone(), false)];
-            let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
-            let frame = watch_frame(&sections[0], false, false);
-            let before = frame.lines().position(|l| l.contains(label)).unwrap();
-            // Rows start below the two-line band and the border.
-            let mut selection = TableState::default().with_selected(Some(before - 3));
-            replace_sections(
-                vec![section(stopped.clone(), false)],
+        let label = "1 stopped team";
+        let mut sections = vec![section(rows.clone(), false)];
+        let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+        let frame = watch_frame(&sections[0], false, false);
+        let before = frame.lines().position(|l| l.contains(label)).unwrap();
+        // Rows start below the two-line band and the border.
+        let mut selection = TableState::default().with_selected(Some(before - 3));
+        replace_sections(
+            vec![section(stopped.clone(), false)],
+            false,
+            &mut sections,
+            &mut selection,
+        );
+        let screen = paint(&mut terminal, |frame| {
+            draw(
+                frame,
+                "demo",
+                &sections,
                 false,
-                &mut sections,
                 &mut selection,
+                "",
+                None,
+                true,
+                None,
+                false,
             );
-            let screen = paint(&mut terminal, |frame| {
-                draw(
-                    frame,
-                    "demo",
-                    &sections,
-                    false,
-                    &mut selection,
-                    "",
-                    None,
-                    true,
-                    None,
-                    false,
-                );
-            });
-            let after = screen
-                .lines()
-                .position(|l| l.starts_with("│> ") && l.contains(label))
-                .unwrap_or_else(|| panic!("{screen}"));
-            assert_eq!(after + 1, before, "{screen}");
-            if label == "1 stopped team" {
-                let line = screen.lines().nth(after).unwrap();
-                assert!(line.contains("▸ 1 stopped · 1 stopped team"), "{line}");
-                let x = line.chars().position(|c| c == '▸').unwrap() + 2;
-                let cell = &terminal.backend().buffer()[(x as u16, after as u16)];
-                assert!(cell.modifier.contains(Modifier::REVERSED));
-            }
-        }
+        });
+        let after = screen
+            .lines()
+            .position(|l| l.starts_with("│> ") && l.contains(label))
+            .unwrap_or_else(|| panic!("{screen}"));
+        assert_eq!(after + 1, before, "{screen}");
+        let line = screen.lines().nth(after).unwrap();
+        assert!(line.contains("▸ 1 stopped · 1 stopped team"), "{line}");
+        let x = line.chars().position(|c| c == '▸').unwrap() + 2;
+        let cell = &terminal.backend().buffer()[(x as u16, after as u16)];
+        assert!(cell.modifier.contains(Modifier::REVERSED));
     }
 }
