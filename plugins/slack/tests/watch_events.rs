@@ -533,7 +533,7 @@ fn skipped_self_mentions_cannot_block_unmentioned_posts_or_thread_replies() {
         let mut mentioned = event(1);
         mentioned["payload"]["event"]["text"] = json!(" <@U0000BOT|helper> help");
         let mut reply = event(3);
-        reply["payload"]["event"]["text"] = json!("<@U0000BOT> help");
+        reply["payload"]["event"]["text"] = json!("please <@U0000BOT> help");
         reply["payload"]["event"]["thread_ts"] = json!(old_thread());
         let mut unmentioned_reply = event(4);
         unmentioned_reply["payload"]["event"]["thread_ts"] = json!(old_thread());

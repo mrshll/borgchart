@@ -33,7 +33,7 @@ fn record(h: &Harness, event: &Value, age: u64, state: &str) {
 }
 
 #[test]
-fn leading_mention_is_journaled_before_ack_delivered_once_and_reacted_to() {
+fn mention_is_journaled_before_ack_delivered_once_and_reacted_to() {
     use std::os::unix::fs::PermissionsExt;
     let mut h = Harness::new();
     h.env.remove("SLACK_CHANNEL_ID");
@@ -77,6 +77,26 @@ fn leading_mention_is_journaled_before_ack_delivered_once_and_reacted_to() {
 }
 
 #[test]
+fn a_mention_after_other_text_is_a_request() {
+    let h = Harness::new();
+    let mut event = mention(0);
+    event["payload"]["event"]["text"] = json!("thanks! <@U0000BOT> also check the cache");
+    listen(&h, vec![vec![event.clone()]]);
+    let sends = h.sends();
+    assert_eq!(sends.len(), 1);
+    assert!(
+        sends[0]
+            .last()
+            .unwrap()
+            .contains("thanks! <@U0000BOT> also check the cache")
+    );
+    assert_eq!(
+        h.state(&format!("req-{}.json", id(&event)))["state"],
+        "sent"
+    );
+}
+
+#[test]
 fn ineligible_envelopes_are_acknowledged_without_requests_or_writes() {
     let h = Harness::new();
     let mut events = vec![];
@@ -84,7 +104,6 @@ fn ineligible_envelopes_are_acknowledged_without_requests_or_writes() {
         ("user", json!("U0000OTHER")),
         ("bot_id", json!("B0000OTHER")),
         ("subtype", json!("message_changed")),
-        ("text", json!("ask <@U0000BOT> tomorrow")),
         ("text", json!("<@U0000BOTOTHER> hello")),
         ("type", json!("message")),
         ("channel", json!("../bad")),

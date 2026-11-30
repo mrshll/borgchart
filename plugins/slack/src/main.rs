@@ -21,7 +21,7 @@ enum Action {
         #[arg(long)]
         once: bool,
     },
-    /// Listen for allow-listed leading mentions over Socket Mode
+    /// Listen for allow-listed mentions over Socket Mode
     Mentions {
         #[arg(long)]
         once: bool,

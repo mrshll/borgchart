@@ -70,7 +70,7 @@ pub fn allowed(message: &Value, own: &BTreeSet<String>, allow: &BTreeSet<String>
     if var("SLACK_SKIP_MENTIONS") == "true"
         && own
             .iter()
-            .any(|id| leading_mention(message["text"].as_str().unwrap_or(""), id))
+            .any(|id| mentions(message["text"].as_str().unwrap_or(""), id))
     {
         return false;
     }
@@ -281,9 +281,8 @@ pub fn promotion_notice(target: &str, sender: &str, ts: &str, reason: &str) -> R
     ))
 }
 
-pub fn leading_mention(text: &str, bot: &str) -> bool {
-    let text = text.trim_start();
-    text.starts_with(&format!("<@{bot}>")) || text.starts_with(&format!("<@{bot}|"))
+pub fn mentions(text: &str, bot: &str) -> bool {
+    text.contains(&format!("<@{bot}>")) || text.contains(&format!("<@{bot}|"))
 }
 
 fn field(message: &Value, key: &str) -> String {
