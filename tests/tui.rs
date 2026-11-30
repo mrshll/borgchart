@@ -125,7 +125,9 @@ fn status_i_attaches_detaches_and_quits() {
                     // `brg attach <team>/<beta's member>`
                     && l.contains("brg attach team-")
                     && l.contains("/beta-")
-            }) && s.contains("plugin watcher")
+            }) && s
+                .lines()
+                .any(|line| line.contains("alpha") && line.contains("[watcher]"))
         },
         dump,
     );
@@ -220,9 +222,8 @@ fn status_i_attaches_detaches_and_quits() {
             && !s.contains("▸ 1 stopped")
     };
     assert!(folded(), "{}", dump());
-    // Select the plugin's row, below the fold line: the selection
-    // stays on it as rows come and go.
-    tmux(&private, &outer, &["send-keys", "-t", "=o:", "j", "j"]);
+    // Select the delivery member. Its row stays selected as the tree expands.
+    tmux(&private, &outer, &["send-keys", "-t", "=o:", "k"]);
     let selected = || {
         screen()
             .lines()
@@ -231,7 +232,7 @@ fn status_i_attaches_detaches_and_quits() {
             .to_string()
     };
     wait(
-        "the plugin's row selected",
+        "the watcher’s delivery member selected",
         || selected().contains("watcher"),
         dump,
     );
@@ -249,7 +250,7 @@ fn status_i_attaches_detaches_and_quits() {
     );
     assert!(selected().contains("watcher"), "{}", dump());
 
-    tmux(&private, &outer, &["send-keys", "-t", "=o:", "k"]);
+    tmux(&private, &outer, &["send-keys", "-t", "=o:", "j", "j"]);
     wait(
         "the fold line selected",
         || selected().contains("▸ 1 stopped"),

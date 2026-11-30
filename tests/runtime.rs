@@ -417,7 +417,6 @@ fn up_status_send_logs_down() {
     assert!(stdout(&logs).contains("hello there"), "{}", stdout(&logs));
 
     let table = env.brg(&["status"]);
-    // The team's tree under its header line, then plugin processes.
     let text = stdout(&table);
     let inst = env.instance().unwrap();
     assert!(text.starts_with(&format!("{inst}  template ")), "{text}");
@@ -428,7 +427,10 @@ fn up_status_send_logs_down() {
             .starts_with(&format!("├─ {}", env.m("alpha"))),
         "{text}"
     );
-    assert!(text.contains("\nplugin "), "{text}");
+    assert!(
+        text.lines().nth(1).unwrap().contains("[pager] restricted"),
+        "{text}"
+    );
 
     let out = env.brg(&["start", "gamma"]);
     assert!(out.status.success());
@@ -449,6 +451,107 @@ fn up_status_send_logs_down() {
 }
 
 #[test]
+fn plugin_fault_follows_its_delivery_member() {
+    let env = Env::new();
+    let template = fs::read_to_string(env.path("team/template.yaml")).unwrap();
+    env.write(
+        "team/template.yaml",
+        &template
+            .replace("delivers_to: alpha", "delivers_to: beta")
+            .replace(
+                "roles:\n",
+                "  clock: {process: [sleep, '600'], delivers_to: beta}\nroles:\n",
+            ),
+    );
+    env.script("team/plugins/pager/watch.sh", "#!/bin/sh\nprintf '{\"ok\":false,\"detail\":\"offline\"}' > \"$BORGCHART_STATE_DIR/health.json\"\nexec sleep 600\n");
+    env.up();
+    let text = stdout(&env.brg(&["status"]));
+    assert_eq!(
+        text.lines().count(),
+        4,
+        "header and three tree entries:\n{text}"
+    );
+    assert!(
+        text.lines().any(|line| line.contains(&env.m("beta"))
+            && line.ends_with("[clock, pager: error: offline]")),
+        "{text}"
+    );
+}
+
+#[test]
+fn process_without_delivery_role_appears_on_root_at_create_and_status() {
+    let env = Env::new();
+    env.write(
+        "team/template.yaml",
+        r#"plugins:
+  pager: {process: [sleep, '600']}
+  clock: {process: [sleep, '600'], delivers_to: gamma}
+  commands: {actions: {read: cat}}
+roles:
+  alpha: {prompt: alpha.md}
+  gamma: {prompt: gamma.md, start: false}
+"#,
+    );
+    let created = env.brg(&["start"]);
+    assert!(
+        created.status.success(),
+        "{}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+    let status = stdout(&env.brg(&["status"]));
+    for text in [stdout(&created), status] {
+        assert!(
+            text.lines()
+                .any(|line| line.contains(&env.m("alpha")) && line.contains("[clock, pager]")),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn process_remains_visible_when_no_member_has_been_created() {
+    let env = Env::new();
+    env.write("team/template.yaml", "plugins:\n  clock: {process: [sleep, '600'], delivers_to: gamma}\nroles:\n  gamma: {prompt: gamma.md, start: false}\n");
+    let created = env.brg(&["start"]);
+    assert!(
+        created.status.success(),
+        "{}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+    for text in [stdout(&env.brg(&["status"])), stdout(&created)] {
+        assert!(
+            text.lines().any(|line| line.contains("plugin clock")),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn restarting_a_process_does_not_report_stale_health_from_its_previous_run() {
+    let env = Env::new();
+    env.script("team/plugins/pager/watch.sh", "#!/bin/sh\nexec sleep 600\n");
+    env.up();
+    assert!(env.brg(&["stop"]).status.success());
+    let health = env.path(&format!(
+        "state/{}/plugins/pager/health.json",
+        env.instance().unwrap()
+    ));
+    fs::write(&health, r#"{"ok": true}"#).unwrap();
+    fs::File::open(&health)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
+    let started = env.brg(&["start"]);
+    assert!(started.status.success());
+    let text = stdout(&started);
+    assert!(
+        text.lines()
+            .any(|line| line.contains(&env.m("alpha")) && line.ends_with("[pager]")),
+        "{text}"
+    );
+}
+
+#[test]
 fn up_twice_is_harmless() {
     let env = Env::new();
     env.up();
@@ -458,7 +561,7 @@ fn up_twice_is_harmless() {
         stdout(&out)
             .lines()
             .any(|l| l.contains(&format!(" {} ", env.m("alpha")))
-                && l.ends_with("  already running")),
+                && l.ends_with("  already running  [pager]")),
         "{}",
         stdout(&out)
     );

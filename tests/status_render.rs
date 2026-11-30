@@ -20,6 +20,8 @@ fn member(name: &str, parent: Option<&str>) -> StatusRow {
         restricted_access: false,
         state: "working".into(),
         rule: None,
+        plugins: Vec::new(),
+        plugin_member: None,
         activity: None,
         remote_control_url: None,
         detail: None,
@@ -38,55 +40,44 @@ fn member(name: &str, parent: Option<&str>) -> StatusRow {
 }
 
 #[test]
-fn healthy_plugins_recede_without_sorting_behind_stopped_plugins() {
-    use borgchart::tree::{alert_chip, ink_text, palette};
-
-    for parent in [None, Some("lead")] {
-        let plugin = |name, state: &str, detail: &str| StatusRow {
-            kind: "plugin",
-            state: state.into(),
-            detail: Some(detail.into()),
-            ..member(name, parent)
-        };
-        let rows = [
-            member("lead", None),
-            plugin("archive", "stopped", ""),
-            plugin("feed", "alive", "listening"),
-            plugin("queue", "alive", "error reading queue"),
-        ];
-        let text = runtime::render_status_as("harbor", &rows, true, true, None);
-        for cell in ["· plugin feed", "  alive", "  listening"] {
-            assert!(
-                text.contains(&ink_text(cell, palette::FADED, false)),
-                "{text:?}"
-            );
-        }
-        let error = text.lines().find(|l| l.contains("! plugin queue")).unwrap();
-        assert!(error.contains(&alert_chip("alive")));
-        assert!(text.find("plugin feed").unwrap() < text.find("plugin archive").unwrap());
-    }
+fn a_plugin_fault_stands_out_beside_healthy_processes_and_member_warnings() {
+    use borgchart::tree::{Tone, ink_text, palette};
+    let mut lead = member("lead", None);
+    lead.plugins = vec![
+        ("feed".into(), Tone::Faded),
+        ("queue: exited".into(), Tone::Alert),
+    ];
+    lead.restricted_access = true;
+    lead.activity = Some("Session topic".into());
+    let rows = [lead];
+    let plain = runtime::render_status_as("harbor", &rows, false, false, None);
+    assert!(
+        plain.ends_with("[feed, queue: exited] restricted\n"),
+        "{plain}"
+    );
+    let text = runtime::render_status_as("harbor", &rows, true, true, None);
+    assert!(text.contains(&ink_text("feed", palette::FADED, false)));
+    assert!(text.contains(&ink_text("queue: exited", palette::ALERT, true)));
 }
 
 #[test]
-fn nested_plugin_errors_highlight_the_state_instead_of_the_detail() {
-    let rows = [
-        member("lead", None),
-        StatusRow {
-            kind: "plugin",
-            vendor: None,
-            model: None,
-            state: "alive".into(),
-            detail: Some("error: cannot reach the feed".into()),
-            ..member("feed", Some("lead"))
-        },
-    ];
-    let text = runtime::render_status_as("harbor", &rows, true, true, None);
-    let plugin = text
-        .lines()
-        .find(|line| line.contains("plugin feed"))
-        .unwrap();
-    assert!(plugin.contains("\x1b[7m alive \x1b[0m"), "{plugin:?}");
-    assert!(!plugin.contains("\x1b[7m error: cannot reach the feed \x1b[0m"));
+fn a_stopped_team_displays_its_stopped_process_in_quiet_ink() {
+    use borgchart::tree::{ink_text, palette};
+    let mut lead = member("lead", None);
+    lead.state = "stopped".into();
+    let timer = StatusRow {
+        name: "timer".into(),
+        kind: "plugin",
+        member: None,
+        plugin_member: Some(lead.name.clone()),
+        ..lead.clone()
+    };
+    let shown = runtime::render_status_as("harbor", &[lead, timer], true, true, None);
+    assert!(
+        shown.lines().any(|line| line.contains("lead")
+            && line.contains(&ink_text("timer: stopped", palette::FADED, false))),
+        "{shown:?}"
+    );
 }
 
 #[test]

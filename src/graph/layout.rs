@@ -834,6 +834,8 @@ pub(crate) mod tests {
             restricted_access: false,
             state: "idle".into(),
             rule: None,
+            plugins: Vec::new(),
+            plugin_member: None,
             activity: None,
             remote_control_url: None,
             detail: None,
