@@ -21,6 +21,7 @@ fn member(name: &str, parent: Option<&str>) -> StatusRow {
         state: "working".into(),
         rule: None,
         plugins: Vec::new(),
+        plugin_member: None,
         activity: None,
         remote_control_url: None,
         detail: None,
@@ -44,19 +45,39 @@ fn a_plugin_fault_stands_out_beside_healthy_processes_and_member_warnings() {
     let mut lead = member("lead", None);
     lead.plugins = vec![
         ("feed".into(), Tone::Faded),
-        ("queue: stopped".into(), Tone::Alert),
+        ("queue: exited".into(), Tone::Alert),
     ];
     lead.restricted_access = true;
     lead.activity = Some("Session topic".into());
     let rows = [lead];
     let plain = runtime::render_status_as("harbor", &rows, false, false, None);
     assert!(
-        plain.ends_with("[feed, queue: stopped] restricted\n"),
+        plain.ends_with("[feed, queue: exited] restricted\n"),
         "{plain}"
     );
     let text = runtime::render_status_as("harbor", &rows, true, true, None);
     assert!(text.contains(&ink_text("feed", palette::FADED, false)));
-    assert!(text.contains(&ink_text("queue: stopped", palette::ALERT, true)));
+    assert!(text.contains(&ink_text("queue: exited", palette::ALERT, true)));
+}
+
+#[test]
+fn a_stopped_team_displays_its_stopped_process_in_quiet_ink() {
+    use borgchart::tree::{ink_text, palette};
+    let mut lead = member("lead", None);
+    lead.state = "stopped".into();
+    let timer = StatusRow {
+        name: "timer".into(),
+        kind: "plugin",
+        member: None,
+        plugin_member: Some(lead.name.clone()),
+        ..lead.clone()
+    };
+    let shown = runtime::render_status_as("harbor", &[lead, timer], true, true, None);
+    assert!(
+        shown.lines().any(|line| line.contains("lead")
+            && line.contains(&ink_text("timer: stopped", palette::FADED, false))),
+        "{shown:?}"
+    );
 }
 
 #[test]

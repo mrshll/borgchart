@@ -66,7 +66,7 @@ pub struct Look {
 
 impl Look {
     pub(crate) fn sorts_last(self) -> bool {
-        self.tone == Tone::Faded
+        self.tone == Tone::Faded && self.mark != Some('·')
     }
 }
 

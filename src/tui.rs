@@ -378,11 +378,7 @@ struct Section {
 
 impl Section {
     fn new(inst: Instance, header: String, rows: Vec<StatusRow>, all: bool) -> Self {
-        let tree_rows = rows
-            .iter()
-            .filter(|r| r.kind != "plugin")
-            .cloned()
-            .collect();
+        let tree_rows = runtime::display_rows(&rows);
         let tree = if all {
             live_first(tree_rows)
         } else {
@@ -427,10 +423,11 @@ fn fold(rows: Vec<StatusRow>) -> Vec<StatusRow> {
         .map(|node| (node.id, node.parent))
         .collect();
     let mut kept = BTreeSet::new();
-    for row in rows
-        .iter()
-        .filter(|r| runtime::status_look(r).mark.is_some() || !r.plugins.is_empty())
-    {
+    for row in rows.iter().filter(|r| {
+        runtime::status_look(r).mark.is_some()
+            || r.kind == "plugin"
+            || r.plugins.iter().any(|(_, tone)| *tone == tree::Tone::Alert)
+    }) {
         let mut key = runtime::status_key(row);
         while kept.insert(key.clone()) {
             let Some(Some(parent)) = parents.get(&key) else {
@@ -683,15 +680,10 @@ fn draw(
                 runtime::status_name(r)
             );
             let mut cols = runtime::status_cells(r, true);
-            match r.kind {
-                "member" | "team" => {}
-                // A role with no kept member shows its creation state.
-                "role" if r.overrides.is_empty() => {
-                    cols.insert(0, String::new());
-                    cols.push(String::new());
-                }
-                "role" => {}
-                _ => cols.insert(0, String::new()),
+            // An empty role without choices only has its creation state.
+            if cols.len() == 1 {
+                cols.insert(0, String::new());
+                cols.push(String::new());
             }
             let [vendor, state, detail] = <[String; 3]>::try_from(cols).unwrap_or_default();
             let state = format!(" {state} ");
@@ -1047,6 +1039,7 @@ mod tests {
                 state: "working".into(),
                 rule: None,
                 plugins: Vec::new(),
+                plugin_member: None,
                 activity: None,
                 remote_control_url: None,
                 detail: None,
@@ -1089,6 +1082,7 @@ mod tests {
             state: crate::runtime::ON_DEMAND.into(),
             rule: None,
             plugins: Vec::new(),
+            plugin_member: None,
             activity: None,
             remote_control_url: None,
             detail: None,
@@ -1792,18 +1786,50 @@ mod fold_tests {
     }
 
     #[test]
-    fn watch_keeps_a_stopped_delivery_member_visible_with_its_plugin_fault() {
-        let mut rows = fixture();
-        let member = rows.iter_mut().find(|r| r.name == "lead-archive").unwrap();
-        member
-            .plugins
-            .push(("clock: stopped".into(), tree::Tone::Alert));
+    fn a_process_without_members_keeps_its_watch_row_even_when_stopped() {
+        let rows = vec![status("demo", "clock", None, "plugin", "stopped")];
         for all in [false, true] {
             let screen = watch_frame(&section(rows.clone(), all), false, all);
             assert!(
                 screen
                     .lines()
-                    .any(|line| line.contains("lead-archive") && line.contains("[clock: stopped]")),
+                    .any(|line| line.contains("plugin clock") && line.contains("stopped")),
+                "{screen}"
+            );
+        }
+    }
+
+    #[test]
+    fn watch_folds_stopped_members_with_quiet_plugins() {
+        let mut rows = fixture();
+        let member = rows.iter_mut().find(|r| r.name == "lead-archive").unwrap();
+        member
+            .plugins
+            .push(("clock: stopped".into(), tree::Tone::Faded));
+        let folded = watch_frame(&section(rows.clone(), false), false, false);
+        assert!(!folded.contains("lead-archive"), "{folded}");
+        let expanded = watch_frame(&section(rows, true), false, true);
+        assert!(
+            expanded
+                .lines()
+                .any(|line| line.contains("lead-archive") && line.contains("[clock: stopped]")),
+            "{expanded}"
+        );
+    }
+
+    #[test]
+    fn watch_keeps_a_stopped_delivery_member_visible_with_its_plugin_fault() {
+        let mut rows = fixture();
+        let member = rows.iter_mut().find(|r| r.name == "lead-archive").unwrap();
+        member
+            .plugins
+            .push(("clock: exited".into(), tree::Tone::Alert));
+        for all in [false, true] {
+            let screen = watch_frame(&section(rows.clone(), all), false, all);
+            assert!(
+                screen
+                    .lines()
+                    .any(|line| line.contains("lead-archive") && line.contains("[clock: exited]")),
                 "{screen}"
             );
         }
