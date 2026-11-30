@@ -9,7 +9,3 @@
   cron: '0 14 * * 2'
   missed: catch-up
   prompt: Prepare the week's release as your role text says under Releases.
-- name: digest
-  cron: '0 15 * * 1'
-  missed: catch-up
-  prompt: 'Post the week''s digest as a comment on the issue titled "Weekly digest" (open it if missing), mentioning the owner. Sections: Waiting on you; Shipped; In progress; Decided; Blocked. Plain words, every item linked, only what changed.'
