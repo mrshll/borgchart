@@ -50,7 +50,7 @@ an allowlist, every human qualifies.
 Use **one Socket Mode listener per Slack app**. Slack distributes events among
 connections; another connection makes health not ok. To run watch and mentions
 together, use separate Slack apps and separate state directories. Set
-`SLACK_SKIP_MENTIONS: "true"` on watch if leading mentions of its bot should
+`SLACK_SKIP_MENTIONS: "true"` on watch if mentions of its bot should
 bypass channel intake.
 
 The first `hello` establishes a baseline without replaying history. Each later
@@ -98,8 +98,8 @@ Inject both tokens through the launching shell or set each to `{from: "<referenc
 with [a configured secrets resolver](../../docs/format.md#configyaml). brg supplies
 `BORGCHART_DELIVER_TO` and `BORGCHART_STATE_DIR`; direct runs must set them.
 `mentions [--once]` accepts only `app_mention` events in the bot's workspace,
-from a listed human, with no bot ID or subtype, whose text after whitespace
-starts with `<@BOT_USER_ID>` or `<@BOT_USER_ID|`. Other events receive only a
+from a listed human, with no bot ID or subtype, whose text contains
+`<@BOT_USER_ID>` or `<@BOT_USER_ID|` anywhere. Other events receive only a
 Socket Mode acknowledgement; their text is never logged or stored.
 
 The listener journals the request before acknowledging Slack. It delivers the
@@ -147,12 +147,12 @@ pings after 30 idle seconds and reconnects after 90 seconds without a frame.
 Normal mode runs continuously; `--once` finishes after a socket close/error,
 draining pending delivery and exiting non-zero on a connection setup error,
 but still follows `disconnect` refreshes. Mentions during downtime are lost: no
-`eyes` means no confirmed delivery. Replies need another leading mention to
+`eyes` means no confirmed delivery. Replies need another mention to
 start a new request. The owner should prove scopes, downtime and reconnect
 behavior with the app before relying on it.
 
 For watch coexistence, use a separate Slack app, plugin entry and state directory.
-`SLACK_SKIP_MENTIONS: "true"` filters only leading mentions of watch's own bot;
+`SLACK_SKIP_MENTIONS: "true"` filters only mentions of watch's own bot, anywhere in the text;
 it does not filter mentions of another app's bot. Unset or any other value
 preserves ordinary watch behavior. Mention intake needs only `app_mention`,
 not a `message.channels` subscription.
@@ -196,7 +196,7 @@ stderr line. Quote multiword text as one argument. No page audit log is kept.
 | `SLACK_CHANNEL_ID` | Required for watch, read, page and timestamp-based actions; not needed for mentions or request IDs. |
 | `SLACK_APP_TOKEN` | Required for watch and mentions; app-level token with `connections:write`. |
 | `SLACK_MENTION_USERS` | Required for mentions: non-empty comma-separated human user IDs (`U…` or `W…`), with no empty entries. |
-| `SLACK_SKIP_MENTIONS` | Set exactly `true` on watch to skip leading mentions of its bot in posts and replies. |
+| `SLACK_SKIP_MENTIONS` | Set exactly `true` on watch to skip posts and replies that mention its bot. |
 | `SLACK_WINDOW_HOURS` | Positive retention and reconnect catch-up bound, default 24 hours. Seen timestamps and pending items expire by their own timestamp. |
 | `SLACK_ALLOW_IDS` | Comma-separated user/bot IDs; empty or unset means every human. |
 | `SLACK_PAGE_IDS` | Comma-separated user IDs allowed for paging; empty/unset disables it. |

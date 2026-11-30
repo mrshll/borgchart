@@ -1,4 +1,4 @@
-//! Journal leading mentions before acknowledging; deliver requests off the socket thread.
+//! Journal mentions before acknowledging; deliver requests off the socket thread.
 use crate::{
     Error, Result,
     api::{self, Api},
@@ -96,7 +96,7 @@ fn accept(envelope: &Value, bot: &str, team: &str, users: &BTreeSet<String>) -> 
         || !api::valid_channel(c)
         || !api::valid_ts(ts)
         || !api::valid_ts(thread)
-        || !api::leading_mention(text, bot)
+        || !api::mentions(text, bot)
     {
         return None;
     }
