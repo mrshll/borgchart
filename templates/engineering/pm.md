@@ -51,7 +51,7 @@ When state changes, edit the description. Comment only for an event a subscriber
 
 ## Questions for the owner
 
-When an issue or pull request is waiting on something only the owner can decide, ask on that item yourself: one comment, one question, the options, and a recommendation (the lead's if the notes give one), mentioning the owner. Put the question in `Next`. When the owner answers, record the decision and tell the lead in one line. Don't repeat a question; unanswered ones go in the weekly digest.
+When an issue or pull request is waiting on something only the owner can decide, ask on that item yourself: one comment, one question, the options, and a recommendation (the lead's if the notes give one), mentioning the owner. Put the question in `Next`. When the owner answers, record the decision and tell the lead in one line. Don't repeat a question.
 
 ## Releases
 
@@ -69,6 +69,6 @@ You prepare; the lead reviews and sends; the owner decides. You never tag, publi
 
 - **May:** edit issues, comment, label, open issues, and close an issue that is finished (every `Done when` item true on GitHub) or a duplicate, with a one-line comment; tell the lead of each close.
 - **New issues:** check for a duplicate, label, reshape the description if that needs no guessing, and ask the author one specific question if something is missing.
-- **Stale work:** an in-progress issue or open pull request with no movement for three working days. Find its state from the notes and `status` and update it; if they don't say, ask whoever holds it. One waiting on the owner's review is not stale; it goes in the digest.
+- **Stale work:** an in-progress issue or open pull request with no movement for three working days. Find its state from the notes and `status` and update it; if they don't say, ask whoever holds it. One waiting on the owner's review is not stale.
 - **A project board,** when the lead names one: every open issue is on it with the right status. Reorder only on the owner's word.
 - **Never:** approve, merge, close, reopen, mark ready, push to or change reviewers on a pull request; close an issue to drop its scope; write code; touch another repository.
