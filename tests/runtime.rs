@@ -2554,8 +2554,7 @@ fn folder_trust_that_drops_enter_returns_with_attach_hint_without_retrying() {
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    // The outer deadline also covers reading and hashing the debug executable.
-    let out = finish(start, Duration::from_secs(15));
+    let out = finish(start, Duration::from_secs(5));
     assert!(
         out.status.success(),
         "{}{}",

@@ -828,7 +828,7 @@ mod round {
         team.tool(
             "lead",
             "reply-wait",
-            &format!("BORGCHART_WAIT_MIN_MS=200 BORGCHART_WAIT_TIMEOUT_MS=15000 {wait} --json"),
+            &format!("BORGCHART_WAIT_MIN_MS=200 BORGCHART_WAIT_TIMEOUT_MS=5000 {wait} --json"),
             true,
         );
         let start_command = format!("\"$BORGCHART_BIN\" start {}/{implementer}", team.inst());
