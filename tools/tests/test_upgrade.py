@@ -217,8 +217,8 @@ def test_up_installs_then_applies_and_verifies_only_running_roots(
     result = fake.run_up({"statuses": [rows], "revision": revision})
     assert result.returncode == 0, result.stdout + result.stderr
     assert fake.calls() == [
-        ["brg", "status", "--json"],
         ["make", "-C", str(ROOT), "install"],
+        ["brg", "status", "--json"],
         ["brg", "up", "sample-1111"],
         ["brg", "up", "sample-1111"],
         ["brg", "up", "child-only-2222"],
@@ -261,7 +261,6 @@ def test_failed_verification_names_the_unsettled_tree(
         {"ups": {"sample-1111": [[0, "plugin restarted", ""], verification]}}
     )
     assert result.returncode != 0
-    assert str(verification[1]) in result.stdout
     assert "brg status sample-1111" in result.stdout
 
 

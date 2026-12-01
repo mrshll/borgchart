@@ -208,25 +208,31 @@ def reconcile(tree: str, *, verify: bool) -> bool:
 
 
 def rollout(dry_run: bool) -> int:
+    if not dry_run and not make("install"):
+        say("summary: install failed; no trees were upped")
+        return 1
     members, _ = running_members(data(run("status", "--json")))
     if dry_run:
         say("dry-run: make install")
         for tree in members:
             say(f"dry-run: brg up {tree} (apply, then run again to verify)")
         return 0
-    if not make("install"):
-        say("summary: install failed; no trees were upped")
-        return 1
     results = {}
     for tree in members:
         applied = reconcile(tree, verify=False)
         settled = reconcile(tree, verify=True)
         results[tree] = applied and settled
+    if not results:
+        say("summary: no running trees")
     for tree, ok in results.items():
         summary = "ok" if ok else f"inspect with: {shlex.join([BRG, 'status', tree])}"
         say(f"summary: {tree}: {summary}")
     prefix = Path(os.environ.get("PREFIX") or Path.home() / ".local/share")
-    revision = (ROOT / prefix / "brg" / "REVISION").read_text().strip()
+    revision_path = ROOT / prefix / "brg" / "REVISION"
+    try:
+        revision = revision_path.read_text().strip()
+    except FileNotFoundError:
+        revision = f"unknown ({revision_path} missing)"
     say(f"installed revision: {revision}")
     return 0 if all(results.values()) else 1
 
