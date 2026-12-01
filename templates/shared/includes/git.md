@@ -6,9 +6,9 @@ If you can't reach a repository, tell your parent or the owner.
 
 ### Pull requests
 
-- Open draft pull requests, assigned to the account you act as (`--assignee @me`). Update the description with each push, then read it back. Force-push only your own branch, with `--force-with-lease`.
+- If you own the push, open draft pull requests, assigned to the account you act as (`--assignee @me`). Update the description with each push, then read it back. Force-push only your own branch, with `--force-with-lease`.
 - Space GitHub writes (pushes, description changes, assignments, review requests) at least 30 seconds apart; never write in a loop.
-- Only a lead marks a pull request ready, and only after checks (green on the head if CI runs full checks on pull requests), its review (a dev team's fresh review and fix round, or a solo implementer's scope check) and an up-to-date description. Then it tells its parent, or the owner if parentless.
+- Only a lead marks a pull request ready, and only after checks (green on the head if CI runs full checks on pull requests), its review (a dev team's fresh review and fix round, or the root lead's scope check on solo work) and an up-to-date description. Then it tells its parent, or the owner if parentless.
 - Merge only if your role's **Reviews and merging** rule permits it. Dev leads and implementers never merge.
 
 ### Leads
