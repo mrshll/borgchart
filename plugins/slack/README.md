@@ -77,7 +77,9 @@ connection setup errors exit non-zero.
 Use one listener per Slack app, in public channels the bot has joined. This mode
 needs `app_mentions:read`, the bot event `app_mention`, `channels:history`,
 `chat:write` and `reactions:write`, plus an app-level token with
-`connections:write`. Direct messages and private channels are unsupported.
+`connections:write`. With `users:read` and `channels:read` the request also
+gives the person's and the channel's Slack names beside their IDs; without
+them it gives the IDs alone. Direct messages and private channels are unsupported.
 
 ```yaml
 plugins:
