@@ -12,7 +12,7 @@ Send only to your parent lead in `status`, even if someone else (`external:NAME`
      - **Claude:** run one wait with your Bash tool in **background** mode: `"$BORGCHART_BIN" msg wait --full`; its exit wakes you.
   3. Read the wait's inbox and bodies, act and ack before waiting again. On exit 9, wait again. On exit 8 (`fenced`), your session ended or was replaced: tell the lead and stop waiting.
 
-  Outside an assigned monitor watch, wait only for your own answer; never sleep or poll for anything else.
+  Outside an assigned monitor watch or your own pull request's CI, wait only for your own answer; never sleep or poll for anything else.
 - **Report and reply.** Write the report at the brief's path. Reply once to the brief's message, to your parent, in plain text: a line `Report: <report path>`, then the report's `action-needed:` line.
 - **Changes of direction.** Between long-work steps, read your inbox with bodies. If told to stop, stop writing and your background work, ack, then reply with what you stopped, your last commit and uncommitted changes.
 - **After your report reply,** finish your turn; the lead reads it and stops you. Treat follow-ups as new briefs: read and ack when you start again.

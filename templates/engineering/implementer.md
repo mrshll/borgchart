@@ -4,3 +4,5 @@ models:
   codex: astra medium
 ---
 {{templates/dev-team/implementer}}
+
+{{includes/solo}}
