@@ -613,7 +613,7 @@ fn start_members(
                             .is_none_or(|window| window.dead)
                         && meta.posture != "locked"
                         && v.posture(&meta.role) == Posture::Locked
-                        && !lifecycle::unacked_work(&bus, &snap, Some(member))
+                        && !lifecycle::unacked_work(&bus, &snap, Some(member), None)
                             .items
                             .is_empty()
                     {
@@ -2247,10 +2247,10 @@ pub(crate) fn check_parent_authority(
     role: &str,
     validated_team: Option<&Validated>,
     target: Option<&str>,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     let creating = target.is_none();
     if !has_member_context() && !creating {
-        return Ok(());
+        return Ok(None);
     }
     let recorded = match target {
         Some(id) => state::read_meta(&inst.state)?.and_then(|m| m.members.get(id).cloned()),
@@ -2324,9 +2324,9 @@ fn parent_address(inst: &Instance, parent: &str) -> String {
 }
 
 /// A child team belongs below its recorded parent member, never below its roots.
-fn check_instance_authority(inst: &Instance) -> Result<(), String> {
+fn check_instance_authority(inst: &Instance) -> Result<Option<String>, String> {
     if !has_member_context() {
-        return Ok(());
+        return Ok(None);
     }
     check_subtree_authority(inst.record.parent.clone(), &inst.id)
 }
@@ -2376,11 +2376,12 @@ fn latest_member_address() -> Result<Option<String>, String> {
     Ok(Some(caller.at(&member)))
 }
 
-fn check_subtree_authority(parent: Option<String>, target: &str) -> Result<(), String> {
-    if let Some(caller) = latest_member_address()? {
-        check_ancestor(&caller, parent, target)?;
+fn check_subtree_authority(parent: Option<String>, target: &str) -> Result<Option<String>, String> {
+    let caller = latest_member_address()?;
+    if let Some(address) = &caller {
+        check_ancestor(address, parent, target)?;
     }
-    Ok(())
+    Ok(caller)
 }
 
 fn check_ancestor(
@@ -2807,7 +2808,7 @@ pub fn delete_member(mut inst: Instance, name: &str, force: bool) -> Result<Vec<
     let _state_lock = lifecycle::lock_state(&inst.state)?;
     inst.reload()?;
     let id = address::member(&inst, name)?;
-    check_parent_authority(&inst, inst.record.role_of(&id).unwrap(), None, Some(&id))?;
+    let caller = check_parent_authority(&inst, inst.record.role_of(&id).unwrap(), None, Some(&id))?;
     let copies: Vec<_> = crate::nesting::descendants(&inst)?
         .into_iter()
         .filter(|copy| {
@@ -2928,8 +2929,12 @@ pub fn delete_member(mut inst: Instance, name: &str, force: bool) -> Result<Vec<
         if !snap.healthy() {
             return Err("messages are incomplete".into());
         }
-        let work = lifecycle::unacked_work(&bus, &snap, Some(&id));
-        Ok(work)
+        Ok(lifecycle::unacked_work(
+            &bus,
+            &snap,
+            Some(&id),
+            caller.as_deref(),
+        ))
     })();
     match work {
         Ok(work) if work.items.is_empty() || force => {}
@@ -3051,7 +3056,7 @@ fn remove_worktrees(worktrees: Vec<(PathBuf, PathBuf)>, lines: &mut Vec<String>)
 pub fn delete(mut inst: Instance, force: bool) -> Result<Vec<String>, String> {
     let lock = registry::lock()?;
     inst.reload()?;
-    check_instance_authority(&inst)?;
+    let caller = check_instance_authority(&inst)?;
     let state_lock = lifecycle::lock_state(&inst.state)?;
     let copies = crate::nesting::descendants(&inst)?;
     if !copies.is_empty() {
@@ -3130,7 +3135,12 @@ pub fn delete(mut inst: Instance, force: bool) -> Result<Vec<String>, String> {
         if !snap.healthy() {
             return Err("messages are incomplete".into());
         }
-        Ok(lifecycle::unacked_work(&bus, &snap, None))
+        Ok(lifecycle::unacked_work(
+            &bus,
+            &snap,
+            None,
+            caller.as_deref(),
+        ))
     })();
     match work {
         Ok(work) if work.items.is_empty() || force => {}
@@ -3719,7 +3729,7 @@ pub fn stop_recursive(inst: &Instance, member: &str) -> Result<Vec<String>, Stri
     for target in &walk {
         match target {
             SubtreeStop::Member(id) => {
-                check_parent_authority(&inst, inst.record.role_of(id).unwrap(), None, Some(id))?
+                check_parent_authority(&inst, inst.record.role_of(id).unwrap(), None, Some(id))?;
             }
             SubtreeStop::Copy { root, descendants } => {
                 for copy in std::iter::once(root.as_ref()).chain(descendants.iter()) {
