@@ -564,7 +564,7 @@ fn start_members(
     let may_still_run = previous
         .as_ref()
         .is_some_and(|m| m.stopped_at.is_none() && m.windows_started);
-    let existing = previous.clone().filter(|_| probe.has_session(&session));
+    let existing = previous.as_ref().filter(|_| probe.has_session(&session));
     let joining = existing.is_some();
     if !joining
         && let Some(meta) = &previous
@@ -577,7 +577,7 @@ fn start_members(
             "the team stopped during this start; run the command again; nothing was started".into(),
         );
     }
-    if let Some(existing) = &existing {
+    if let Some(existing) = existing {
         for (name, plugin) in &existing.plugins {
             if full
                 && (!v.team.plugins.contains_key(name)
@@ -590,7 +590,7 @@ fn start_members(
                 .and_then(|bytes| serde_json::from_slice::<PluginEnv>(&bytes).ok());
             if settings.is_none() {
                 return Err(format!(
-                    "plugin {name}'s settings are missing or corrupt; stop the whole team and start it again; nothing was started"
+                    "plugin {name}'s settings are missing or corrupt. Nothing was started. Run `{restart}` to restart the team"
                 ));
             }
         }
@@ -680,7 +680,7 @@ fn start_members(
         })
     };
     let fresh = existing.is_none();
-    let mut meta = match existing {
+    let mut meta = match existing.cloned() {
         Some(meta) => meta,
         None => {
             let base = base_env();
@@ -1156,7 +1156,9 @@ fn start_members(
             let settings: PluginEnv = std::fs::read_to_string(state.plugin_env_file(name))
                 .ok()
                 .and_then(|t| serde_json::from_str(&t).ok())
-                .ok_or_else(|| format!("plugin {name}'s settings are missing or corrupt; stop the whole team and start it again"))?;
+                .ok_or_else(|| {
+                    format!("plugin {name}'s settings are missing or corrupt. Run `{restart}` to restart the team")
+                })?;
             let mut env = base.clone();
             env.extend(settings.env.clone());
             env.remove("BORGCHART_RUNS");
@@ -1214,6 +1216,20 @@ fn start_members(
                 .process = Some(process);
             state::write_meta(state, &meta)?;
             plugin_changes.insert(name.clone(), outcome);
+        }
+        if let Some(existing) = existing {
+            for (name, plugin) in &existing.plugins {
+                if plugin.declaration.is_none()
+                    && v.team.plugins.contains_key(name)
+                    && plugin_changes
+                        .get(name)
+                        .is_none_or(|change| change != "left")
+                {
+                    notes.push(format!(
+                        "plugin {name}: restarted with the settings from its last start; if its template entry changed since then, run: {restart}"
+                    ));
+                }
+            }
         }
     }
 

@@ -124,7 +124,8 @@ pub fn run_main(
             Ok(settings) => settings,
             Err(_) => {
                 return fail(format!(
-                    "cannot read plugin `{plugin}` settings; stop the whole team and start it again"
+                    "cannot read plugin `{plugin}` settings. Run `{}` to restart the team",
+                    state::restart_hint(&state.id)
                 ));
             }
         },

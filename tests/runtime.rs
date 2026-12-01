@@ -676,6 +676,11 @@ fn up_restarts_a_changed_path_program_with_stored_settings() {
 fn up_without_recorded_fingerprints_restarts_once_without_resolving_settings() {
     let env = Env::new();
     pager_with_resolver(&env);
+    let template = fs::read_to_string(env.path("team/template.yaml")).unwrap();
+    env.write(
+        "team/template.yaml",
+        &template.replace("roles:\n", "  scribe: {actions: {read: cat}}\nroles:\n"),
+    );
     env.script(
         "bin/pager-watch",
         "#!/bin/sh\nprintf '%s\n' \"$PAGER_TOKEN\" >> \"$HOME/pager-starts\"\nexec sleep 600\n",
@@ -687,11 +692,24 @@ fn up_without_recorded_fingerprints_restarts_once_without_resolving_settings() {
     let pager = meta["plugins"]["pager"].as_object_mut().unwrap();
     pager.remove("declaration");
     pager.remove("process");
+    meta["plugins"]["scribe"]
+        .as_object_mut()
+        .unwrap()
+        .remove("declaration");
     fs::write(start, serde_json::to_vec(&meta).unwrap()).unwrap();
     let before = window_pane(&env, &team, "_pager").unwrap();
 
     let out = env.brg(&["up"]);
     assert!(out.status.success(), "{out:?}");
+    let text = stdout(&out);
+    for name in ["pager", "scribe"] {
+        assert!(
+            text.contains(&format!(
+                "plugin {name}: restarted with the settings from its last start; if its template entry changed since then, run: brg stop {team} && brg up {team}"
+            )),
+            "{text}"
+        );
+    }
     let after = window_pane(&env, &team, "_pager").unwrap();
     assert_ne!(after, before);
     env.wait_for("plugin restarted with stored settings", |env| {
@@ -700,7 +718,9 @@ fn up_without_recorded_fingerprints_restarts_once_without_resolving_settings() {
     });
     let again = env.brg(&["up"]);
     assert!(again.status.success(), "{again:?}");
-    assert!(stdout(&again).contains("nothing to change"), "{again:?}");
+    let text = stdout(&again);
+    assert!(text.contains("nothing to change"), "{text}");
+    assert!(!text.contains("settings from its last start"), "{text}");
     assert_eq!(window_pane(&env, &team, "_pager"), Some(after));
     assert_eq!(
         fs::read_to_string(env.path("home/resolver-runs")).unwrap(),
@@ -914,6 +934,13 @@ fn up_reconciles_running_children_and_restores_only_the_children_that_ran_at_ful
     }
     let running = format!("{team}/child-running");
     let parked = format!("{team}/child-parked");
+    let start = env.brg(&["up", &parked]);
+    assert!(start.status.success(), "{start:?}");
+    assert!(window_pane(&env, &parked, "_clock").is_some());
+    let stop = env.brg_cmd(&[]).args(["stop", &parked]).output().unwrap();
+    assert!(stop.status.success(), "{stop:?}");
+    assert!(window_pane(&env, &parked, "_clock").is_none());
+    assert!(window_pane(&env, &team, "_pager").is_some());
     let start = env.brg(&["up", &running]);
     assert!(start.status.success(), "{start:?}");
     let create = env.brg(&["create", &format!("{running}/leaf"), "--name", "nested"]);
@@ -940,7 +967,6 @@ fn up_reconciles_running_children_and_restores_only_the_children_that_ran_at_ful
         assert_ne!(before, after);
     }
     assert!(window_pane(&env, &parked, "_clock").is_none());
-    assert!(!env.path(&format!("state/{parked}/start.json")).exists());
 
     let stop = env.brg(&["stop"]);
     assert!(stop.status.success(), "{stop:?}");
@@ -956,15 +982,34 @@ fn up_reconciles_running_children_and_restores_only_the_children_that_ran_at_ful
 #[test]
 fn up_and_start_refuse_the_other_commands_target_with_the_correct_command() {
     let env = Env::new();
+    let template = fs::read_to_string(env.path("team/template.yaml")).unwrap();
+    env.write(
+        "team/template.yaml",
+        &format!("{template}  child: {{template: workshop, parent: alpha}}\n"),
+    );
+    env.write(
+        "templates/workshop/template.yaml",
+        "roles:\n  lead: {prompt: lead.md}\n",
+    );
+    env.write(
+        "templates/workshop/lead.md",
+        "---\n---\nYou are the lead.\n",
+    );
+    env.config("templates: [./templates]\n");
     env.up();
     let team = env.instance().unwrap();
     let member = format!("{team}/{}", env.m("alpha"));
-    let out = env.brg_cmd(&[]).args(["start", &team]).output().unwrap();
-    assert!(!out.status.success(), "{out:?}");
-    assert!(
-        String::from_utf8_lossy(&out.stderr).contains(&format!("brg up {team}")),
-        "{out:?}"
-    );
+    let out = env.brg(&["create", &format!("{team}/child"), "--name", "parked"]);
+    assert!(out.status.success(), "{out:?}");
+    let child = format!("{team}/child-parked");
+    for target in [&team, &child] {
+        let out = env.brg_cmd(&[]).args(["start", target]).output().unwrap();
+        assert!(!out.status.success(), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(&format!("brg up {target}")),
+            "{out:?}"
+        );
+    }
     let out = env.brg(&["up", &member]);
     assert!(!out.status.success(), "{out:?}");
     assert!(
@@ -1455,14 +1500,21 @@ fn shim_refuses_wrong_member_identity_and_corrupt_settings_without_leaking() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let settings = env.path(&format!(
-        "state/{}/secrets/pager.json",
-        env.instance().unwrap()
-    ));
+    let team = env.instance().unwrap();
+    let settings = env.path(&format!("state/{team}/secrets/pager.json"));
     fs::write(settings, serde_json::to_string(SECRET).unwrap()).unwrap();
     let out = action.output().unwrap();
     assert!(!out.status.success());
-    assert!(!String::from_utf8_lossy(&out.stderr).contains(SECRET));
+    let err = String::from_utf8_lossy(&out.stderr);
+    let restart = format!("brg stop {team} && brg up {team}");
+    assert!(err.contains(&restart), "{err}");
+    assert!(!err.contains(SECRET));
+    let out = env.brg(&["up"]);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains(&restart),
+        "{out:?}"
+    );
     let calls = walk(&env.path("state"))
         .into_iter()
         .find(|p| p.ends_with("plugins/pager/calls.log"))

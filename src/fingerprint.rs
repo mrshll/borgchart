@@ -71,7 +71,8 @@ impl Process {
             .filter_map(|arg| Some((arg.clone(), file(&spec.cwd.join(arg))?)))
             .collect();
         let mut env = spec.env.clone();
-        // Stored settings can include names from an earlier declaration.
+        // Blank secret values before hashing, including those from earlier
+        // declarations, so the launch digest never depends on them.
         for (name, stored) in &settings.env {
             if plugin.values.get(name) != Some(stored)
                 && let Some(value) = env.get_mut(name)
