@@ -62,7 +62,7 @@ def secret_teams(rows: list[dict[str, Any]], trees: list[str]) -> list[str]:
 
 def hold_secrets(teams: list[str], *, handover_sent: bool = False) -> bool:
     for team in teams:
-        say(f"checking: secrets for {team}")
+        say(f"holding: secrets for {team}")
         result = subprocess.run(
             [BRG_BUILT, "secrets", "--hold", team],
             stdout=subprocess.DEVNULL,
@@ -76,7 +76,7 @@ def hold_secrets(teams: list[str], *, handover_sent: bool = False) -> bool:
                 if handover_sent
                 else "sent, stopped or installed"
             )
-            say(f"summary: secrets check failed; {sent}nothing {untouched}")
+            say(f"summary: holding secrets failed; {sent}nothing {untouched}")
             return False
     return True
 

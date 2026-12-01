@@ -299,6 +299,10 @@ fn fresh_and_joining_starts_resolve_only_when_needed_and_keep_values_private() {
         .unwrap();
     assert!(out.status.success(), "{}", both(&out));
     clean_output(&out);
+    assert!(
+        String::from_utf8_lossy(&out.stderr)
+            .contains("new team from template oncall, plugin pager: PAGER_TOKEN")
+    );
     assert!(!env.path("state/resolver-2147483647.env").exists());
     assert!(env.path(&live).exists());
     fs::remove_file(env.path(&live)).unwrap();
@@ -644,7 +648,7 @@ fn adding_a_source_prompts_only_for_the_new_reference_and_names_its_destinations
     clean_output(&out);
     let notice = String::from_utf8_lossy(&out.stderr);
     for name in ["BACKUP_TOKEN", "EXTRA_TOKEN"] {
-        assert!(notice.contains(&format!("{id}/pager: {name}")));
+        assert!(notice.contains(&format!("team {id}, plugin pager: {name}")));
     }
     assert!(!notice.contains("PAGER_TOKEN"));
     let input = fs::read_to_string(env.path("home/resolver-input")).unwrap();
@@ -704,6 +708,29 @@ fn a_failed_root_create_leaves_no_additional_hold() {
 }
 
 #[test]
+fn a_partial_root_create_keeps_the_running_plugins_held_values() {
+    let env = setup("{from: 'fake://root'}");
+    edit_template(&env, TEMPLATE, |s| {
+        s.replace("    parent: lead\n    start: false", "    connectors: []")
+    });
+    let codex = env.path("bin/codex");
+    fs::remove_file(&codex).unwrap();
+    script(&codex, "#!/bin/sh\nexit 1\n");
+
+    let out = env.brg(&["create", "oncall", env.path("work/a").to_str().unwrap()]);
+    assert!(!out.status.success(), "{}", both(&out));
+    let output = stdout(&out);
+    let id = output.split_whitespace().next().unwrap();
+    env.wait_for(
+        "plugin received its value despite the failed member",
+        || env.path("home/plugin-saw-token").exists(),
+    );
+    env.ok(&["secrets", "--hold", id]);
+    assert_eq!(runs(&env), 1);
+    env.ok(&["stop", id]);
+}
+
+#[test]
 fn parent_can_start_approved_local_plugins_in_a_second_child_worktree() {
     let env = setup("{from: 'fake://root'}");
     declare_child(&env, "dev", "fake://child");
@@ -733,7 +760,11 @@ fn parent_cannot_repurpose_a_held_value_for_an_unapproved_plugin_declaration() {
     env.ok(&["secrets", "--hold", &child]);
     let file = "templates/dev/template.yaml";
     let approved = fs::read_to_string(env.path(file)).unwrap();
+    let watch = "templates/dev/plugins/alternate/watch";
+    env.write(watch, "");
+    script(&env.path(watch), "#!/bin/sh\nsleep 60\n");
     for (old, new) in [
+        ("path: plugins/pager", "path: plugins/alternate"),
         ("process: [./watch]", "process: [./watch, extra]"),
         ("  pager:", "  alternate:"),
         ("PAGER_TOKEN:", "OTHER_TOKEN:"),
@@ -889,6 +920,15 @@ fn the_hold_is_private_persists_through_stop_and_is_removed_with_the_root() {
         fs::metadata(&held).unwrap().permissions().mode() & 0o777,
         0o600
     );
+    assert_eq!(
+        fs::metadata(held.parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+    assert!(!held.with_extension("tmp").exists());
     env.ok(&["stop", &id]);
     assert!(held.is_file());
     assert!(!env.path(&format!("state/{id}/secrets/pager.json")).exists());

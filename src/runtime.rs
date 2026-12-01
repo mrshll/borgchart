@@ -1258,9 +1258,7 @@ fn start_members(
         }
     }
 
-    if let Some(held) = held_update
-        && (scope != StartScope::Create || !failed)
-    {
+    if let Some(held) = held_update {
         held.write(state)?;
     }
 
@@ -2663,7 +2661,7 @@ fn start_instance(
                 Some((name.as_str(), settings))
             })
             .collect();
-        Some(secrets::values_for(&v, &inst.id, selected, &held)?)
+        Some(secrets::values_for(&v, Some(&inst.id), selected, &held)?)
     } else {
         None
     };
@@ -3381,7 +3379,7 @@ pub fn hold_secrets(team: &str, refresh: bool) -> Result<(), String> {
         }
         let teams = teams
             .iter()
-            .map(|(id, v)| (id.as_str(), v))
+            .map(|(id, v)| (Some(id.as_str()), v))
             .collect::<Vec<_>>();
         let held = Held::default().collect(&teams, |_| true)?;
         let _lock = registry::lock()?;

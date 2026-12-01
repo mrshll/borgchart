@@ -246,7 +246,7 @@ enum Command {
         #[arg(value_name = "TEAM", add = crate::complete::instances())]
         instance: Option<String>,
     },
-    /// List plugin secrets, hold a team's values, or refresh a tree's values.
+    /// List, hold, or refresh plugin secrets.
     ///
     /// Prints no values or references.
     Secrets {

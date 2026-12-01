@@ -10,7 +10,7 @@ use crate::exec::PluginEnv;
 use crate::state::{self, StateDir};
 use crate::{bounded_process, fingerprint, runtime, validate::Validated};
 
-type Sources<'a> = BTreeMap<&'a str, Vec<(&'a str, &'a str, &'a str)>>;
+type Sources<'a> = BTreeMap<&'a str, Vec<(String, &'a str, &'a str)>>;
 const PREFIX: &str = "brg-secrets ";
 
 #[derive(Default, PartialEq, Deserialize, Serialize)]
@@ -58,7 +58,7 @@ impl Held {
     /// Resolve only missing references, returning the entries to add under the lock.
     pub(crate) fn collect(
         &self,
-        teams: &[(&str, &Validated)],
+        teams: &[(Option<&str>, &Validated)],
         selected: impl Fn(&str) -> bool,
     ) -> Result<Self, String> {
         let owner = owner_shell();
@@ -77,7 +77,7 @@ impl Held {
                             .values()
                             .any(|reference| self.value(v, reference).is_none()))
                 {
-                    return Err(ask_owner(id));
+                    return Err(ask_owner(id.unwrap_or(&v.team.name)));
                 }
                 let resolver = &v.config.secrets.as_ref().ok_or_else(|| {
                     let config = v.config.file.as_ref().map_or_else(|| "brg's configuration".into(), |p| p.display().to_string());
@@ -89,7 +89,14 @@ impl Held {
                 update.resolver.clone_from(resolver);
                 for (env, reference) in &plugin.sources {
                     if self.value(v, reference).is_none() {
-                        missing.entry(reference).or_default().push((id, name, env));
+                        let team = id.map_or_else(
+                            || format!("new team from template {}", v.team.name),
+                            |id| format!("team {id}"),
+                        );
+                        missing
+                            .entry(reference)
+                            .or_default()
+                            .push((team, name, env));
                     }
                 }
                 if owner {
@@ -170,7 +177,7 @@ pub fn helper() {
 
 /// Collect values before taking the registry lock or registering a team.
 pub(crate) fn values(v: &Validated, state: Option<&StateDir>) -> Result<Prepared, String> {
-    let id = state.map_or(v.team.name.as_str(), |state| state.id.as_str());
+    let id = state.map(|state| state.id.as_str());
     let selected = v
         .team
         .plugins
@@ -183,7 +190,7 @@ pub(crate) fn values(v: &Validated, state: Option<&StateDir>) -> Result<Prepared
 /// Collect values only for the named plugins, leaving running plugins alone.
 pub(crate) fn values_for(
     v: &Validated,
-    id: &str,
+    id: Option<&str>,
     selected: BTreeMap<&str, Option<PluginEnv>>,
     held: &Held,
 ) -> Result<Prepared, String> {
@@ -256,10 +263,10 @@ fn resolve(resolver: &[String], sources: &Sources<'_>) -> Result<BTreeMap<String
     let names = sources
         .values()
         .flatten()
-        .map(|(id, plugin, env)| format!("{id}/{plugin}: {env}"))
+        .map(|(team, plugin, env)| format!("{team}, plugin {plugin}: {env}"))
         .collect::<Vec<_>>()
-        .join(", ");
-    eprintln!("resolving plugin secrets for {names}; approve your secret manager if prompted");
+        .join("; ");
+    eprintln!("resolving plugin secrets ({names}). Approve your secret manager if prompted");
     let output = bounded_process::run(
         &mut command,
         None,
@@ -299,7 +306,7 @@ fn resolve(resolver: &[String], sources: &Sources<'_>) -> Result<BTreeMap<String
         .ok_or(failure)?;
     let resolved: BTreeMap<String, String> = serde_json::from_slice(&bytes).map_err(|_| failure)?;
     sources.iter().enumerate().map(|(i, (&reference, consumers))| {
-        let (_, plugin, name) = consumers[0];
+        let (_, plugin, name) = &consumers[0];
         let value = resolved.get(&format!("BORGCHART_SECRET_{i}"))
             .filter(|value| !value.is_empty() && *value != reference)
             .ok_or_else(|| format!("the secrets resolver left {plugin}: {name} unset; check its reference in template.yaml and run the command again; nothing was started"))?;
