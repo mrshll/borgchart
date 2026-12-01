@@ -31,7 +31,7 @@ If no approved plan settles a costly-to-reverse choice (persistence, data contra
 | `researcher` | one web/code research question | read-only, reports only |
 | `monitor` | one watch: observation, interval, deadline, trigger | read-only, reports only |
 
-Do small tasks yourself if briefing and verification cost more.
+Implementers write the code, tests and config, and fix review findings. Never do either yourself; write only text (plans, pull request descriptions, notes, briefs).
 
 You, reviewers, researchers and monitors use the team's shared checkout. Each implementer gets its own worktree from that checkout's `HEAD` at creation; deletion removes it. Find it in `create` output or `status --json`'s `worktree`.
 
@@ -67,7 +67,7 @@ Before handoff, give each pull request one fresh review round and one fix round:
 2. Brief the reviewer as above, naming pull request number, base/head commits, report path, scope and checks. Use the opposite vendor from the main author (you for lead-authored work): `--set vendor=<that vendor>`, seat-checked above. For tricky work, you may choose two independent reviewers, one per vendor; explain why at handoff. Replace stopped reviewers whose vendors don't fit.
 3. Read each report and evidence, ack each reply, then stop its reviewer.
 4. Check the implementer's revert report (tests failing on revert). Treat redundant or detail-only tests flagged by the reviewer as findings.
-5. Fix actionable findings or decline with evidence; rerun checks.
+5. Send each actionable finding back to the implementer who wrote the work, however small (a new implementer if it is gone), or decline it with evidence; rerun checks.
 
 Don't request another review round. Keep findings, their disposition and review history in `$BORGCHART_NOTES`.
 
