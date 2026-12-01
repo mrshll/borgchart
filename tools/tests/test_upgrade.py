@@ -210,7 +210,7 @@ def test_built_binary_secrets_failure_aborts_before_handover_stop_or_install(
     assert fake.calls() == [
         ["brg", "status", "--json"],
         ["make", "-C", str(ROOT), "build"],
-        ["brg-built", "secrets", "--check", "sample-1111"],
+        ["brg-built", "secrets", "--hold", "sample-1111"],
     ]
 
 
@@ -234,7 +234,7 @@ def test_built_binary_checks_each_distinct_live_team_before_stop(
     calls = fake.calls()
     checks = [call for call in calls if call[1] == "secrets"]
     assert Counter(tuple(call) for call in checks) == Counter(
-        ("brg-built", "secrets", "--check", team) for team in checked
+        ("brg-built", "secrets", "--hold", team) for team in checked
     )
     build = calls.index(["make", "-C", str(ROOT), "build"])
     stop = next(i for i, call in enumerate(calls) if call[1] == "stop")
@@ -285,12 +285,12 @@ def test_child_started_during_handover_is_checked_before_stopping(
     assert result.returncode == 1
     assert fake.actions() == ["build"]
     calls = fake.calls()
-    check = ["brg-built", "secrets", "--check", child]
+    check = ["brg-built", "secrets", "--hold", child]
     assert check in calls
     assert next(
         i for i, call in enumerate(calls) if call[1:3] == ["msg", "send"]
     ) < calls.index(check)
-    assert sum(call[1:] == ["secrets", "--check", "sample-1111"] for call in calls) == 1
+    assert sum(call[1:] == ["secrets", "--hold", "sample-1111"] for call in calls) == 1
     assert child in result.stdout
 
 
@@ -306,7 +306,7 @@ def test_forced_live_child_checks_stopped_root_before_stop(fake: FakeUpgrade) ->
     assert fake.calls() == [
         ["brg", "status", "--json"],
         ["make", "-C", str(ROOT), "build"],
-        ["brg-built", "secrets", "--check", "sample-1111"],
+        ["brg-built", "secrets", "--hold", "sample-1111"],
     ]
 
 

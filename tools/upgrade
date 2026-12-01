@@ -60,11 +60,11 @@ def secret_teams(rows: list[dict[str, Any]], trees: list[str]) -> list[str]:
     return list(teams)
 
 
-def check_secrets(teams: list[str], *, handover_sent: bool = False) -> bool:
+def hold_secrets(teams: list[str], *, handover_sent: bool = False) -> bool:
     for team in teams:
         say(f"checking: secrets for {team}")
         result = subprocess.run(
-            [BRG_BUILT, "secrets", "--check", team],
+            [BRG_BUILT, "secrets", "--hold", team],
             stdout=subprocess.DEVNULL,
             check=False,
         )
@@ -205,7 +205,7 @@ def main() -> int:
     if dry_run:
         say("dry-run: build with make build")
         for team in teams:
-            say(f"dry-run: check secrets for {team}")
+            say(f"dry-run: hold secrets for {team}")
         for tree in trees:
             handover = (
                 "skip handover (FORCE=1)"
@@ -221,7 +221,7 @@ def main() -> int:
     if not make("build"):
         say("summary: build failed; nothing sent, stopped or installed")
         return 1
-    if not check_secrets(teams):
+    if not hold_secrets(teams):
         return 1
     pending = []
     deadline = time.monotonic() + timeout
@@ -253,7 +253,7 @@ def main() -> int:
             say("summary: nothing stopped or installed")
             return 1
         time.sleep(min(2, remaining))
-    if not check_secrets(
+    if not hold_secrets(
         [team for team in secret_teams(rows, trees) if team not in teams],
         handover_sent=not force and bool(leads),
     ):
