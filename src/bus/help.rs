@@ -2,8 +2,9 @@
 
 pub fn root() -> String {
     "Templates and teams:
-  `brg create <template> <folder>` starts a team. `up`, `start`, `stop`, `delete`
-  and `status` act on it; members are addressed as <team>/<member>.
+  `brg create <template> <folder>` starts a team.
+  `up`, `start`, `stop`, `delete` and `status` act on it;
+  members are addressed as <team>/<member>.
 
 Inside a member:
   Call the brg that started you as \"$BORGCHART_BIN\". Your team and
