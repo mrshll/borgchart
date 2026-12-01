@@ -42,7 +42,7 @@ fn prepared_copy(env: &Env, parent: &str, role: &str) -> (String, PathBuf) {
 }
 
 fn start(env: &Env, instance: &str) {
-    env.ok(&["start", instance]);
+    env.ok(&["up", instance]);
     env.wait_for("lead idle", || env.state_of(instance, "lead") == "idle");
 }
 
@@ -128,7 +128,7 @@ fn stopping_parent_team_refuses_child_create_and_start() {
         vec!["create", &format!("{dev}/scout")],
         vec!["create", &format!("{dev}/design")],
         vec!["start", &helper],
-        vec!["start", &panel],
+        vec!["up", &panel],
     ] {
         let out = child_lead(&env, &dev, &args).output().unwrap();
         assert!(!out.status.success(), "{args:?}: {}", both(&out));
@@ -170,7 +170,7 @@ fn interrupted_cascade_holds_folders_and_resumes_before_start() {
         env.tmux(&["kill-session", "-t", &format!("=brg-{instance}")]);
     }
     for instance in [&dept, &dev] {
-        let refused = env.fails(&["start", instance]);
+        let refused = env.fails(&["up", instance]);
         assert!(refused.contains(&format!("brg stop {dept}")), "{refused}");
     }
     fs::create_dir(folder.join("sub")).unwrap();
@@ -202,7 +202,7 @@ fn unknown_liveness_keeps_cascade_stopping_until_stop_can_confirm_it() {
     env.tmux(&["new-session", "-d", "-s", "sentinel", "sleep", "60"]);
     env.fails(&["stop", &dept]);
     for instance in [&dev, &dept] {
-        let refused = env.fails(&["start", instance]);
+        let refused = env.fails(&["up", instance]);
         assert!(refused.contains(&format!("brg stop {dept}")), "{refused}");
     }
     fs::create_dir(folder.join("sub")).unwrap();
@@ -253,7 +253,7 @@ fn ordinary_full_stop_fences_start_until_retried() {
     });
     stop.kill().unwrap();
     stop.wait().unwrap();
-    env.fails(&["start", &inst]);
+    env.fails(&["up", &inst]);
     env.ok(&["stop", &inst]);
     start(&env, &inst);
     env.ok(&["stop", &inst]);
@@ -326,7 +326,7 @@ fn surviving_process_blocks_stop(nested: bool) {
     assert!(refused.contains(&format!("{dev}/{lead}")), "{refused}");
     assert!(refused.contains(&pid.to_string()), "{refused}");
     for instance in [&dept, &dev] {
-        env.fails(&["start", instance]);
+        env.fails(&["up", instance]);
         env.fails(&["delete", instance, "--force"]);
     }
     env.ok(&["stop", &dept]);
@@ -380,14 +380,14 @@ fn full_start_skips_running_child_team_validation_but_checks_stopped_restores() 
         format!("{prompt}\nUpdated fictional instructions.\n"),
     )
     .unwrap();
-    env.ok(&["start", &dept]);
+    env.ok(&["up", &dept]);
     assert_eq!(env.starts(&lead).len(), before);
     assert_eq!(env.state_of(&dev, "lead"), "idle");
     // The restore list stays useful for later full starts, and stopped
     // child teams still go through their normal folder and configuration checks.
     env.ok(&["stop", &dept]);
     fs::remove_dir_all(&folder).unwrap();
-    let refused = env.fails(&["start", &dept]);
+    let refused = env.fails(&["up", &dept]);
     assert!(refused.contains(&dev), "{refused}");
     env.wait_for("parent lead idle after child restore refused", || {
         env.state_of(&dept, "lead") == "idle"
@@ -538,7 +538,7 @@ fn child_team_start_failure_does_not_hide_successful_siblings() {
     }
     env.ok(&["stop", &dept]);
     fs::remove_dir_all(&broken_folder).unwrap();
-    let out = env.brg(&["start", &dept]);
+    let out = env.brg(&["up", &dept]);
     assert!(!out.status.success(), "{}", both(&out));
     assert!(both(&out).contains(&broken), "{}", both(&out));
     env.wait_for("healthy child team restored", || {
@@ -697,7 +697,7 @@ fn a_full_resume_resumes_restored_child_teams() {
     env.wait_for("child team lead's session recorded", || session.exists());
     let id = fs::read_to_string(&session).unwrap().trim().to_string();
     env.ok(&["stop", &dept]);
-    env.ok(&["start", &dept, "--resume"]);
+    env.ok(&["up", &dept, "--resume"]);
     env.wait_for("child team lead restored", || {
         env.state_of(&dev, "lead") == "idle"
     });

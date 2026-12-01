@@ -3,6 +3,10 @@ members = [".", "plugins/seat", "plugins/slack", "plugins/timer", "plugins/githu
 default-members = [".", "plugins/seat", "plugins/slack", "plugins/timer", "plugins/github"]
 resolver = "3"
 
+# Member starts hash the executable, including its debug symbols.
+[profile.dev.package.sha2]
+opt-level = 3
+
 [package]
 name = "borgchart"
 version = "0.1.2"

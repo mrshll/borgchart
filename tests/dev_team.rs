@@ -890,7 +890,8 @@ mod round {
         assert_eq!(code, 0, "{sent}");
         assert_eq!(sent["id"], "m2");
         let (woke, code) = team.output("reply-wait");
-        assert_eq!((code, ids(&woke)), (0, vec!["m2".to_string()]));
+        assert_eq!(code, 0, "{woke}");
+        assert_eq!(ids(&woke), ["m2"]);
         assert_eq!(woke["records"][0]["reply_to"], serde_json::json!(["m1"]));
         assert!(
             woke["records"][0]["body"]
@@ -1053,7 +1054,7 @@ mod round {
             );
         }
 
-        let (started, code) = run("panel-start", &format!("\"$BORGCHART_BIN\" start {panel}"));
+        let (started, code) = run("panel-start", &format!("\"$BORGCHART_BIN\" up {panel}"));
         assert_eq!(code, 0, "{started}");
         let work = work.canonicalize().unwrap();
         let mut notes = None;
@@ -1312,7 +1313,7 @@ mod round {
         assert_eq!(code, 0, "{answer}");
         assert!(answer.starts_with("go:"), "{answer}");
 
-        let (started, code) = run("dev-start", &format!("\"$BORGCHART_BIN\" start {copy_id}"));
+        let (started, code) = run("dev-start", &format!("\"$BORGCHART_BIN\" up {copy_id}"));
         assert_eq!(code, 0, "{started}");
         for instance in [&dept, &copy_id] {
             team.wait_for("alarm timer healthy", || {

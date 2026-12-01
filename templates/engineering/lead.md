@@ -41,7 +41,7 @@ Your team's folder is a checkout or a folder of clones, one per repository. You,
 
 ## Seat before every launch
 
-Before each `create` or `start`, list every launch it causes: a child team's `start: true` roles, children and members restored by full `start`, or one member. For each, run `brg-seat route <vendor> <model>` with its launch vendor/model. `"$BORGCHART_BIN" status <child-team-id> --json` gives `vendor` and `model` (without effort) for uncreated roles, including create-time choices, and existing members. For new members with `--set`, use the set vendor and model, or the role's `models.<vendor>` pin if no model is set.
+Before each `create`, `up` or `start`, list every launch it causes, including missing members of running child teams and members restored from the last full stop. For each, run `brg-seat route <vendor> <model>` with its launch vendor/model. `"$BORGCHART_BIN" status <child-team-id> --json` gives `vendor` and `model` (without effort) for uncreated roles, including create-time choices, and existing members. For new members with `--set`, use the set vendor and model, or the role's `models.<vendor>` pin if no model is set.
 - **`go`:** launch.
 - **`wait`, unknown answer or error:** don't launch or switch vendor, model or effort. Record why and your chosen retry/follow-up time; recheck then. Judge when to report long waits.
 
@@ -60,7 +60,7 @@ Seat a design panel before a dev team for costly-to-reverse architecture choices
 Two designers, one per vendor, independently propose from the same brief without seeing each other's work. Exchange files in `"$(dirname "$BORGCHART_NOTES")/<child-team>/notes"`, where `<child-team>` is the child ID's last part (`design-k3f9`).
 
 1. **Create** from `design`; note the team ID. Keep your checkout at baseline until both proposals arrive or the panel is stopped at your proposals cut-off. In a folder of clones, each clone has its own baseline commit.
-2. **Seat-check, then start.** Both designers wait for a brief.
+2. **Seat-check, then run `up`.** Both designers wait for a brief.
 3. **Write `brief.md`** in the panel's notes by rename: goals, owner preferences and constraints, facts, unknowns, exact baseline commit and file allowlist; no deadlines. For clones, give each repository's baseline, allowlist and whether it is clean. Omit all candidate designs, yours and the requester's, to preserve independence. Message each designer when it lands.
 4. **Wait for both question files** (`questions-designer-claude.md`, `questions-designer-codex.md`): keep your questions cut-off in your own alarm, never the brief. Each designer messages when its file lands; on each message or alarm, check which files exist. At the cut-off, proceed with what exists and name what's missing.
 5. **Answer by your questions cut-off** in shared `answers.md`, by rename: only facts and owner preferences. Always write it, possibly `none`, and message each designer when it lands. At the cut-off, write the answers or stop the panel.
@@ -72,7 +72,7 @@ Combine proposals into one plan: for each material choice, source proposal, adop
 ## Start a workstream
 
 1. **Create** from `dev`, with a worktree on the needed new branch (or detached for the child team to create one). For clones, use `--repo <name>`: one child team per repository, sequenced by you. Name it for its task with `--name`: lowercase hyphenated words, repository first for clones (`--name widgets-rounding-fix`). The name is its topic; a brief that doesn't fit belongs to another team. Note the team ID and worktree.
-2. **Seat-check, then start it.** Check `status` shows its lead started; if it's `blocked`, tell the owner, and don't create a replacement.
+2. **Seat-check, then run `up`.** Check `status` shows its lead started; if it's `blocked`, tell the owner, and don't create a replacement.
 3. **Brief its lead** (see "Brief and follow") at its full address from `status`.
 
 The lead plans, builds, reviews and hands off its pull requests. It acks your brief and messages reports: done, blocked, handed off, or usage limit.

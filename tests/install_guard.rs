@@ -85,7 +85,7 @@ fn catalog_change_allows_joins(flip_symlink: bool) {
     );
     let inst = env.create("oncall", "work/a");
     let copy = create_copy(&env, &inst);
-    env.ok(&["start", &copy]);
+    env.ok(&["up", &copy]);
     env.wait_for("child team lead idle", || {
         env.state_of(&copy, "lead") == "idle"
     });
@@ -129,12 +129,12 @@ fn catalog_change_allows_joins(flip_symlink: bool) {
         env.write("config.yaml", "schema: 1\ntemplates: [revision-b]\n");
     }
     let next = create_copy(&env, &inst);
-    env.ok(&["start", &next]);
+    env.ok(&["up", &next]);
     for args in [
         vec!["create".into(), format!("{inst}/helper")],
         vec!["start".into(), format!("{inst}/{scout}")],
-        vec!["start".into(), inst.clone()],
-        vec!["start".into(), inst.clone(), "--resume".into()],
+        vec!["up".into(), inst.clone()],
+        vec!["up".into(), inst.clone(), "--resume".into()],
     ] {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let out = env.brg(&args);
@@ -142,10 +142,10 @@ fn catalog_change_allows_joins(flip_symlink: bool) {
         assert!(out.status.success(), "{}", both(&out));
     }
     // A child team with no team roles still uses its own unchanged source files.
-    env.ok(&["start", &copy]);
+    env.ok(&["up", &copy]);
     env.ok(&["create", &format!("{copy}/helper")]);
     env.ok(&["stop", &inst]);
-    let out = env.ok(&["start", &inst, "--resume"]);
+    let out = env.ok(&["up", &inst, "--resume"]);
     println!("full restart: exit {:?}\n{}", out.status.code(), both(&out));
     resumed(&env, &inst, &root_lead, &root_session);
     resumed(&env, &copy, &copy_lead, &copy_session);
@@ -247,7 +247,7 @@ fn changed_child_template_is_used_by_new_child_teams_while_parent_runs() {
     catalog(&env, "templates");
     let inst = env.create("oncall", "work/a");
     let first = create_copy(&env, &inst);
-    env.ok(&["start", &first]);
+    env.ok(&["up", &first]);
     let lead = env.member(&first, "lead");
     env.wait_for("first child team launch", || !env.starts(&lead).is_empty());
     env.write(
@@ -255,7 +255,7 @@ fn changed_child_template_is_used_by_new_child_teams_while_parent_runs() {
         "---\nmodels: {claude: haiku}\n---\nUse the blue checklist.\n",
     );
     let next = create_copy(&env, &inst);
-    env.ok(&["start", &next]);
+    env.ok(&["up", &next]);
     let next_lead = env.member(&next, "lead");
     env.wait_for("new child team launch", || {
         !env.starts(&next_lead).is_empty()

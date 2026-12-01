@@ -90,7 +90,7 @@ fn a_stopped_team_cant_start_into_a_folder_another_holds() {
     let a = env.create("oncall", "work/a");
     env.ok(&["stop", &a]);
     let b = env.create("oncall", "work/a");
-    let err = env.fails(&["start", &a]);
+    let err = env.fails(&["up", &a]);
     assert!(err.contains(&b), "{err}");
     env.ok(&["stop", &b]);
 }
@@ -187,7 +187,7 @@ fn a_damaged_start_record_blocks_a_repoint() {
     let before = (fs::read_to_string(&record).unwrap(), env.registry());
     let other = env.tmux.socket("brg-other");
     let out = env
-        .cmd(&["start", &a, "--template", &env.folder("moved/oncall")])
+        .cmd(&["up", &a, "--template", &env.folder("moved/oncall")])
         .env("BORGCHART_TMUX_SOCKET", &other)
         .output()
         .unwrap();
@@ -210,7 +210,7 @@ fn repointing_at_a_folder_without_a_template_is_refused() {
     env.team("missing/oncall");
     fs::remove_file(env.path("missing/oncall/template.yaml")).unwrap();
     let before = env.registry();
-    let error = env.fails(&["start", &team, "--template", &env.folder("missing/oncall")]);
+    let error = env.fails(&["up", &team, "--template", &env.folder("missing/oncall")]);
     assert!(error.contains("template.yaml"), "{error}");
     assert_eq!(env.registry(), before);
 }
@@ -225,12 +225,12 @@ fn a_moved_team_folder_is_re_pointed_after_a_full_stop() {
     fs::create_dir_all(env.path("elsewhere")).unwrap();
     fs::rename(env.path("templates/oncall"), env.path("elsewhere/oncall")).unwrap();
     let moved = env.folder("elsewhere/oncall");
-    let err = env.fails(&["start", &a, "--template", &moved]);
+    let err = env.fails(&["up", &a, "--template", &moved]);
     assert!(err.contains(&format!("brg stop {a}")), "{err}");
     env.ok(&["stop", &a]);
-    let err = env.fails(&["start", &a]);
+    let err = env.fails(&["up", &a]);
     assert!(err.contains("--template"), "{err}");
-    env.ok(&["start", &a, "--template", &moved]);
+    env.ok(&["up", &a, "--template", &moved]);
     env.wait_for("lead idle", || env.state_of(&a, "lead") == "idle");
     assert_eq!(env.member(&a, "lead"), lead, "the same team and member");
     let inbox = stdout(&env.ok(&["msg", "list", "--member", &lead, "--team", &a, "--full"]));
@@ -244,7 +244,7 @@ fn a_removed_working_folder_refuses_start() {
     let a = env.create("oncall", "work/a");
     env.ok(&["stop", &a]);
     fs::remove_dir_all(env.path("work/a")).unwrap();
-    let err = env.fails(&["start", &a]);
+    let err = env.fails(&["up", &a]);
     assert!(
         err.contains("working folder") && err.contains("gone"),
         "{err}"
@@ -283,7 +283,7 @@ fn an_unreadable_store_still_stops_and_delete_needs_force() {
     )
     .unwrap();
     env.ok(&["stop", &a]);
-    let err = env.fails(&["start", &a]);
+    let err = env.fails(&["up", &a]);
     assert!(
         err.contains("damaged") && err.contains("store.json"),
         "{err}"
@@ -355,7 +355,7 @@ fn a_start_that_never_reached_tmux_leaves_nothing_held() {
     // A later start of an existing team: stop and delete still work.
     let a = env.create("oncall", "work/a");
     env.ok(&["stop", &a]);
-    let out = unusable(&["start", &a]);
+    let out = unusable(&["up", &a]);
     assert!(!out.status.success(), "{}", both(&out));
     let out = env.ok(&["stop", &a]);
     assert!(stdout(&out).contains("not running"), "{}", both(&out));
@@ -396,8 +396,8 @@ fn a_start_refuses_unreadable_records_full_or_member() {
         "bad json",
     )
     .unwrap();
-    for target in [a.clone(), format!("{a}/{lead}")] {
-        let err = env.fails(&["start", &target]);
+    for (verb, target) in [("up", a.clone()), ("start", format!("{a}/{lead}"))] {
+        let err = env.fails(&[verb, &target]);
         assert!(
             err.contains("can't be read") && err.contains("brg create"),
             "{target}: {err}"
@@ -505,7 +505,7 @@ fn a_failed_create_never_takes_back_a_team_started_meanwhile() {
         .next()
         .unwrap()
         .clone();
-    env.ok(&["start", &a]);
+    env.ok(&["up", &a]);
     fs::write(&pause, "").unwrap();
     let out = failing.wait_with_output().unwrap();
     assert!(!out.status.success(), "{}", both(&out));

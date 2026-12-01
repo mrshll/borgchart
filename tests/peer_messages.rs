@@ -230,7 +230,7 @@ fn peer_routes_refuse_non_roots_child_roots_locked_ends_and_identity_overrides()
             .find(|id| id.starts_with(&format!("{}/", peers.trees[side])))
             .unwrap()
             .clone();
-        peers.env.ok(&["start", &child]);
+        peers.env.ok(&["up", &child]);
         let lead = peers.env.member(&child, "lead");
         peers.refuses_peer_route(&mut peers.member(&child, &lead, &args));
         let target = format!("{child}/{lead}");
@@ -277,7 +277,7 @@ fn stopped_peer_keeps_mail_and_unacked_peer_work_blocks_tree_deletion() {
     assert_eq!(sent["delivery"], "stored");
     assert_eq!(peers.env.row(&peers.trees[1], "lead")["unacked"], 1);
     assert!(!peers.env.brg(&["delete", &peers.trees[1]]).status.success());
-    peers.env.ok(&["start", &peers.trees[1]]);
+    peers.env.ok(&["up", &peers.trees[1]]);
     assert_eq!(peers.inbox(1)["records"][0]["id"], "m2");
     peers.env.ok(&["stop", &peers.trees[1]]);
     peers.env.ok(&["delete", &peers.trees[1], "--force"]);

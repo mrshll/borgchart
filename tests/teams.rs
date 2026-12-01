@@ -36,7 +36,7 @@ fn starting_repairs_an_unresolved_parent_so_recursive_stop_reaches_the_child() {
     env.wait_for("child idle", || env.state_of(&inst, "helper") == "idle");
     env.ok(&["create", &format!("{inst}/lead")]);
     let parent = env.member(&inst, "lead");
-    env.ok(&["start", &inst]);
+    env.ok(&["up", &inst]);
     env.ok(&["stop", "-r", &format!("{inst}/{parent}")]);
     assert_eq!(env.state_of(&inst, "helper"), "stopped");
     env.ok(&["stop", &inst]);
@@ -110,7 +110,7 @@ fn deleted_members_cannot_restart_or_receive_work_and_ids_are_never_reused() {
     assert!(env.rows(&inst).iter().all(|r| r["member"] != lead));
     let out = env.publish(&inst, &json!({"to": lead, "body": "Do not deliver."}));
     assert!(!out.status.success(), "{}", both(&out));
-    env.ok(&["start", &inst]);
+    env.ok(&["up", &inst]);
     let replacement = env.member(&inst, "lead");
     assert_ne!(replacement, lead);
     assert_eq!(env.row(&inst, "lead")["unacked"], 0);
@@ -209,7 +209,7 @@ fn members_can_be_deleted_without_a_message_bus() {
     let lead = env.member(&inst, "lead");
     env.ok(&["stop", &inst]);
     env.ok(&["delete", &format!("{inst}/{lead}")]);
-    env.ok(&["start", &inst]);
+    env.ok(&["up", &inst]);
     assert_ne!(env.member(&inst, "lead"), lead);
     env.ok(&["stop", &inst]);
     env.ok(&["delete", &inst]);
@@ -499,8 +499,8 @@ fn start_brings_back_what_should_run_and_leaves_running_members_alone() {
     env.wait_for("helper idle", || env.state_of(&inst, "helper") == "idle");
     // Running: only a crashed member is started again.
     env.tmux(&["kill-window", "-t", &format!("=brg-{inst}:={lead}")]);
-    let out = env.ok(&["start", &inst]);
-    assert!(stdout(&out).contains("already running"), "{}", both(&out));
+    let out = env.ok(&["up", &inst]);
+    assert!(stdout(&out).contains("running, current"), "{}", both(&out));
     env.wait_for("lead idle", || env.state_of(&inst, "lead") == "idle");
     assert_eq!(env.starts(&lead).len(), 2);
     assert_eq!(env.starts(&helper).len(), 1);
@@ -509,7 +509,7 @@ fn start_brings_back_what_should_run_and_leaves_running_members_alone() {
     env.ok(&["stop", &inst]);
     let out = env.ok(&["stop", &inst]);
     assert!(stdout(&out).contains("not running"), "{}", both(&out));
-    env.ok(&["start", &inst]);
+    env.ok(&["up", &inst]);
     env.wait_for("helper idle", || env.state_of(&inst, "helper") == "idle");
     assert_eq!(env.starts(&helper).len(), 2);
     assert_eq!(env.starts(&lead).len(), 3);
@@ -530,7 +530,7 @@ fn full_start_leaves_a_stopped_member_with_unacked_messages_stopped() {
     );
     assert!(out.status.success(), "{}", both(&out));
     env.ok(&["stop", &inst]);
-    env.ok(&["start", &inst]);
+    env.ok(&["up", &inst]);
     env.wait_for("lead idle", || env.state_of(&inst, "lead") == "idle");
     assert_eq!(env.state_of(&inst, "scout"), "stopped");
     assert_eq!(env.starts(&scout).len(), 1);
@@ -814,7 +814,7 @@ fn auth_comes_from_the_configuration_and_a_missing_file_means_login() {
     );
     assert_eq!(env.starts(&lead_b).len(), 1);
     env.ok(&["stop", &b]);
-    env.ok(&["start", &b]);
+    env.ok(&["up", &b]);
     env.wait_for("lead idle", || env.state_of(&b, "lead") == "idle");
     assert!(
         env.starts(&lead_b)[1]["env"]

@@ -177,12 +177,12 @@ fn ancestors_manage_child_teams_and_members_at_every_depth() {
     let env = department();
     let dept = env.create("oncall", "work/a");
     let dev = prepared_copy(&env, &dept, "dev");
-    member_ok(&env, &dept, "lead", &["start", &dev]);
+    member_ok(&env, &dept, "lead", &["up", &dev]);
     env.wait_for("dev lead idle", || env.state_of(&dev, "lead") == "idle");
     member_ok(&env, &dept, "lead", &["create", &format!("{dev}/helper")]);
     env.wait_for("dev helper idle", || env.state_of(&dev, "helper") == "idle");
     let panel = prepared_copy(&env, &dev, "design");
-    member_ok(&env, &dept, "lead", &["start", &panel]);
+    member_ok(&env, &dept, "lead", &["up", &panel]);
     env.wait_for("panel lead idle", || env.state_of(&panel, "lead") == "idle");
     for (inst, role) in [(&dev, "lead"), (&dev, "helper"), (&panel, "lead")] {
         let target = format!("{inst}/{}", env.member(inst, role));
@@ -201,7 +201,7 @@ fn ancestors_manage_child_teams_and_members_at_every_depth() {
     member_ok(&env, &dept, "lead", &["delete", &panel]);
     member_ok(&env, &dept, "lead", &["stop", &dev]);
     assert_eq!(env.state_of(&dev, "lead"), "stopped");
-    member_ok(&env, &dept, "lead", &["start", &dev]);
+    member_ok(&env, &dept, "lead", &["up", &dev]);
     env.wait_for("dev lead restarted", || {
         env.state_of(&dev, "lead") == "idle"
     });
@@ -216,7 +216,7 @@ fn dev_leads_manage_their_helpers_and_panel() {
     let env = department();
     let dept = env.create("oncall", "work/a");
     let dev = prepared_copy(&env, &dept, "dev");
-    env.ok(&["start", &dev]);
+    env.ok(&["up", &dev]);
     env.wait_for("dev lead idle", || env.state_of(&dev, "lead") == "idle");
     member_ok(&env, &dev, "lead", &["create", &format!("{dev}/helper")]);
     env.wait_for("helper idle", || env.state_of(&dev, "helper") == "idle");
@@ -227,7 +227,7 @@ fn dev_leads_manage_their_helpers_and_panel() {
     member_ok(&env, &dev, "lead", &["delete", &helper]);
     let out = member_ok(&env, &dev, "lead", &["create", &format!("{dev}/design")]);
     let (panel, _) = copy_from_output(&env, &out);
-    member_ok(&env, &dev, "lead", &["start", &panel]);
+    member_ok(&env, &dev, "lead", &["up", &panel]);
     env.wait_for("panel lead idle", || env.state_of(&panel, "lead") == "idle");
     let designer = format!("{panel}/{}", env.member(&panel, "lead"));
     member_ok(&env, &dev, "lead", &["stop", &designer]);
@@ -245,7 +245,7 @@ fn lifecycle_refuses_targets_outside_recorded_subtrees() {
     let first = prepared_copy(&env, &dept, "dev");
     let second = prepared_copy(&env, &dept, "dev");
     for copy in [&first, &second] {
-        env.ok(&["start", copy]);
+        env.ok(&["up", copy]);
         env.wait_for("child team lead idle", || {
             env.state_of(copy, "lead") == "idle"
         });
@@ -253,7 +253,7 @@ fn lifecycle_refuses_targets_outside_recorded_subtrees() {
     env.ok(&["create", &format!("{first}/helper")]);
     env.wait_for("helper idle", || env.state_of(&first, "helper") == "idle");
     let panel = prepared_copy(&env, &first, "design");
-    env.ok(&["start", &panel]);
+    env.ok(&["up", &panel]);
     env.wait_for("panel roots idle", || {
         env.state_of(&panel, "lead") == "idle" && env.state_of(&panel, "scout") == "idle"
     });
@@ -277,7 +277,12 @@ fn lifecycle_refuses_targets_outside_recorded_subtrees() {
         (&panel, "lead", &panel),
     ];
     for (caller, role, target) in forbidden {
-        for verb in ["start", "stop"] {
+        let launch = if [&first, &dept, &second, &other, &panel].contains(&target) {
+            "up"
+        } else {
+            "start"
+        };
+        for verb in [launch, "stop"] {
             let before = env.registry();
             member_refused(&env, caller, role, &[verb, target]);
             assert_eq!(env.registry(), before);
@@ -315,7 +320,7 @@ fn stopped_replaced_and_partial_starts_cannot_manage_subtrees() {
     let lead = env.member(&dept, "lead");
     let lead_address = format!("{dept}/{lead}");
     env.ok(&["stop", &lead_address]);
-    for verb in ["create", "start", "stop", "delete"] {
+    for verb in ["create", "up", "stop", "delete"] {
         let target = if verb == "create" {
             format!("{dept}/dev")
         } else {
@@ -326,7 +331,7 @@ fn stopped_replaced_and_partial_starts_cannot_manage_subtrees() {
         assert_eq!(env.registry(), before);
     }
     env.ok(&["start", &lead_address]);
-    for verb in ["create", "start", "stop", "delete"] {
+    for verb in ["create", "up", "stop", "delete"] {
         let target = if verb == "create" {
             format!("{dept}/dev")
         } else {
@@ -342,7 +347,7 @@ fn stopped_replaced_and_partial_starts_cannot_manage_subtrees() {
     let mut partial: serde_json::Value = serde_json::from_slice(&original).unwrap();
     partial.as_object_mut().unwrap().remove("pane");
     fs::write(&path, partial.to_string()).unwrap();
-    for verb in ["create", "start", "stop", "delete"] {
+    for verb in ["create", "up", "stop", "delete"] {
         let target = if verb == "create" {
             format!("{dept}/dev")
         } else {
@@ -359,7 +364,7 @@ fn stopped_replaced_and_partial_starts_cannot_manage_subtrees() {
         "BORGCHART_MEMBER",
         "BORGCHART_INCARNATION",
     ] {
-        for verb in ["create", "start", "stop", "delete"] {
+        for verb in ["create", "up", "stop", "delete"] {
             let target = if verb == "create" {
                 format!("{dept}/dev")
             } else {
@@ -378,7 +383,7 @@ fn stopped_replaced_and_partial_starts_cannot_manage_subtrees() {
             assert_eq!(env.registry(), before);
         }
     }
-    let out = member_cmd(&env, &dept, "lead", 1, &["start", &dev])
+    let out = member_cmd(&env, &dept, "lead", 1, &["up", &dev])
         .output()
         .unwrap();
     assert!(out.status.success(), "latest start: {}", both(&out));
@@ -392,7 +397,7 @@ fn recorded_child_team_parents_survive_live_team_edits() {
     env.ok(&["create", &format!("{dept}/scout")]);
     env.wait_for("scout idle", || env.state_of(&dept, "scout") == "idle");
     let dev = prepared_copy(&env, &dept, "dev");
-    env.ok(&["start", &dev]);
+    env.ok(&["up", &dev]);
     env.wait_for("dev lead idle", || env.state_of(&dev, "lead") == "idle");
     let team = env.path("templates/oncall/template.yaml");
     let original = fs::read_to_string(&team).unwrap();
@@ -548,9 +553,9 @@ fn scoped_cleanup_preserves_leftovers_outside_the_callers_authority() {
     let env = department();
     let dept = env.create("oncall", "work/a");
     let child = prepared_copy(&env, &dept, "dev");
-    env.ok(&["start", &child]);
+    env.ok(&["up", &child]);
     let panel = prepared_copy(&env, &child, "design");
-    env.ok(&["start", &panel]);
+    env.ok(&["up", &panel]);
     let scout = env.member(&panel, "scout");
     let scout_addr = format!("{panel}/{scout}");
     env.ok(&["stop", &scout_addr]);
@@ -566,7 +571,7 @@ fn scoped_cleanup_preserves_leftovers_outside_the_callers_authority() {
     fs::create_dir_all(&leftover).unwrap();
 
     let sibling = prepared_copy(&env, &dept, "dev");
-    env.ok(&["start", &sibling]);
+    env.ok(&["up", &sibling]);
     member_refused(&env, &sibling, "lead", &["cleanup", &child]);
     member_ok(&env, &dept, "lead", &["cleanup", &dept]);
     assert!(leftover.is_dir());

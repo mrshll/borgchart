@@ -107,7 +107,7 @@ fn completion_offers_teams_kept_members_and_templates() {
     env.ok(&["delete", &format!("{inst}/{scout}")]);
     let out = env.ok(&["create", &format!("{inst}/dev")]);
     let copy = stdout(&out).split_whitespace().next().unwrap().to_string();
-    env.ok(&["start", &copy]);
+    env.ok(&["up", &copy]);
     env.wait_for("child team lead", || !env.member(&copy, "lead").is_empty());
     let copy_lead = env.member(&copy, "lead");
 

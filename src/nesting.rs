@@ -155,8 +155,9 @@ pub fn create(
             folder.display(),
             start.map(|s| s.detail()).unwrap_or_default()
         ),
-        notes: vec![format!("start it: brg start {full_id}")],
+        notes: vec![format!("start it: brg up {full_id}")],
         failed: false,
+        changed: false,
     })
 }
 

@@ -14,7 +14,7 @@ brg-seat route codex gpt-6.2-astra
 | `wait: …` | 3 | don't launch; check again later |
 | usage error | 2 | wrong arguments |
 
-Anything else, including an error or a missing executable (127), means wait. A wait never authorizes another vendor or model. The command only checks quota: it launches nothing and changes no settings, and brg's own `create` and `start` don't run it for you.
+Anything else, including an error or a missing executable (127), means wait. A wait never authorizes another vendor or model. The command only checks quota: it launches nothing and changes no settings, and brg's own `create`, `up` and `start` leave that check to you.
 
 Codex accepts `astra`, `sol`, `terra` and `luna`. The route answer names the model selected from the visible picker. A member can select a newer version at its next start. For a full model name, a newer visible version in its tier adds an advisory line and the quota decision still applies to the requested model.
 

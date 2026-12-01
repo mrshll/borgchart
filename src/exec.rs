@@ -81,12 +81,16 @@ pub fn run_main(
     };
     let Some(meta) = meta else {
         return fail(format!(
-            "team `{}` isn't running (no state); start it with `brg start {}`",
+            "team `{}` isn't running (no state); start it with `brg up {}`",
             state.id, state.id
         ));
     };
     let Some(plugin_meta) = meta.plugins.get(plugin) else {
-        return fail(format!("unknown plugin `{plugin}`"));
+        let addr = format!("{}/{member}", state.id);
+        return fail(format!(
+            "plugin `{plugin}` is no longer in team `{}`'s template; your command list is from before that change: ask your lead to restart you (brg stop {addr} && brg start {addr})",
+            state.id
+        ));
     };
     // A shim belongs to a member, but does not confer a new incarnation.
     // Preserve and fence its caller's identity before running any action.
@@ -120,7 +124,8 @@ pub fn run_main(
             Ok(settings) => settings,
             Err(_) => {
                 return fail(format!(
-                    "cannot read plugin `{plugin}` settings; stop the whole team and start it again"
+                    "cannot read plugin `{plugin}` settings. Run `{}` to restart the team",
+                    state::restart_hint(&state.id)
                 ));
             }
         },

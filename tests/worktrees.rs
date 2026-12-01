@@ -145,7 +145,7 @@ fn members_get_their_own_worktrees_and_keep_slots_without_filling_max() {
     env.ok(&["stop", &format!("{inst}/{next}")]);
     env.ok(&["delete", &format!("{inst}/{next}")]);
     env.ok(&["stop", &inst]);
-    env.ok(&["start", &inst]);
+    env.ok(&["up", &inst]);
     assert_eq!(env.copies(&inst), [second]);
     env.ok(&["stop", &inst]);
 }
@@ -164,7 +164,7 @@ fn members_without_a_worktree_share_the_team_folder() {
         assert_eq!(env.starts(id)[0]["cwd"], folder.display().to_string());
     }
     env.ok(&["stop", &inst]);
-    env.ok(&["start", &inst]);
+    env.ok(&["up", &inst]);
     for id in [&first, &second] {
         assert_eq!(env.starts(id).len(), 2);
     }
@@ -284,7 +284,7 @@ fn create_and_a_full_start_name_the_worktrees_they_add() {
     env.ok(&["stop", &inst]);
     env.ok(&["delete", &format!("{inst}/{first}")]);
     // A full start gives the `start: true` role a new member and worktree.
-    let out = stdout(&env.ok(&["start", &inst]));
+    let out = stdout(&env.ok(&["up", &inst]));
     let second = env.member(&inst, "helper");
     assert_ne!(first, second);
     named(&out, &inst, &second);
@@ -311,7 +311,7 @@ fn refused_replacement_starts_do_not_leave_unkept_member_folders() {
     // The lead's worktree is gone, so the start is refused before it saves.
     fs::remove_dir_all(env.worktree(&format!("{inst}/{}", env.member(&inst, "lead")))).unwrap();
 
-    env.fails(&["start", &inst]);
+    env.fails(&["up", &inst]);
     assert!(env.copies(&inst).is_empty());
     let left: Vec<String> = fs::read_dir(env.path("state-worktrees"))
         .unwrap()
@@ -340,7 +340,7 @@ fn refused_starts_keep_folders_for_members_saved_before_launch() {
     fs::remove_dir_all(&tmp).unwrap();
     fs::write(&tmp, "obstruct startup").unwrap();
 
-    env.fails(&["start", &inst]);
+    env.fails(&["up", &inst]);
     let replacement = env.member(&inst, "helper");
     assert!(!replacement.is_empty());
     assert_ne!(replacement, first);
@@ -464,7 +464,7 @@ fn start_true_roles_keep_members_when_max_is_lowered() {
     assert!(out.status.success(), "{}", both(&out));
     let inst = stdout(&out).split_whitespace().next().unwrap().to_string();
     assert_eq!(env.copies(&inst).len(), 1);
-    env.ok(&["start", &inst]);
+    env.ok(&["up", &inst]);
     assert_eq!(env.copies(&inst).len(), 1);
     env.copy(&inst);
     let kept = env.copies(&inst);
@@ -476,7 +476,7 @@ fn start_true_roles_keep_members_when_max_is_lowered() {
             .replace("max: 3", "max: 1"),
     )
     .unwrap();
-    env.ok(&["start", &inst]);
+    env.ok(&["up", &inst]);
     assert_eq!(env.copies(&inst), kept);
     let out = env
         .cmd(&["create", &format!("{inst}/helper")])
@@ -488,7 +488,7 @@ fn start_true_roles_keep_members_when_max_is_lowered() {
     for id in &kept {
         env.ok(&["delete", &format!("{inst}/{id}")]);
     }
-    env.ok(&["start", &inst]);
+    env.ok(&["up", &inst]);
     let replacement = env.copies(&inst);
     assert_eq!(replacement.len(), 1);
     assert!(!kept.contains(&replacement[0]));
@@ -918,7 +918,7 @@ fn derived_members_inherit_the_child_team_commit_even_after_the_remote_moves() {
         format!("gitdir: {}\n", gadgets.join(".git").display()),
     )
     .unwrap();
-    env.ok(&["start", &copy]);
+    env.ok(&["up", &copy]);
     env.ok(&["create", &format!("{copy}/helper")]);
     let member = env.member(&copy, "helper");
     let derived = env.worktree(&format!("{copy}/{member}"));
@@ -1051,7 +1051,7 @@ fn repo_members_can_select_a_clone_at_any_depth_but_shared_roles_cannot() {
     let env = repositories_env("main");
     let inst = env.create("oncall", "work/a");
     let copy = repo_copy(&env, &inst, "widgets", None);
-    env.ok(&["start", &copy]);
+    env.ok(&["up", &copy]);
     let out = env.ok(&[
         "create",
         &format!("{copy}/helper"),
@@ -1085,7 +1085,7 @@ fn repo_fetch_preserves_credentials_without_blocking_other_registry_changes() {
         let inst = env.create("oncall", "work/a");
         let parent = if agent {
             let copy = repo_copy(&env, &inst, "gadgets", None);
-            env.ok(&["start", &copy]);
+            env.ok(&["up", &copy]);
             copy
         } else {
             inst.clone()

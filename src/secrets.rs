@@ -83,7 +83,7 @@ pub fn values_for(v: &Validated, id: &str, names: &[String]) -> Result<PluginVal
     }
     if crate::runtime::has_member_context() || crate::runtime::plugin_context() {
         return Err(format!(
-            "team {id} takes secrets from the resolver; ask the owner to run brg start {id}"
+            "team {id} takes secrets from the resolver; ask the owner to run brg up {id}"
         ));
     }
     let resolver = &v.config.secrets.as_ref().ok_or_else(|| {

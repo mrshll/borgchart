@@ -126,7 +126,7 @@ roles:
     }
 
     /// The tests act on the fixture's one team, working in `work`, and
-    /// name members by role: `start` creates the team the first time,
+    /// name members by role: `up` creates the team the first time,
     /// `start <role>` creates or starts its member, and `stop`, `status`,
     /// `logs` and `msg send` (with `--from`) go to the team.
     fn translate(&self, args: &[&str]) -> Vec<String> {
@@ -138,13 +138,13 @@ roles:
         };
         let own = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         match args {
-            ["start"] => match &inst {
+            ["up"] => match &inst {
                 None => vec![
                     "create".into(),
                     self.path("team").display().to_string(),
                     self.path("work").display().to_string(),
                 ],
-                Some(i) => vec!["start".into(), i.clone()],
+                Some(i) => vec!["up".into(), i.clone()],
             },
             ["start", role] => match (&inst, self.member_id(role)) {
                 (Some(i), None) => vec!["create".into(), format!("{i}/{role}")],
@@ -316,7 +316,7 @@ roles:
     }
 
     fn up(&self) {
-        let out = self.brg(&["start"]);
+        let out = self.brg(&["up"]);
         assert!(
             out.status.success(),
             "up failed:\n{}\n{}",
@@ -330,6 +330,46 @@ roles:
 
 fn stdout(out: &Output) -> String {
     String::from_utf8_lossy(&out.stdout).to_string()
+}
+
+fn window_pane(env: &Env, team: &str, window: &str) -> Option<String> {
+    let prefix = format!("brg-{team}:{window} ");
+    env.tmux(&[
+        "list-panes",
+        "-a",
+        "-F",
+        "#{session_name}:#{window_name} #{pane_id} #{pane_pid}",
+    ])
+    .lines()
+    .find_map(|line| line.strip_prefix(&prefix).map(str::to_string))
+}
+
+fn incarnations(env: &Env, team: &str) -> [Vec<u8>; 2] {
+    ["alpha", "beta"].map(|role| {
+        fs::read(env.path(&format!(
+            "state/{team}/members/{}/incarnation.json",
+            env.m(role)
+        )))
+        .unwrap()
+    })
+}
+
+fn pager_action(env: &Env, team: &str) -> Output {
+    let alpha = env.m("alpha");
+    let start = env
+        .events("alpha")
+        .into_iter()
+        .find(|event| event["event"] == "start")
+        .unwrap();
+    let context: std::collections::BTreeMap<String, String> =
+        serde_json::from_value(start["env"].clone()).unwrap();
+    let shim = env.path(&format!("state/{team}/members/{alpha}/bin/pager"));
+    common::command(shim)
+        .env_clear()
+        .envs(context)
+        .args(["read", "fixture"])
+        .output()
+        .unwrap()
 }
 
 fn submissions(env: &Env, member: &str) -> Vec<String> {
@@ -492,7 +532,7 @@ roles:
   gamma: {prompt: gamma.md, start: false}
 "#,
     );
-    let created = env.brg(&["start"]);
+    let created = env.brg(&["up"]);
     assert!(
         created.status.success(),
         "{}",
@@ -512,7 +552,7 @@ roles:
 fn process_remains_visible_when_no_member_has_been_created() {
     let env = Env::new();
     env.write("team/template.yaml", "plugins:\n  clock: {process: [sleep, '600'], delivers_to: gamma}\nroles:\n  gamma: {prompt: gamma.md, start: false}\n");
-    let created = env.brg(&["start"]);
+    let created = env.brg(&["up"]);
     assert!(
         created.status.success(),
         "{}",
@@ -541,53 +581,472 @@ fn restarting_a_process_does_not_report_stale_health_from_its_previous_run() {
         .unwrap()
         .set_modified(std::time::UNIX_EPOCH)
         .unwrap();
-    let started = env.brg(&["start"]);
+    let started = env.brg(&["up"]);
     assert!(started.status.success());
     let text = stdout(&started);
     assert!(
         text.lines()
-            .any(|line| line.contains(&env.m("alpha")) && line.ends_with("[pager]")),
+            .any(|line| line.contains(&env.m("alpha")) && line.ends_with("[pager: started]")),
         "{text}"
     );
 }
 
 #[test]
-fn up_twice_is_harmless() {
+fn up_restarts_a_changed_process_with_the_new_arguments() {
     let env = Env::new();
-    env.up();
-    let out = env.brg(&["start"]);
-    assert!(out.status.success());
-    assert!(
-        stdout(&out)
-            .lines()
-            .any(|l| l.contains(&format!(" {} ", env.m("alpha")))
-                && l.ends_with("  already running  [pager]")),
-        "{}",
-        stdout(&out)
+    let template = fs::read_to_string(env.path("team/template.yaml")).unwrap();
+    env.write(
+        "team/template.yaml",
+        &template.replace("[./watch.sh]", "[./watch.sh, first]"),
     );
-    let starts = env
-        .events("alpha")
-        .iter()
-        .filter(|e| e["event"] == "start")
-        .count();
-    assert_eq!(starts, 1);
+    env.script(
+        "team/plugins/pager/watch.sh",
+        "#!/bin/sh\nprintf '%s:%s' \"$1\" \"$PAGER_TOKEN\" > \"$HOME/pager-argument\"\nexec sleep 600\n",
+    );
+    env.up();
+    let argument = || fs::read_to_string(env.path("home/pager-argument")).unwrap_or_default();
+    env.wait_for("first process argument and settings", |_| {
+        argument() == format!("first:{SECRET}")
+    });
+    env.write(
+        "team/template.yaml",
+        &template.replace("[./watch.sh]", "[./watch.sh, second]"),
+    );
+    let out = env
+        .brg_cmd(&["up", &env.instance().unwrap()])
+        .env("PAGER_TOKEN", "fixture-updated")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(
+        stdout(&out).contains("restarted: declaration changed"),
+        "{out:?}"
+    );
+    env.wait_for("changed process argument and settings", |_| {
+        argument() == "second:fixture-updated"
+    });
+}
+
+fn pager_with_resolver(env: &Env) {
+    let template = fs::read_to_string(env.path("team/template.yaml")).unwrap();
+    env.write(
+        "team/template.yaml",
+        &template
+            .replace("    path: plugins/pager\n", "")
+            .replace("[./watch.sh]", "[pager-watch]")
+            .replace("PAGER_TOKEN: ,", "PAGER_TOKEN: {from: 'fake://pager'},"),
+    );
+    env.script("bin/pager", "#!/bin/sh\necho ok\n");
+    env.script(
+        "bin/resolver",
+        "#!/bin/sh\nprintf 'run\n' >> \"$HOME/resolver-runs\"\nshift\nexport BORGCHART_SECRET_0=fixture-token\nexec \"$@\"\n",
+    );
+    env.config("secrets: {resolver: [resolver, '{file}']}\n");
 }
 
 #[test]
-fn full_start_registers_new_plugins_without_restarting_members_or_resolving_known_values() {
+fn up_restarts_a_changed_path_program_with_stored_settings() {
+    let env = Env::new();
+    pager_with_resolver(&env);
+    let script = |version: &str| {
+        env.script(
+            "bin/pager-watch",
+            &format!("#!/bin/sh\nprintf '{version}:%s' \"$PAGER_TOKEN\" > \"$HOME/pager-version\"\nexec sleep 600\n"),
+        );
+    };
+    script("first");
+    env.up();
+    let version = || fs::read_to_string(env.path("home/pager-version")).unwrap_or_default();
+    env.wait_for("first version", |_| version() == "first:fixture-token");
+    script("second");
+    let out = env.brg(&["up"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(
+        stdout(&out).contains("restarted: program changed"),
+        "{out:?}"
+    );
+    env.wait_for("second version", |_| version() == "second:fixture-token");
+    assert_eq!(
+        fs::read_to_string(env.path("home/resolver-runs")).unwrap(),
+        "run\n"
+    );
+}
+
+#[test]
+fn up_without_recorded_fingerprints_restarts_once_without_resolving_settings() {
+    let env = Env::new();
+    pager_with_resolver(&env);
+    let template = fs::read_to_string(env.path("team/template.yaml")).unwrap();
+    env.write(
+        "team/template.yaml",
+        &template.replace("roles:\n", "  scribe: {actions: {read: cat}}\nroles:\n"),
+    );
+    env.script(
+        "bin/pager-watch",
+        "#!/bin/sh\nprintf '%s\n' \"$PAGER_TOKEN\" >> \"$HOME/pager-starts\"\nexec sleep 600\n",
+    );
+    env.up();
+    let team = env.instance().unwrap();
+    let start = env.path(&format!("state/{team}/start.json"));
+    let mut meta: serde_json::Value = serde_json::from_slice(&fs::read(&start).unwrap()).unwrap();
+    let pager = meta["plugins"]["pager"].as_object_mut().unwrap();
+    pager.remove("declaration");
+    pager.remove("process");
+    meta["plugins"]["scribe"]
+        .as_object_mut()
+        .unwrap()
+        .remove("declaration");
+    fs::write(start, serde_json::to_vec(&meta).unwrap()).unwrap();
+    let before = window_pane(&env, &team, "_pager").unwrap();
+
+    let out = env.brg(&["up"]);
+    assert!(out.status.success(), "{out:?}");
+    let text = stdout(&out);
+    for name in ["pager", "scribe"] {
+        assert!(
+            text.contains(&format!(
+                "plugin {name}: restarted with the settings from its last start; if its template entry changed since then, run: brg stop {team} && brg up {team}"
+            )),
+            "{text}"
+        );
+    }
+    let after = window_pane(&env, &team, "_pager").unwrap();
+    assert_ne!(after, before);
+    env.wait_for("plugin restarted with stored settings", |env| {
+        fs::read_to_string(env.path("home/pager-starts"))
+            .is_ok_and(|text| text == "fixture-token\nfixture-token\n")
+    });
+    let again = env.brg(&["up"]);
+    assert!(again.status.success(), "{again:?}");
+    let text = stdout(&again);
+    assert!(text.contains("nothing to change"), "{text}");
+    assert!(!text.contains("settings from its last start"), "{text}");
+    assert_eq!(window_pane(&env, &team, "_pager"), Some(after));
+    assert_eq!(
+        fs::read_to_string(env.path("home/resolver-runs")).unwrap(),
+        "run\n"
+    );
+}
+
+#[test]
+fn up_restarts_a_plugin_after_an_argument_file_changes() {
+    let env = Env::new();
+    let template = fs::read_to_string(env.path("team/template.yaml")).unwrap();
+    env.write(
+        "team/template.yaml",
+        &template.replace("[./watch.sh]", "[./watch.sh, checks.yaml]"),
+    );
+    env.script(
+        "team/plugins/pager/watch.sh",
+        "#!/bin/sh\ncat \"$1\" > \"$HOME/pager-checks\"\nexec sleep 600\n",
+    );
+    env.write("team/plugins/pager/checks.yaml", "first");
+    env.up();
+    let checks = || fs::read_to_string(env.path("home/pager-checks")).unwrap_or_default();
+    env.wait_for("old checks", |_| checks() == "first");
+    env.write("team/plugins/pager/checks.yaml", "second");
+    let out = env.brg(&["up"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(
+        stdout(&out).contains("restarted: checks.yaml changed"),
+        "{out:?}"
+    );
+    env.wait_for("new checks", |_| checks() == "second");
+}
+
+#[test]
+fn up_removes_plugin_process_and_settings_and_reports_stale_members_without_restarting_them() {
+    let env = Env::new();
+    let template = fs::read_to_string(env.path("team/template.yaml")).unwrap();
+    env.write(
+        "team/template.yaml",
+        &template.replace(
+            "roles:\n",
+            "  clock: {process: [clock-watch], delivers_to: alpha}\nroles:\n",
+        ),
+    );
+    env.script("bin/clock-watch", "#!/bin/sh\nexec sleep 600\n");
+    env.script(
+        "team/plugins/pager/watch.sh",
+        "#!/bin/sh\ntrap '' HUP\nsh -c 'while [ -d \"$BORGCHART_STATE_DIR\" ]; do sleep 1; done' &\nprintf '%s' \"$!\" > \"$HOME/pager-child\"\nwait\n",
+    );
+    env.up();
+    let team = env.instance().unwrap();
+    env.wait_for("pager child", |env| env.path("home/pager-child").is_file());
+    let child = fs::read_to_string(env.path("home/pager-child")).unwrap();
+    let state = env.path(&format!("state/{team}"));
+    let settings = state.join("secrets/pager.json");
+    let plugin_data = state.join("plugins/pager/data");
+    fs::write(&plugin_data, "kept").unwrap();
+    assert!(settings.is_file());
+    assert!(window_pane(&env, &team, "_pager").is_some());
+    let old_clock = window_pane(&env, &team, "_clock").unwrap();
+    let member_panes =
+        || ["alpha", "beta"].map(|role| window_pane(&env, &team, &env.m(role)).unwrap());
+    let old_panes = member_panes();
+    let old_incarnations = incarnations(&env, &team);
+
+    let (_, roles) = template.split_once("roles:\n").unwrap();
+    env.write(
+        "team/template.yaml",
+        &format!(
+            "plugins:\n  clock: {{process: [clock-watch], delivers_to: alpha}}\nroles:\n{}",
+            roles.replace("    plugins: {pager: [read]}\n", "")
+        ),
+    );
+    env.script(
+        "bin/clock-watch",
+        "#!/bin/sh\n# Second version.\nexec sleep 600\n",
+    );
+    env.write(
+        "team/beta.md",
+        "---\nmodels: {codex: example-model low}\n---\nUpdated instructions.\n",
+    );
+    let out = env.brg(&["up"]);
+    assert!(out.status.success(), "{out:?}");
+    let text = stdout(&out);
+    println!("$ brg up {team}\n{text}");
+    assert!(text.contains("clock: restarted: program changed"), "{text}");
+    assert_ne!(window_pane(&env, &team, "_clock"), Some(old_clock));
+    assert!(text.contains("stopped: no longer declared"), "{text}");
+    assert!(
+        text.lines().any(|line| line.contains(&env.m("beta"))
+            && line.contains("started before its role's current template")),
+        "{text}"
+    );
+    assert!(window_pane(&env, &team, "_pager").is_none());
+    assert!(!settings.exists());
+    assert_eq!(fs::read_to_string(plugin_data).unwrap(), "kept");
+    assert!(env.status().iter().all(|row| row["name"] != "pager"));
+    let ps = common::command("ps")
+        .args(["-p", &child, "-o", "stat="])
+        .output()
+        .unwrap();
+    let status = stdout(&ps);
+    assert!(
+        !ps.status.success() || status.trim_start().starts_with('Z'),
+        "plugin child {child} still running: {status}"
+    );
+    assert_eq!(member_panes(), old_panes);
+    assert_eq!(incarnations(&env, &team), old_incarnations);
+
+    let action = pager_action(&env, &team);
+    let refusal = String::from_utf8_lossy(&action.stderr);
+    assert!(!action.status.success(), "{action:?}");
+    assert!(
+        refusal.contains("plugin `pager` is no longer in team")
+            && refusal.contains(&format!("brg start {team}/{}", env.m("alpha"))),
+        "{refusal}"
+    );
+
+    let out = env.brg(&["up"]);
+    assert!(out.status.success(), "{out:?}");
+    let text = stdout(&out);
+    println!("$ brg up {team}\n{text}");
+    assert!(text.contains("nothing to change"), "{text}");
+}
+
+#[test]
+fn up_stops_a_dropped_process_and_updates_actions_for_a_running_member() {
+    let env = Env::new();
+    env.script(
+        "team/plugins/pager/pager",
+        "#!/bin/sh\nprintf '%s' \"$PAGER_ROOM\"\n",
+    );
+    env.up();
+    let team = env.instance().unwrap();
+    let action = pager_action(&env, &team);
+    assert!(action.status.success(), "{action:?}");
+    assert_eq!(stdout(&action), "R0000EXAMPLE");
+    assert!(window_pane(&env, &team, "_pager").is_some());
+    let before = incarnations(&env, &team);
+    let template = fs::read_to_string(env.path("team/template.yaml")).unwrap();
+    env.write(
+        "team/template.yaml",
+        &template
+            .replace("    process: [./watch.sh]\n", "")
+            .replace("    delivers_to: alpha\n", "")
+            .replace("R0000EXAMPLE", "R1111EXAMPLE"),
+    );
+
+    let out = env.brg(&["up"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(stdout(&out).contains("pager: updated"), "{out:?}");
+    assert!(window_pane(&env, &team, "_pager").is_none());
+    let action = pager_action(&env, &team);
+    assert!(action.status.success(), "{action:?}");
+    assert_eq!(stdout(&action), "R1111EXAMPLE");
+    assert_eq!(incarnations(&env, &team), before);
+}
+
+#[test]
+fn up_leaves_current_plugin_and_member_panes_and_incarnations_untouched() {
+    let env = Env::new();
+    env.up();
+    let team = env.instance().unwrap();
+    let panes = || {
+        ["_pager".to_string(), env.m("alpha"), env.m("beta")]
+            .map(|window| window_pane(&env, &team, &window).unwrap())
+    };
+    let before_panes = panes();
+    let before_members = incarnations(&env, &team);
+    let out = env.brg(&["up"]);
+    assert!(out.status.success());
+    let output = stdout(&out);
+    assert!(output.contains("running, current"), "{output}");
+    assert!(output.contains("pager: left"), "{output}");
+    assert!(output.contains("nothing to change"), "{output}");
+    assert_eq!(panes(), before_panes);
+    assert_eq!(incarnations(&env, &team), before_members);
+}
+
+#[test]
+fn up_reconciles_running_children_and_restores_only_the_children_that_ran_at_full_stop() {
+    let env = Env::new();
+    let template = fs::read_to_string(env.path("team/template.yaml")).unwrap();
+    env.write(
+        "team/template.yaml",
+        &format!(
+            "{template}  child: {{template: workshop, parent: alpha, start: false, max: 2}}\n"
+        ),
+    );
+    env.write(
+        "templates/workshop/template.yaml",
+        "plugins:\n  clock: {process: [clock-watch], delivers_to: lead}\nroles:\n  lead: {prompt: lead.md}\n  leaf: {template: studio, parent: lead}\n",
+    );
+    env.write(
+        "templates/workshop/lead.md",
+        "---\n---\nYou are the lead.\n",
+    );
+    env.write(
+        "templates/studio/template.yaml",
+        "plugins:\n  clock: {process: [clock-watch], delivers_to: lead}\nroles:\n  lead: {prompt: lead.md}\n",
+    );
+    env.write("templates/studio/lead.md", "---\n---\nYou are the lead.\n");
+    env.config("templates: [./templates]\n");
+    env.script("bin/clock-watch", "#!/bin/sh\nexec sleep 600\n");
+    env.up();
+    let team = env.instance().unwrap();
+    let role = format!("{team}/child");
+    for name in ["running", "parked"] {
+        let out = env.brg(&["create", &role, "--name", name]);
+        assert!(out.status.success(), "{out:?}");
+    }
+    let running = format!("{team}/child-running");
+    let parked = format!("{team}/child-parked");
+    let start = env.brg(&["up", &parked]);
+    assert!(start.status.success(), "{start:?}");
+    assert!(window_pane(&env, &parked, "_clock").is_some());
+    let stop = env.brg_cmd(&[]).args(["stop", &parked]).output().unwrap();
+    assert!(stop.status.success(), "{stop:?}");
+    assert!(window_pane(&env, &parked, "_clock").is_none());
+    assert!(window_pane(&env, &team, "_pager").is_some());
+    let start = env.brg(&["up", &running]);
+    assert!(start.status.success(), "{start:?}");
+    let create = env.brg(&["create", &format!("{running}/leaf"), "--name", "nested"]);
+    assert!(create.status.success(), "{create:?}");
+    let nested = format!("{running}/leaf-nested");
+    let start = env.brg(&["up", &nested]);
+    assert!(start.status.success(), "{start:?}");
+    let clocks = || [&running, &nested].map(|team| window_pane(&env, team, "_clock"));
+    let old_clocks = clocks();
+    assert!(old_clocks.iter().all(Option::is_some));
+    env.script(
+        "bin/clock-watch",
+        "#!/bin/sh\n# A new build.\nexec sleep 600\n",
+    );
+
+    let out = env.brg(&["up"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(
+        stdout(&out).contains("clock: restarted: program changed"),
+        "{out:?}"
+    );
+    for (before, after) in old_clocks.into_iter().zip(clocks()) {
+        assert!(after.is_some());
+        assert_ne!(before, after);
+    }
+    assert!(window_pane(&env, &parked, "_clock").is_none());
+
+    let stop = env.brg(&["stop"]);
+    assert!(stop.status.success(), "{stop:?}");
+    assert!(clocks().iter().all(Option::is_none));
+    let out = env.brg(&["up"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(clocks().iter().all(Option::is_some));
+    assert!(window_pane(&env, &team, "_pager").is_some());
+    assert!(window_pane(&env, &team, &env.m("alpha")).is_some());
+    assert!(window_pane(&env, &parked, "_clock").is_none());
+}
+
+#[test]
+fn up_and_start_refuse_the_other_commands_target_with_the_correct_command() {
+    let env = Env::new();
+    let template = fs::read_to_string(env.path("team/template.yaml")).unwrap();
+    env.write(
+        "team/template.yaml",
+        &format!("{template}  child: {{template: workshop, parent: alpha}}\n"),
+    );
+    env.write(
+        "templates/workshop/template.yaml",
+        "roles:\n  lead: {prompt: lead.md}\n",
+    );
+    env.write(
+        "templates/workshop/lead.md",
+        "---\n---\nYou are the lead.\n",
+    );
+    env.config("templates: [./templates]\n");
+    env.up();
+    let team = env.instance().unwrap();
+    let member = format!("{team}/{}", env.m("alpha"));
+    let out = env.brg(&["create", &format!("{team}/child"), "--name", "parked"]);
+    assert!(out.status.success(), "{out:?}");
+    let child = format!("{team}/child-parked");
+    for target in [&team, &child] {
+        let out = env.brg_cmd(&[]).args(["start", target]).output().unwrap();
+        assert!(!out.status.success(), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(&format!("brg up {target}")),
+            "{out:?}"
+        );
+    }
+    let out = env.brg(&["up", &member]);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains(&format!("brg start {member}")),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn up_reports_a_running_member_whose_role_was_removed() {
+    let env = Env::new();
+    env.up();
+    assert!(env.brg(&["start", "gamma"]).status.success());
+    let team = env.instance().unwrap();
+    let member = env.m("gamma");
+    let pane = window_pane(&env, &team, &member).unwrap();
+    let template = fs::read_to_string(env.path("team/template.yaml")).unwrap();
+    let (remaining, _) = template.rsplit_once("  gamma:\n").unwrap();
+    env.write("team/template.yaml", remaining);
+
+    let out = env.brg(&["up"]);
+    assert!(out.status.success(), "{out:?}");
+    let text = stdout(&out);
+    assert!(
+        text.lines().any(|line| line.contains(&member)
+            && line.contains("started before its role's current template")),
+        "{text}"
+    );
+    assert_eq!(window_pane(&env, &team, &member), Some(pane));
+}
+
+#[test]
+fn up_registers_new_plugins_without_restarting_members_or_resolving_known_values() {
     let env = Env::new();
     env.up();
     let inst = env.instance().unwrap();
-    let incarnations = || {
-        ["alpha", "beta"].map(|role| {
-            fs::read(env.path(&format!(
-                "state/{inst}/members/{}/incarnation.json",
-                env.m(role)
-            )))
-            .unwrap()
-        })
-    };
-    let before = incarnations();
+    let before = incarnations(&env, &inst);
     let template = fs::read_to_string(env.path("team/template.yaml")).unwrap();
     env.write(
         "team/template.yaml",
@@ -606,14 +1065,14 @@ fn full_start_registers_new_plugins_without_restarting_members_or_resolving_know
     );
     env.config("secrets: {resolver: [resolver, '{file}']}\n");
     let out = env
-        .brg_cmd(&["start"])
+        .brg_cmd(&["up"])
         .env("BORGCHART_MEMBER", env.m("alpha"))
         .output()
         .unwrap();
     assert!(!out.status.success(), "{out:?}");
     assert!(!env.path("home/resolver-runs").exists());
     let out = env
-        .brg_cmd(&["start"])
+        .brg_cmd(&["up"])
         .env_remove("PAGER_TOKEN")
         .output()
         .unwrap();
@@ -623,8 +1082,8 @@ fn full_start_registers_new_plugins_without_restarting_members_or_resolving_know
             .iter()
             .any(|r| r["name"] == "clock" && r["state"] == "alive" && r["detail"] == "ok")
     });
-    assert_eq!(incarnations(), before);
-    assert!(env.brg(&["start"]).status.success());
+    assert_eq!(incarnations(&env, &inst), before);
+    assert!(env.brg(&["up"]).status.success());
     assert_eq!(
         fs::read_to_string(env.path("home/resolver-runs")).unwrap(),
         "run\n"
@@ -654,7 +1113,7 @@ fn stop_during_plugin_resolution_refuses_a_restart_with_incomplete_values() {
     );
     env.config("secrets: {resolver: [resolver, '{file}']}\n");
     let start = env
-        .brg_cmd(&["start"])
+        .brg_cmd(&["up"])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
@@ -1041,14 +1500,21 @@ fn shim_refuses_wrong_member_identity_and_corrupt_settings_without_leaking() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let settings = env.path(&format!(
-        "state/{}/secrets/pager.json",
-        env.instance().unwrap()
-    ));
+    let team = env.instance().unwrap();
+    let settings = env.path(&format!("state/{team}/secrets/pager.json"));
     fs::write(settings, serde_json::to_string(SECRET).unwrap()).unwrap();
     let out = action.output().unwrap();
     assert!(!out.status.success());
-    assert!(!String::from_utf8_lossy(&out.stderr).contains(SECRET));
+    let err = String::from_utf8_lossy(&out.stderr);
+    let restart = format!("brg stop {team} && brg up {team}");
+    assert!(err.contains(&restart), "{err}");
+    assert!(!err.contains(SECRET));
+    let out = env.brg(&["up"]);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains(&restart),
+        "{out:?}"
+    );
     let calls = walk(&env.path("state"))
         .into_iter()
         .find(|p| p.ends_with("plugins/pager/calls.log"))
@@ -1575,7 +2041,7 @@ fn windows_get_tmux_terminal_and_colour_not_the_callers() {
     // terminal, not tmux) leaking in instead of the server's.
     let env = Env::new();
     let out = env
-        .brg_cmd(&["start"])
+        .brg_cmd(&["up"])
         .env("TERM", "caller-term")
         .env("COLORTERM", "caller-colour")
         .output()
@@ -1696,7 +2162,7 @@ fn locked_member_without_an_active_gate_is_stopped() {
     fs::create_dir_all(env.path("home/fake-agent")).unwrap();
     fs::write(env.path("home/fake-agent/no-hooks"), "").unwrap();
     let out = env
-        .brg_cmd(&["start"])
+        .brg_cmd(&["up"])
         .env("BORGCHART_GATE_WAIT_MS", "1500")
         .output()
         .unwrap();
@@ -1786,7 +2252,7 @@ fn empty_connectors_refusals_do_not_leave_an_earlier_locked_member_without_its_g
         env.write("home/fake-agent/no-hooks", "");
         codex_mcp_list(&env, reply);
         let out = env
-            .brg_cmd(&["start"])
+            .brg_cmd(&["up"])
             .env("BORGCHART_GATE_WAIT_MS", "1500")
             .output()
             .unwrap();
@@ -1815,7 +2281,7 @@ fn empty_connectors_disable_listed_codex_servers_in_member_environment() {
             "pwd > \"$CODEX_HOME/list-cwd\"\ncat \"$CODEX_HOME/servers.json\"\nexit 0",
         );
         let out = env
-            .brg_cmd(&["start"])
+            .brg_cmd(&["up"])
             .env("CODEX_HOME", env.path("codex-home"))
             .output()
             .unwrap();
@@ -1858,7 +2324,7 @@ fn empty_connectors_refuse_codex_start_when_server_listing_fails() {
         let env = Env::new();
         env.role_extra("beta", "    connectors: []\n");
         codex_mcp_list(&env, reply);
-        let out = env.brg(&["start"]);
+        let out = env.brg(&["up"]);
         assert!(!out.status.success(), "{}", stdout(&out));
         let error = format!("{}{}", stdout(&out), String::from_utf8_lossy(&out.stderr));
         assert!(error.contains("codex mcp list"));
@@ -1874,7 +2340,7 @@ fn empty_connectors_refuse_codex_server_names_that_cannot_be_disabled() {
     let env = Env::new();
     env.role_extra("beta", "    connectors: []\n");
     codex_mcp_list(&env, "echo '[{\"name\":\"docs.example\"}]'; exit 0");
-    let out = env.brg(&["start"]);
+    let out = env.brg(&["up"]);
     assert!(!out.status.success(), "{}", stdout(&out));
     let error = format!("{}{}", stdout(&out), String::from_utf8_lossy(&out.stderr));
     assert!(error.contains("docs.example"), "{error}");
@@ -2061,7 +2527,7 @@ fn wrapped_folder_trust_is_accepted_without_including_dialog_prose() {
 #[test]
 fn folder_trust_is_accepted_for_a_locked_members_folder_by_default() {
     let env = trust_env("");
-    let out = env.brg(&["start"]);
+    let out = env.brg(&["up"]);
     assert!(
         out.status.success(),
         "{}{}",
@@ -2100,7 +2566,7 @@ fn folder_trust_is_accepted_when_the_dialog_drops_the_first_key() {
     // pressed that early.
     let env = trust_env("");
     fs::write(env.path("home/fake-agent/trust-drops-keys"), "").unwrap();
-    let out = env.brg(&["start"]);
+    let out = env.brg(&["up"]);
     assert!(
         stdout(&out).contains("started; accepted folder trust for"),
         "{}",
@@ -2119,7 +2585,7 @@ fn folder_trust_with_slow_keys_is_accepted_and_never_declined() {
     // them. Start must wait until the dialog actually accepts it.
     let env = trust_env("");
     fs::write(env.path("home/fake-agent/trust-delays-keys"), "600").unwrap();
-    let out = env.brg(&["start"]);
+    let out = env.brg(&["up"]);
     let events: Vec<_> = env
         .events("alpha")
         .into_iter()
@@ -2134,7 +2600,7 @@ fn folder_trust_that_drops_enter_returns_with_attach_hint_without_retrying() {
     let env = trust_env("");
     env.write("home/fake-agent/trust-drops-enter", "");
     let start = env
-        .brg_cmd(&["start"])
+        .brg_cmd(&["up"])
         .env("BORGCHART_GATE_WAIT_MS", "1500")
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -2171,7 +2637,7 @@ fn folder_trust_that_never_takes_a_key_is_left_for_a_person() {
     let env = trust_env("");
     fs::write(env.path("home/fake-agent/trust-drops-keys"), "1000").unwrap();
     let out = env
-        .brg_cmd(&["start"])
+        .brg_cmd(&["up"])
         .env("BORGCHART_GATE_WAIT_MS", "1500")
         .output()
         .unwrap();
@@ -2192,7 +2658,7 @@ fn folder_trust_that_never_takes_a_key_is_left_for_a_person() {
 fn folder_trust_is_left_alone_when_turned_off() {
     {
         let env = trust_env("auto_trust: false\n");
-        let out = env.brg(&["start"]);
+        let out = env.brg(&["up"]);
         assert!(
             stdout(&out).contains("started; waiting at Claude's folder-trust prompt"),
             "{}",
@@ -2227,7 +2693,7 @@ fn folder_trust_is_left_alone_when_yes_is_already_highlighted() {
     let env = trust_env("");
     fs::remove_file(env.path("home/fake-agent/trust")).unwrap();
     fs::write(env.path("home/fake-agent/trust-yes"), "").unwrap();
-    let out = env.brg(&["start"]);
+    let out = env.brg(&["up"]);
     assert!(
         stdout(&out).contains("started; waiting at Claude's folder-trust prompt"),
         "{}",
@@ -2275,7 +2741,7 @@ fn status_of(env: &Env, name: &str) -> serde_json::Value {
 #[test]
 fn status_distinguishes_alarm_dates_and_flags_two_minutes_overdue() {
     let env = Env::new();
-    assert!(env.brg(&["start"]).status.success());
+    assert!(env.brg(&["up"]).status.success());
     let path = format!(
         "state/{}/plugins/pager/alarms/{}.json",
         env.instance().unwrap(),
@@ -2322,7 +2788,7 @@ fn codex_auto_trust_trusts_exactly_the_declared_folder_for_the_session() {
     // Catches: a Codex member with `auto_trust: true` sitting at its
     // folder-trust screen, or a folder other than its own trusted.
     let env = codex_trust_env("auto_trust: true\n", "");
-    let out = env.brg(&["start"]);
+    let out = env.brg(&["up"]);
     assert!(
         out.status.success(),
         "{}{}",
@@ -2360,7 +2826,7 @@ fn codex_auto_trust_trusts_exactly_the_declared_folder_for_the_session() {
 fn codex_start_does_not_miss_trust_after_a_brief_composer() {
     let env = codex_trust_env("auto_trust: false\n", "");
     env.write("home/fake-agent/codex-composer-before-trust", "");
-    let out = env.brg(&["start"]);
+    let out = env.brg(&["up"]);
     assert!(out.status.success(), "{}", stdout(&out));
     assert!(
         stdout(&out).contains("waiting at Codex's folder-trust prompt"),
@@ -2388,7 +2854,7 @@ fn codex_trust_screen_is_left_for_a_person_unless_auto_trust_covers_the_folder()
         let env = codex_trust_env(config, beta);
         fs::create_dir_all(env.path("work/sub")).unwrap();
         let out = env
-            .brg_cmd(&["start"])
+            .brg_cmd(&["up"])
             .env("BORGCHART_GATE_WAIT_MS", "1500")
             .output()
             .unwrap();
@@ -2448,7 +2914,7 @@ fn a_role_added_folder_dialog_is_left_for_a_person() {
         "team/template.yaml",
         "roles:\n  alpha:\n    prompt: alpha.md\n    args: [--add-dir, /srv/example]\n",
     );
-    let out = env.brg(&["start"]);
+    let out = env.brg(&["up"]);
     assert!(out.status.success(), "{}", stdout(&out));
     let text = stdout(&env.brg(&["status"]));
     assert!(text.contains("blocked (new folder)"), "{text}");
@@ -2474,7 +2940,7 @@ fn status_shows_members_waiting_at_folder_trust_with_an_attach_hint() {
     // to attach and answer it.
     let env = trust_env("auto_trust: false\n");
     fs::write(env.path("home/fake-agent/codex-trust"), "").unwrap();
-    assert!(env.brg(&["start"]).status.success());
+    assert!(env.brg(&["up"]).status.success());
     env.wait_for("beta at its trust screen", |e| {
         status_of(e, "beta")["rule"] == "trust-dialog"
     });
@@ -2518,7 +2984,7 @@ fn locked_member_at_a_prompt_before_its_gate_reports_is_stopped() {
     let env = Env::new();
     fs::create_dir_all(env.path("home/fake-agent")).unwrap();
     fs::write(env.path("home/fake-agent/dialog-first"), "").unwrap();
-    let out = env.brg(&["start"]);
+    let out = env.brg(&["up"]);
     assert_eq!(out.status.code(), Some(1), "{}", stdout(&out));
     assert!(
         stdout(&out)
@@ -2694,7 +3160,7 @@ fn trust_in_copy_mode(gate_wait_ms: &str) -> (Env, std::process::Child, String) 
     .unwrap();
     env.config(&format!("tmux: {{user_config: {}}}\n", hooks.display()));
     let up = env
-        .brg_cmd(&["start"])
+        .brg_cmd(&["up"])
         .env("BORGCHART_GATE_WAIT_MS", gate_wait_ms)
         .stdout(std::process::Stdio::piped())
         .spawn()
@@ -3142,7 +3608,7 @@ fn a_whole_team_resumes() {
     let alpha = wait_for_session(&env, "alpha");
     let beta = wait_for_session(&env, "beta");
     assert!(env.brg(&["stop"]).status.success());
-    let out = env.brg(&["start", &inst, "--resume"]);
+    let out = env.brg(&["up", &inst, "--resume"]);
     assert!(
         out.status.success(),
         "{}\n{}",
@@ -3174,7 +3640,7 @@ fn a_member_whose_vendor_changed_starts_fresh() {
         "team/beta.md",
         "---\nmodels: {claude: haiku}\n---\nYou are beta.\n",
     );
-    let out = env.brg(&["start", &inst, "--resume"]);
+    let out = env.brg(&["up", &inst, "--resume"]);
     assert!(
         out.status.success(),
         "{}\n{}",

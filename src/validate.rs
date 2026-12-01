@@ -339,7 +339,7 @@ fn cross_check(v: &Validated, report: &mut Report) {
                 report.warning(
                     team_file,
                     format!(
-                        "plugin `{}`: the secret `{name}` (source environment) is not set in your environment; `brg create` and `brg start` will need it",
+                        "plugin `{}`: the secret `{name}` (source environment) is not set in your environment; `brg create` and `brg up` will need it",
                         plugin.name
                     ),
                 );
