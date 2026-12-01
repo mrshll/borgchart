@@ -246,19 +246,22 @@ enum Command {
         #[arg(value_name = "TEAM", add = crate::complete::instances())]
         instance: Option<String>,
     },
-    /// List plugin secrets, or check a registered team's secrets resolve.
+    /// List plugin secrets, hold a team's values, or refresh a tree's values.
     ///
-    /// Prints no values or references. Only --check runs the resolver.
+    /// Prints no values or references.
     Secrets {
-        /// The template name or folder; with --check, a registered team ID.
+        /// A template name or folder, or a registered team ID with --hold or --refresh.
         #[arg(add = crate::complete::teams())]
         template: String,
         /// Print {secrets: [{plugin, name, source, set?}]} as JSON.
-        #[arg(long, conflicts_with = "check")]
+        #[arg(long, conflicts_with_all = ["hold", "refresh"])]
         json: bool,
-        /// Resolve and discard a registered team's secrets before a fresh start.
+        /// Hold the team's sourced secrets without starting anything (owner only).
+        #[arg(long, conflicts_with = "refresh")]
+        hold: bool,
+        /// Resolve the root tree's current sources again and replace its held values (owner only).
         #[arg(long)]
-        check: bool,
+        refresh: bool,
     },
     /// List available team templates and their teams.
     ///
@@ -633,10 +636,11 @@ fn run(cli: Cli, started: std::time::Instant) -> ExitCode {
         Command::Secrets {
             template,
             json,
-            check,
+            hold,
+            refresh,
         } => {
-            if check {
-                or_fail!(runtime::check_secrets(&template));
+            if hold || refresh {
+                or_fail!(runtime::hold_secrets(&template, refresh));
                 return ExitCode::SUCCESS;
             }
             let secrets = or_fail!(runtime::secrets(&template));

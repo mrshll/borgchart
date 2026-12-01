@@ -25,6 +25,7 @@ use crate::paths::overlaps;
 use crate::proctree;
 use crate::registry;
 use crate::rules::{self, State};
+use crate::secrets::{self, Held, Prepared};
 use crate::state::{
     self, MemberMeta, Meta, PluginMeta, StateDir, shell_quote, write_private, write_script,
 };
@@ -412,7 +413,7 @@ fn start_members(
     member_ids: Vec<String>,
     scope: StartScope,
     resume: bool,
-    values: Option<crate::secrets::PluginValues>,
+    mut values: Option<Prepared>,
 ) -> Result<UpOutcome, String> {
     let full = scope != StartScope::Member;
     let only = !full;
@@ -547,7 +548,7 @@ fn start_members(
     let looks_running = probe.has_session(&session) && state.meta_file().exists();
     let complete = values
         .as_ref()
-        .is_some_and(|m| v.team.plugins.keys().all(|k| m.contains_key(k)));
+        .is_some_and(|m| v.team.plugins.keys().all(|k| m.plugins.contains_key(k)));
     if !looks_running && !complete {
         return Err(
             "the team stopped during this start; run the command again; nothing was started".into(),
@@ -577,18 +578,16 @@ fn start_members(
             "the team stopped during this start; run the command again; nothing was started".into(),
         );
     }
+    let held = Held::load(state);
     if let Some(existing) = existing {
         for (name, plugin) in &existing.plugins {
             if full
                 && (!v.team.plugins.contains_key(name)
-                    || needs_plugin_values(v, name, Some(plugin)))
+                    || plugin_settings_change(v, name, Some(plugin), state, &held).is_some())
             {
                 continue;
             }
-            let settings = std::fs::read(state.plugin_env_file(name))
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<PluginEnv>(&bytes).ok());
-            if settings.is_none() {
+            if plugin_settings(state, name).is_none() {
                 return Err(format!(
                     "plugin {name}'s settings are missing or corrupt. Nothing was started. Run `{restart}` to restart the team"
                 ));
@@ -701,17 +700,22 @@ fn start_members(
     };
     let mut added = fresh;
     let mut plugin_changes = BTreeMap::new();
-    let mut declaration_changes = BTreeSet::new();
+    let mut settings_changes = BTreeMap::new();
+    let held_update = match values.as_mut() {
+        Some(values) => values.apply(&state.id, v, &held)?,
+        None => None,
+    };
+    let current = held_update.as_ref().unwrap_or(&held);
     // Plugins: their values (secrets included) go to private files for the shims.
     if fresh || full {
         let mut settings = BTreeMap::new();
         for (name, plugin) in &v.team.plugins {
             let declaration = fingerprint::plugin(v, name);
             let previous = meta.plugins.get(name);
-            if needs_plugin_values(v, name, previous) {
+            if let Some(change) = plugin_settings_change(v, name, previous, state, current) {
                 let env = values
                     .as_ref()
-                    .and_then(|values| values.get(name))
+                    .and_then(|values| values.plugins.get(name))
                     .ok_or_else(|| {
                         "the team's plugins changed during this start; run the command again; nothing was started".to_string()
                     })?;
@@ -721,17 +725,17 @@ fn start_members(
                         .map_err(|e| e.to_string())?,
                 );
                 if previous.is_some() {
-                    declaration_changes.insert(name.clone());
+                    settings_changes.insert(name.clone(), change);
                 }
                 if joining && plugin.process.is_none() {
                     plugin_changes.insert(name.clone(), "updated".to_string());
                 }
             }
             let entry = meta.plugins.entry(name.clone()).or_default();
+            if settings_changes.contains_key(name) {
+                added |= entry.process.take().is_some();
+            }
             if entry.declaration.as_ref() != Some(&declaration) {
-                if declaration_changes.contains(name) {
-                    entry.process = None;
-                }
                 entry.dir = v.plugin_dir(name);
                 entry.has_process = plugin.process.is_some();
                 entry.declaration = Some(declaration);
@@ -1153,10 +1157,7 @@ fn start_members(
                     .map_err(|e| format!("cannot remove plugin launch file for `{name}`: {e}"))?;
                 continue;
             };
-            let settings: PluginEnv = std::fs::read_to_string(state.plugin_env_file(name))
-                .ok()
-                .and_then(|t| serde_json::from_str(&t).ok())
-                .ok_or_else(|| {
+            let settings = plugin_settings(state, name).ok_or_else(|| {
                     format!("plugin {name}'s settings are missing or corrupt. Run `{restart}` to restart the team")
                 })?;
             let mut env = base.clone();
@@ -1190,11 +1191,13 @@ fn start_members(
             let mut outcome = "started".to_string();
             if let Some(pane) = tmux.window(&session, &window) {
                 if !pane.dead {
-                    let reason = if declaration_changes.contains(name) {
-                        Some("declaration changed".into())
-                    } else {
-                        process.change_since(entry.process.as_ref())
-                    };
+                    let reason = settings_changes
+                        .get(name)
+                        .map(|change| match change {
+                            SettingsChange::Declaration => "declaration changed".into(),
+                            SettingsChange::Sources => "secret values changed".into(),
+                        })
+                        .or_else(|| process.change_since(entry.process.as_ref()));
                     if let Some(reason) = reason {
                         outcome = format!("restarted: {reason}");
                     } else {
@@ -1253,6 +1256,12 @@ fn start_members(
             )
             .map_err(|e| format!("cannot write state: {e}"))?;
         }
+    }
+
+    if let Some(held) = held_update
+        && (scope != StartScope::Create || !failed)
+    {
+        held.write(state)?;
     }
 
     // Members may use the bus while they start up; another a member start
@@ -1570,13 +1579,39 @@ fn start_members(
     })
 }
 
-fn needs_plugin_values(v: &Validated, name: &str, previous: Option<&PluginMeta>) -> bool {
-    previous.is_none_or(|plugin| {
+fn plugin_settings(state: &StateDir, name: &str) -> Option<PluginEnv> {
+    serde_json::from_slice(&std::fs::read(state.plugin_env_file(name)).ok()?).ok()
+}
+
+enum SettingsChange {
+    Declaration,
+    Sources,
+}
+
+fn plugin_settings_change(
+    v: &Validated,
+    name: &str,
+    previous: Option<&PluginMeta>,
+    state: &StateDir,
+    held: &Held,
+) -> Option<SettingsChange> {
+    if previous.is_none_or(|plugin| {
         plugin
             .declaration
             .as_ref()
             .is_some_and(|digest| *digest != fingerprint::plugin(v, name))
-    })
+    }) {
+        return Some(SettingsChange::Declaration);
+    }
+    let sources = &v.team.plugins[name].sources;
+    (!sources.is_empty()
+        && plugin_settings(state, name).is_none_or(|settings| {
+            sources.iter().any(|(name, reference)| {
+                held.value(v, reference)
+                    .is_none_or(|value| settings.env.get(name) != Some(value))
+            })
+        }))
+    .then_some(SettingsChange::Sources)
 }
 
 fn member_currency(
@@ -1875,7 +1910,7 @@ pub fn create(team_arg: &str, folder: &str, name: Option<&str>) -> Result<UpOutc
     let starting: Vec<&crate::team::Role> = v.team.roles.values().filter(|m| m.start).collect();
     check_tmux_tmpdir()?;
     precheck(&v, &starting)?;
-    let values = Some(crate::secrets::values(&v, &v.team.name)?);
+    let values = Some(secrets::values(&v, None)?);
     check_state_overlap(&folder, &state::state_home())
         .map_err(|e| format!("the working {e}; nothing was created"))?;
     let lock = registry::lock()?;
@@ -2046,7 +2081,7 @@ pub fn create_member(
         .resolve(member, v.auth())?;
     precheck(&v, &[&member])?;
     let values = (!is_running(&inst))
-        .then(|| crate::secrets::values(&v, &inst.id))
+        .then(|| secrets::values(&v, Some(&inst.state)))
         .transpose()?;
     check_parent_authority(&inst, role, Some(&v), None)?;
     create_authority_pause();
@@ -2611,18 +2646,24 @@ fn start_instance(
         validated(&inst)?
     };
     let values = if fresh {
-        Some(crate::secrets::values(&v, &inst.id)?)
+        Some(secrets::values(&v, Some(&inst.state))?)
     } else if member.is_none() {
-        let names = v
+        let held = Held::load(&inst.state);
+        let selected = v
             .team
             .plugins
             .keys()
-            .filter(|name| {
-                needs_plugin_values(&v, name, previous.as_ref().unwrap().plugins.get(*name))
+            .filter_map(|name| {
+                let previous = previous.as_ref().unwrap().plugins.get(name);
+                let settings = match plugin_settings_change(&v, name, previous, &inst.state, &held)?
+                {
+                    SettingsChange::Declaration => None,
+                    SettingsChange::Sources => plugin_settings(&inst.state, name),
+                };
+                Some((name.as_str(), settings))
             })
-            .cloned()
-            .collect::<Vec<_>>();
-        Some(crate::secrets::values_for(&v, &inst.id, &names)?)
+            .collect();
+        Some(secrets::values_for(&v, &inst.id, selected, &held)?)
     } else {
         None
     };
@@ -3319,11 +3360,43 @@ pub struct RequiredSecret {
     pub set: Option<bool>,
 }
 
-/// Check the current recorded template as a fresh start would, keeping no values.
-pub fn check_secrets(team: &str) -> Result<(), String> {
+/// Hold a team's sources, or replace the values for all teams in a tree.
+pub fn hold_secrets(team: &str, refresh: bool) -> Result<(), String> {
+    if !secrets::owner_shell() {
+        let option = if refresh { "--refresh" } else { "--hold" };
+        return Err(format!("ask the owner to run brg secrets {option} {team}"));
+    }
     let inst = address::instance(team)?;
     let v = validate_printing(&inst.record.team_dir)?;
-    crate::secrets::values(&v, &inst.id).map(|_| ())
+    if refresh {
+        if inst.id.contains('/') {
+            return Err("refresh secrets for the whole tree by naming its root team".into());
+        }
+        let mut teams = vec![(inst.id.clone(), v)];
+        for child in crate::nesting::descendants(&inst)? {
+            teams.push((
+                child.id,
+                validate_printing(&child.instance?.record.team_dir)?,
+            ));
+        }
+        let teams = teams
+            .iter()
+            .map(|(id, v)| (id.as_str(), v))
+            .collect::<Vec<_>>();
+        let held = Held::default().collect(&teams, |_| true)?;
+        let _lock = registry::lock()?;
+        address::instance(team)?;
+        held.write(&inst.state)?;
+        println!("run brg up {team} to restart the plugins whose values changed");
+    } else {
+        let mut values = secrets::values(&v, Some(&inst.state))?;
+        let _lock = registry::lock()?;
+        address::instance(team)?;
+        if let Some(held) = values.apply(team, &v, &Held::load(&inst.state))? {
+            held.write(&inst.state)?;
+        }
+    }
+    Ok(())
 }
 
 pub fn secrets(team: &str) -> Result<Vec<RequiredSecret>, String> {
@@ -4680,7 +4753,7 @@ fn status_with_counts(
     for (name, member) in
         plugin_targets(inst, &v).filter(|(name, _)| v.team.plugins[*name].process.is_some())
     {
-        let (process_state, detail) = match windows
+        let (process_state, mut detail) = match windows
             .iter()
             .find(|w| w.name.strip_prefix('_') == Some(name))
         {
@@ -4688,6 +4761,15 @@ fn status_with_counts(
             Some(_) => ("alive", health(&state.plugin_dir(name))),
             None => ("stopped", None),
         };
+        if let Some(detail) = &mut detail
+            && detail.starts_with("error:")
+            && !v.team.plugins[name].sources.is_empty()
+        {
+            let root = inst.id.split('/').next().unwrap();
+            detail.push_str(&format!(
+                "; if a secret was rotated: brg secrets --refresh {root}"
+            ));
+        }
         let row = StatusRow {
             name: name.into(),
             kind: "plugin",

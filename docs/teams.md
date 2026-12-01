@@ -118,7 +118,7 @@ By each brief's existing deadline, check ordinary records' ack/status. Start a s
 
 ## Secrets
 
-Plugin secrets come from the start environment or a [configured resolver](format.md#configyaml), go only to that plugin's 0600 file, and are removed at `brg stop`. Fresh starts resolve once per team. On a running team, `up` resolves values for new or edited plugin declarations. A member cannot trigger the resolver; the owner starts the team and approves any prompt. Refresh a rotated secret with `stop` then `up`. `brg secrets <template>` lists sources without values or references. 0600 keeps other users out, not the members: an unrestricted member could read the file while it exists.
+Plugin secrets come from the start environment or a [configured resolver](format.md#configyaml). At stop, brg removes the plugin's 0600 settings file. Sourced values are also held per root tree in a separate 0600 file that survives a stop. The owner approves missing references at start or with `brg secrets --hold <team>`. Members can use held values with owner-approved plugin declarations. After a rotation, run `brg secrets --refresh <root-team>` then `brg up <root-team>`. `brg secrets <template>` lists sources without values or references. An unrestricted member runs as your OS user and can read either file while it exists.
 
 ## Roles with several members
 

@@ -1,13 +1,150 @@
-//! Resolve plugin secrets through a bounded wrapper; child data never reaches diagnostics.
-use std::collections::BTreeMap;
+//! Hold tree-wide plugin secrets and resolve missing references through a bounded wrapper.
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use crate::{bounded_process, state, validate::Validated};
+use serde::{Deserialize, Serialize};
 
-pub type PluginValues = BTreeMap<String, BTreeMap<String, String>>;
+use crate::exec::PluginEnv;
+use crate::state::{self, StateDir};
+use crate::{bounded_process, fingerprint, runtime, validate::Validated};
+
+type Sources<'a> = BTreeMap<&'a str, Vec<(&'a str, &'a str, &'a str)>>;
 const PREFIX: &str = "brg-secrets ";
+
+#[derive(Default, PartialEq, Deserialize, Serialize)]
+pub(crate) struct Held {
+    resolver: Vec<String>,
+    values: BTreeMap<String, String>,
+    approved: BTreeSet<String>,
+}
+
+pub(crate) struct Prepared {
+    pub plugins: BTreeMap<String, BTreeMap<String, String>>,
+    update: Held,
+}
+
+pub(crate) fn owner_shell() -> bool {
+    !runtime::has_member_context() && !runtime::plugin_context()
+}
+
+fn ask_owner(id: &str) -> String {
+    format!("ask the owner to run brg secrets --hold {id}")
+}
+
+impl Held {
+    pub(crate) fn load(state: &StateDir) -> Self {
+        std::fs::read(state.held_secrets_file())
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn write(&self, state: &StateDir) -> Result<(), String> {
+        let body = serde_json::to_vec(self).unwrap();
+        state::write_private(&state.held_secrets_file(), &body)
+            .map_err(|e| format!("cannot write held plugin secrets: {e}"))
+    }
+
+    pub(crate) fn value(&self, v: &Validated, reference: &str) -> Option<&String> {
+        v.config
+            .secrets
+            .as_ref()
+            .filter(|s| s.resolver == self.resolver)?;
+        self.values.get(reference)
+    }
+
+    /// Resolve only missing references, returning the entries to add under the lock.
+    pub(crate) fn collect(
+        &self,
+        teams: &[(&str, &Validated)],
+        selected: impl Fn(&str) -> bool,
+    ) -> Result<Self, String> {
+        let owner = owner_shell();
+        let mut missing = Sources::new();
+        let mut update = Self::default();
+        for &(id, v) in teams {
+            for (name, plugin) in &v.team.plugins {
+                if !selected(name) || plugin.sources.is_empty() {
+                    continue;
+                }
+                let digest = fingerprint::plugin(v, name);
+                if !owner
+                    && (!self.approved.contains(&digest)
+                        || plugin
+                            .sources
+                            .values()
+                            .any(|reference| self.value(v, reference).is_none()))
+                {
+                    return Err(ask_owner(id));
+                }
+                let resolver = &v.config.secrets.as_ref().ok_or_else(|| {
+                    let config = v.config.file.as_ref().map_or_else(|| "brg's configuration".into(), |p| p.display().to_string());
+                    format!("plugin secrets need a resolver: add secrets: {{resolver: [...]}} to {config} and run the command again; nothing was started")
+                })?.resolver;
+                if !update.resolver.is_empty() && update.resolver != *resolver {
+                    return Err("the secrets resolver changed; run the command again".into());
+                }
+                update.resolver.clone_from(resolver);
+                for (env, reference) in &plugin.sources {
+                    if self.value(v, reference).is_none() {
+                        missing.entry(reference).or_default().push((id, name, env));
+                    }
+                }
+                if owner {
+                    update.approved.insert(digest);
+                }
+            }
+        }
+        if !missing.is_empty() {
+            update.values = resolve(&update.resolver, &missing)?;
+        }
+        Ok(update)
+    }
+}
+
+impl Prepared {
+    /// Merge against the current file under the registry lock, then use those
+    /// values for launch. A concurrent start or refresh may have filled a miss.
+    pub(crate) fn apply(
+        &mut self,
+        id: &str,
+        v: &Validated,
+        held: &Held,
+    ) -> Result<Option<Held>, String> {
+        if self.update.resolver.is_empty() {
+            return Ok(None);
+        }
+        let mut merged = std::mem::take(&mut self.update);
+        if merged.resolver == held.resolver {
+            merged.approved.extend(held.approved.iter().cloned());
+            merged.values.extend(held.values.clone());
+        }
+        let owner = owner_shell();
+        for (name, values) in &mut self.plugins {
+            let sources = &v.team.plugins[name].sources;
+            if !owner
+                && !sources.is_empty()
+                && !merged.approved.contains(&fingerprint::plugin(v, name))
+            {
+                return Err(ask_owner(id));
+            }
+            for (env, reference) in sources {
+                let value = merged.value(v, reference).ok_or_else(|| {
+                    if owner {
+                        "held plugin secrets changed; run the command again; nothing was started"
+                            .into()
+                    } else {
+                        ask_owner(id)
+                    }
+                })?;
+                values.insert(env.clone(), value.clone());
+            }
+        }
+        Ok((&merged != held).then_some(merged))
+    }
+}
 
 struct EnvFile(PathBuf);
 impl Drop for EnvFile {
@@ -32,12 +169,46 @@ pub fn helper() {
 }
 
 /// Collect values before taking the registry lock or registering a team.
-pub fn values(v: &Validated, id: &str) -> Result<PluginValues, String> {
-    values_for(v, id, &v.team.plugins.keys().cloned().collect::<Vec<_>>())
+pub(crate) fn values(v: &Validated, state: Option<&StateDir>) -> Result<Prepared, String> {
+    let id = state.map_or(v.team.name.as_str(), |state| state.id.as_str());
+    let selected = v
+        .team
+        .plugins
+        .keys()
+        .map(|name| (name.as_str(), None))
+        .collect();
+    values_for(v, id, selected, &state.map(Held::load).unwrap_or_default())
 }
 
 /// Collect values only for the named plugins, leaving running plugins alone.
-pub fn values_for(v: &Validated, id: &str, names: &[String]) -> Result<PluginValues, String> {
+pub(crate) fn values_for(
+    v: &Validated,
+    id: &str,
+    selected: BTreeMap<&str, Option<PluginEnv>>,
+    held: &Held,
+) -> Result<Prepared, String> {
+    let mut plugins = BTreeMap::new();
+    for (&name, previous) in &selected {
+        if let Some(previous) = previous {
+            plugins.insert(name.to_string(), previous.env.clone());
+            continue;
+        }
+        let plugin = &v.team.plugins[name];
+        let mut values = plugin.values.clone();
+        for n in plugin
+            .secrets()
+            .filter(|n| !plugin.sources.contains_key(*n))
+        {
+            let value = std::env::var(n).map_err(|_| format!("set {name}: {n} in your environment and run the command again; nothing was started"))?;
+            values.insert(n.clone(), value);
+        }
+        plugins.insert(name.to_string(), values);
+    }
+    let update = held.collect(&[(id, v)], |name| selected.contains_key(name))?;
+    Ok(Prepared { plugins, update })
+}
+
+fn resolve(resolver: &[String], sources: &Sources<'_>) -> Result<BTreeMap<String, String>, String> {
     for entry in std::fs::read_dir(state::state_home())
         .into_iter()
         .flatten()
@@ -54,49 +225,13 @@ pub fn values_for(v: &Validated, id: &str, names: &[String]) -> Result<PluginVal
             let _ = std::fs::remove_file(entry.path());
         }
     }
-    let sources: Vec<_> = v
-        .team
-        .plugins
-        .iter()
-        .filter(|(name, _)| names.contains(name))
-        .flat_map(|(p, plugin)| plugin.sources.iter().map(move |(n, r)| (p, n, r)))
-        .collect();
-    let mut all = BTreeMap::new();
-    for (name, plugin) in v
-        .team
-        .plugins
-        .iter()
-        .filter(|(name, _)| names.contains(name))
-    {
-        let mut values = plugin.values.clone();
-        for n in plugin
-            .secrets()
-            .filter(|n| !plugin.sources.contains_key(*n))
-        {
-            let value = std::env::var(n).map_err(|_| format!("set {name}: {n} in your environment and run the command again; nothing was started"))?;
-            values.insert(n.clone(), value);
-        }
-        all.insert(name.clone(), values);
-    }
-    if sources.is_empty() {
-        return Ok(all);
-    }
-    if crate::runtime::has_member_context() || crate::runtime::plugin_context() {
-        return Err(format!(
-            "team {id} takes secrets from the resolver; ask the owner to run brg up {id}"
-        ));
-    }
-    let resolver = &v.config.secrets.as_ref().ok_or_else(|| {
-        let config = v.config.file.as_ref().map_or_else(|| "brg's configuration".into(), |p| p.display().to_string());
-        format!("plugin secrets need a resolver: add secrets: {{resolver: [...]}} to {config} and run the command again; nothing was started")
-    })?.resolver;
     let failure = "the secrets resolver failed; check your resolver and run the command again; nothing was started";
     state::ensure_dir(&state::state_home()).map_err(|_| failure)?;
     let file = EnvFile(state::state_home().join(format!("resolver-{}.env", std::process::id())));
     let body: String = sources
-        .iter()
+        .keys()
         .enumerate()
-        .map(|(i, (_, _, r))| format!("BORGCHART_SECRET_{i}='{r}'\n"))
+        .map(|(i, r)| format!("BORGCHART_SECRET_{i}='{r}'\n"))
         .collect();
     state::write_private(&file.0, body.as_bytes()).map_err(|_| failure)?;
     let mut command = Command::new(&resolver[0]);
@@ -118,7 +253,13 @@ pub fn values_for(v: &Validated, id: &str, names: &[String]) -> Result<PluginVal
         .and_then(|s| s.parse().ok())
         .map(Duration::from_millis)
         .unwrap_or(timeout);
-    eprintln!("resolving plugin secrets for {id}; approve your secret manager if prompted");
+    let names = sources
+        .values()
+        .flatten()
+        .map(|(id, plugin, env)| format!("{id}/{plugin}: {env}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    eprintln!("resolving plugin secrets for {names}; approve your secret manager if prompted");
     let output = bounded_process::run(
         &mut command,
         None,
@@ -157,13 +298,11 @@ pub fn values_for(v: &Validated, id: &str, names: &[String]) -> Result<PluginVal
         .collect::<Option<Vec<_>>>()
         .ok_or(failure)?;
     let resolved: BTreeMap<String, String> = serde_json::from_slice(&bytes).map_err(|_| failure)?;
-    for (i, (plugin, name, reference)) in sources.iter().enumerate() {
+    sources.iter().enumerate().map(|(i, (&reference, consumers))| {
+        let (_, plugin, name) = consumers[0];
         let value = resolved.get(&format!("BORGCHART_SECRET_{i}"))
-            .filter(|value| !value.is_empty() && *value != *reference)
+            .filter(|value| !value.is_empty() && *value != reference)
             .ok_or_else(|| format!("the secrets resolver left {plugin}: {name} unset; check its reference in template.yaml and run the command again; nothing was started"))?;
-        all.get_mut(*plugin)
-            .unwrap()
-            .insert((*name).clone(), value.clone());
-    }
-    Ok(all)
+        Ok((reference.to_string(), value.clone()))
+    }).collect()
 }

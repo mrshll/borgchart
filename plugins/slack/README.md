@@ -97,7 +97,9 @@ plugins:
 ```
 
 Inject both tokens through the launching shell or set each to `{from: "<reference>"}`
-with [a configured secrets resolver](../../docs/format.md#configyaml). brg supplies
+with [a configured secrets resolver](../../docs/format.md#configyaml). brg holds
+resolved values per root tree across stops. After rotating a token, run
+`brg secrets --refresh <root-team>` then `brg up <root-team>`. brg supplies
 `BORGCHART_DELIVER_TO` and `BORGCHART_STATE_DIR`; direct runs must set them.
 `mentions [--once]` accepts only `app_mention` events in the bot's workspace,
 from a listed human, with no bot ID or subtype, whose text contains
