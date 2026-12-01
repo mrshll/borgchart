@@ -28,7 +28,7 @@ const GROUPS: &[(&str, &[&str])] = &[
     (
         "Teams and members",
         &[
-            "create", "start", "stop", "delete", "status", "attach", "logs",
+            "create", "up", "start", "stop", "delete", "status", "attach", "logs",
         ],
     ),
     ("Messages", &["msg"]),
@@ -92,13 +92,13 @@ enum Command {
     /// That is, a team from a template working in a folder
     /// (`create <template> [folder] [--name <name>]`, the current folder by default), or a member
     /// of a role (`create <team>/<role>`, up to its max of kept members).
-    /// Child teams are created stopped; start them with `brg start`.
+    /// Child teams are created stopped; start them with `brg up`.
     /// Agent members and top-level teams are started. With a bus, a child role's parent role must have a member.
     /// For a role target with a bus, a member caller must be an ancestor,
     /// using its latest running start in its own team.
     /// Members work in the team's working folder. A `worktree: true` role's member or
     /// child team gets its own git worktree from it instead, which brg adds when
-    /// issuing it (create, or a full `start` that gives a `start: true` role
+    /// issuing it (create, or `up` that gives a `start: true` role
     /// a new member), detached at the folder's HEAD or on `--branch`.
     /// With `--repo`, name a clone directly in the tree's folder instead:
     /// fetch origin's default branch and start at its tip. The clone's
@@ -144,32 +144,44 @@ enum Command {
         #[arg(long = "set", value_name = "[ROLE.]KEY=VALUE")]
         choices: Vec<String>,
     },
-    /// Bring a team to what should be running, or start one member.
+    /// Bring a team in line with its template.
     ///
-    /// Restore child teams that ran at the last full stop, recursively. Finish
+    /// Start missing members and plugins, restart outdated plugin processes,
+    /// and stop removed plugins. Running members keep their panes and are
+    /// reported as current or due for a restart. Apply these changes to
+    /// running child teams too. When starting a stopped team, restore child
+    /// teams that ran at the last full stop. Finish
     /// an interrupted cascade with `stop` first. Reuse kept members; never
     /// fill a role to max. A full start leaves stopped scheduled run members
     /// for the timer to clean up. A worktree it adds for a new member is
     /// named after the tree. With a bus, a member caller may manage only
     /// its subtree, using its latest running start. Members that start use
     /// current files and configuration.
-    Start {
-        /// `<team>`, or `<team>/<member>`.
-        #[arg(add = crate::complete::targets())]
+    Up {
+        /// `<team>` or `<team>/<child-team>`.
+        #[arg(add = crate::complete::instances())]
         target: String,
         /// Point a stopped team at its template folder's new place.
         #[arg(long)]
         template: Option<PathBuf>,
         /// Reopen each member's last vendor session instead of starting a new
-        /// conversation. A member started on its own needs a recorded session;
-        /// a whole team starts fresh whoever has none. Restored child teams
-        /// resume too.
+        /// conversation. Start fresh for members with no recorded session.
+        /// Restored child teams resume too.
+        #[arg(long)]
+        resume: bool,
+    },
+    /// Start one member.
+    Start {
+        /// `<team>/<member>`.
+        #[arg(add = crate::complete::members())]
+        target: String,
+        /// Reopen the member's last recorded vendor session.
         #[arg(long)]
         resume: bool,
     },
     /// Stop a team and all its child teams deepest first, or one member.
     ///
-    /// Every full stop persists `stopping` before the cascade, refusing create/start inside
+    /// Every full stop persists `stopping` before the cascade, refusing create/up/start inside
     /// it until every team is certainly stopped. Run stop again to
     /// finish an interrupted cascade. A second stop keeps who ran.
     /// If the server is gone, end any surviving recorded process and retry stop.
@@ -526,16 +538,27 @@ fn run(cli: Cli, started: std::time::Instant) -> ExitCode {
             };
             print_outcome(or_fail!(result))
         }
-        Command::Start {
+        Command::Up {
             target,
             template,
             resume,
         } => {
             let result = match or_fail!(address::resolve(&target)) {
-                (inst, Target::Instance) => runtime::start(inst, None, template.as_deref(), resume),
-                (inst, Target::Member(m) | Target::Role(m)) => {
-                    runtime::start(inst, Some(&m), template.as_deref(), resume)
-                }
+                (inst, Target::Instance) => runtime::up(inst, template.as_deref(), resume),
+                (inst, Target::Member(m) | Target::Role(m)) => Err(format!(
+                    "`up` brings a team in line with its template; to start one member, run: brg start {}",
+                    inst.at(&m)
+                )),
+            };
+            print_outcome(or_fail!(result))
+        }
+        Command::Start { target, resume } => {
+            let result = match or_fail!(address::resolve(&target)) {
+                (inst, Target::Instance) => Err(format!(
+                    "`start` starts one member; to bring team `{}` in line with its template, run: brg up {}",
+                    inst.id, inst.id
+                )),
+                (inst, Target::Member(m) | Target::Role(m)) => runtime::start(inst, &m, resume),
             };
             print_outcome(or_fail!(result))
         }

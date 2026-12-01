@@ -61,7 +61,7 @@ pub fn check_state_home() -> Result<(), String> {
 
 /// How to restart a team: stop it, then start it.
 pub fn restart_hint(instance: &str) -> String {
-    format!("brg stop {instance} && brg start {instance}")
+    format!("brg stop {instance} && brg up {instance}")
 }
 
 /// Paths inside one team's state folder, `<state home>/<team>/`.
@@ -223,6 +223,10 @@ pub struct PluginMeta {
     /// The plugin's directory, or `None` when its commands come from `PATH`.
     pub dir: Option<PathBuf>,
     pub has_process: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) declaration: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) process: Option<crate::fingerprint::Process>,
 }
 
 /// The team's start record: `None` when nothing was recorded, an error
@@ -239,9 +243,24 @@ pub fn read_meta(state: &StateDir) -> Result<Option<Meta>, String> {
         .map_err(|e| format!("cannot read {}: {e}", path.display()))
 }
 
+pub(crate) fn write_meta(state: &StateDir, meta: &Meta) -> Result<(), String> {
+    write_private(
+        &state.meta_file(),
+        &serde_json::to_vec_pretty(meta).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| format!("cannot write state: {e}"))
+}
+
 pub fn ensure_dir(path: &Path) -> std::io::Result<()> {
     fs::create_dir_all(path)?;
     fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+}
+
+pub(crate) fn remove_if_exists(path: &Path) -> std::io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
 }
 
 /// Write a file readable only by you, replacing it atomically.

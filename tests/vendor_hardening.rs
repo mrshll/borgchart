@@ -292,7 +292,7 @@ fn restart_ignores_delivery_failure_from_the_previous_incarnation() {
     send(&e, &team, &member);
     assert!(e.row(&team, "lead").get("delivery").is_some());
     e.ok(&["stop", &team]);
-    e.ok(&["start", &team]);
+    e.ok(&["up", &team]);
     e.wait_for("restarted idle", || e.state_of(&team, "lead") == "idle");
     assert!(e.row(&team, "lead").get("delivery").is_none());
     assert!(!alert(&e, &team));

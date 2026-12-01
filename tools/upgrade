@@ -161,7 +161,7 @@ def make(*targets: str) -> bool:
 def start(trees: list[str]) -> bool:
     ok = True
     for tree in trees:
-        result = run("start", tree)
+        result = run("up", tree)
         say(f"{'started' if result.returncode == 0 else 'failed'}: {tree}")
         if result.returncode:
             say(result.stderr.strip() or result.stdout.strip())

@@ -280,7 +280,7 @@ fn posture(w: &World, locked: bool) -> Result<(), Outcome> {
         send(w, &t, &format!("nonce {stopped}"), "stored")?;
     }
     let (ok, text) = t
-        .brg(&["start", &t.instance(), "--resume"], w.limits.up)
+        .brg(&["up", &t.instance(), "--resume"], w.limits.up)
         .map_err(Outcome::Fail)?;
     if !ok {
         return Err(Outcome::Fail(text));

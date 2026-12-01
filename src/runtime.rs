@@ -1,4 +1,4 @@
-//! The tmux runtime: `create`, `start`, `stop`, `delete`, `status`, `templates`,
+//! The tmux runtime: `create`, `up`, `start`, `stop`, `delete`, `status`, `templates`,
 //! `attach`, `logs` and `msg send`, on teams and their members.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -17,6 +17,7 @@ use crate::bus::store;
 use crate::bus::time::utc_now;
 use crate::config::Auth;
 use crate::exec::{ExecSpec, PluginEnv, identity_env};
+use crate::fingerprint;
 use crate::launch;
 use crate::lifecycle;
 use crate::lifecycle::{Incarnation, Liveness, PaneIdentity};
@@ -233,12 +234,21 @@ fn append(outcomes: &mut BTreeMap<String, String>, id: &str, text: String) {
     entry.push_str(&text);
 }
 
+#[derive(Default)]
 pub struct UpOutcome {
     /// The team tree with each member’s start outcome and plugin processes.
     pub tree: String,
     /// Anything else to tell the person, after the tree.
     pub notes: Vec<String>,
     pub failed: bool,
+    pub(crate) changed: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StartScope {
+    Member,
+    Create,
+    Up,
 }
 
 /// The vendor's own key a member gets with `auth: api_key`.
@@ -400,10 +410,11 @@ fn start_members(
     inst: &Instance,
     v: &Validated,
     member_ids: Vec<String>,
-    full: bool,
+    scope: StartScope,
     resume: bool,
     values: Option<crate::secrets::PluginValues>,
 ) -> Result<UpOutcome, String> {
+    let full = scope != StartScope::Member;
     let only = !full;
     let state = &inst.state;
     let record = &inst.record;
@@ -567,7 +578,13 @@ fn start_members(
         );
     }
     if let Some(existing) = &existing {
-        for name in existing.plugins.keys() {
+        for (name, plugin) in &existing.plugins {
+            if full
+                && (!v.team.plugins.contains_key(name)
+                    || needs_plugin_values(v, name, Some(plugin)))
+            {
+                continue;
+            }
             let settings = std::fs::read(state.plugin_env_file(name))
                 .ok()
                 .and_then(|bytes| serde_json::from_slice::<PluginEnv>(&bytes).ok());
@@ -683,31 +700,48 @@ fn start_members(
         }
     };
     let mut added = fresh;
+    let mut plugin_changes = BTreeMap::new();
+    let mut declaration_changes = BTreeSet::new();
     // Plugins: their values (secrets included) go to private files for the shims.
     if fresh || full {
+        let mut settings = BTreeMap::new();
         for (name, plugin) in &v.team.plugins {
-            if !meta.plugins.contains_key(name) {
-                let body = serde_json::to_vec(&PluginEnv {
-                    env: values
-                        .as_ref()
-                        .unwrap()
-                        .get(name)
-                        .cloned()
-                        .unwrap_or_default(),
-                })
-                .map_err(|e| e.to_string())?;
-                write_private(&state.plugin_env_file(name), &body)
-                    .map_err(|e| format!("cannot write plugin settings: {e}"))?;
-                state::ensure_dir(&state.plugin_dir(name)).map_err(|e| e.to_string())?;
-                meta.plugins.insert(
+            let declaration = fingerprint::plugin(v, name);
+            let previous = meta.plugins.get(name);
+            if needs_plugin_values(v, name, previous) {
+                let env = values
+                    .as_ref()
+                    .and_then(|values| values.get(name))
+                    .ok_or_else(|| {
+                        "the team's plugins changed during this start; run the command again; nothing was started".to_string()
+                    })?;
+                settings.insert(
                     name.clone(),
-                    PluginMeta {
-                        dir: v.plugin_dir(name),
-                        has_process: plugin.process.is_some(),
-                    },
+                    serde_json::to_vec(&PluginEnv { env: env.clone() })
+                        .map_err(|e| e.to_string())?,
                 );
+                if previous.is_some() {
+                    declaration_changes.insert(name.clone());
+                }
+                if joining && plugin.process.is_none() {
+                    plugin_changes.insert(name.clone(), "updated".to_string());
+                }
+            }
+            let entry = meta.plugins.entry(name.clone()).or_default();
+            if entry.declaration.as_ref() != Some(&declaration) {
+                if declaration_changes.contains(name) {
+                    entry.process = None;
+                }
+                entry.dir = v.plugin_dir(name);
+                entry.has_process = plugin.process.is_some();
+                entry.declaration = Some(declaration);
                 added = true;
             }
+        }
+        for (name, body) in settings {
+            state::ensure_dir(&state.plugin_dir(&name)).map_err(|e| e.to_string())?;
+            write_private(&state.plugin_env_file(&name), &body)
+                .map_err(|e| format!("cannot write plugin settings: {e}"))?;
         }
     }
     // Every member of the team is known to the start record, including
@@ -771,7 +805,12 @@ fn start_members(
         let member = role_of(id)?;
         if let Some(w) = tmux.window(&session, id) {
             if !w.dead {
-                set(&mut outcomes, id, "already running".into());
+                let outcome = if scope == StartScope::Up {
+                    member_currency(inst, v, id, Some(member))
+                } else {
+                    "already running".into()
+                };
+                set(&mut outcomes, id, outcome);
                 continue;
             }
             let _ = tmux.kill_window(&session, id);
@@ -982,6 +1021,8 @@ fn start_members(
                 started_at: utc_now(),
                 boot_id: lifecycle::boot_id(),
                 resolved_alias,
+                brg_digest: fingerprint::installed_brg().map(str::to_string),
+                role_digest: Some(fingerprint::member(v, member)),
                 vendor_version: if joining {
                     vendor_version(member.vendor, &base)
                 } else {
@@ -1082,26 +1123,42 @@ fn start_members(
         }
     }
 
-    // Plugin processes start with the whole team.
+    // Whole-team starts reconcile plugin processes after member IDs are known.
     if full {
+        let removed: Vec<_> = meta
+            .plugins
+            .keys()
+            .filter(|name| !v.team.plugins.contains_key(*name))
+            .cloned()
+            .collect();
+        for name in removed {
+            let window = format!("_{name}");
+            stop_plugin_window(&tmux, &meta, &session, &window, &mut notes)?;
+            state::remove_if_exists(&state.exec_file(&window))
+                .map_err(|e| format!("cannot remove plugin launch file for `{name}`: {e}"))?;
+            state::remove_if_exists(&state.plugin_env_file(&name))
+                .map_err(|e| format!("cannot remove plugin settings for `{name}`: {e}"))?;
+            meta.plugins.remove(&name);
+            state::write_meta(state, &meta)?;
+            plugin_changes.insert(name, "stopped: no longer declared".into());
+        }
         for (name, plugin) in &v.team.plugins {
             let window = format!("_{name}");
-            let dir = meta.plugins.get(name).and_then(|p| p.dir.clone());
-            let Some((argv, cwd)) = launch::process_argv(plugin, dir.as_deref()) else {
+            let entry = &meta.plugins[name];
+            let Some((argv, cwd)) = launch::process_argv(plugin, entry.dir.as_deref()) else {
+                if stop_plugin_window(&tmux, &meta, &session, &window, &mut notes)? {
+                    plugin_changes.insert(name.clone(), "updated".into());
+                }
+                state::remove_if_exists(&state.exec_file(&window))
+                    .map_err(|e| format!("cannot remove plugin launch file for `{name}`: {e}"))?;
                 continue;
             };
-            if let Some(w) = tmux.window(&session, &window) {
-                if !w.dead {
-                    continue;
-                }
-                let _ = tmux.kill_window(&session, &window);
-            }
-            let secrets: PluginEnv = std::fs::read_to_string(state.plugin_env_file(name))
+            let settings: PluginEnv = std::fs::read_to_string(state.plugin_env_file(name))
                 .ok()
                 .and_then(|t| serde_json::from_str(&t).ok())
                 .ok_or_else(|| format!("plugin {name}'s settings are missing or corrupt; stop the whole team and start it again"))?;
             let mut env = base.clone();
-            env.extend(secrets.env);
+            env.extend(settings.env.clone());
             env.remove("BORGCHART_RUNS");
             env.remove("BORGCHART_RUN_ROLE");
             let mut roles = Vec::new();
@@ -1126,20 +1183,37 @@ fn start_members(
                 env.insert("BORGCHART_DELIVER_TO".into(), target);
             }
             let cwd = cwd.unwrap_or_else(|| meta.team_dir.clone());
-            let result = start_window(
-                &tmux,
-                &brg,
-                state,
-                &mut meta,
-                &session,
-                &window,
-                &ExecSpec { argv, env, cwd },
-            );
+            let spec = ExecSpec { argv, env, cwd };
+            let process = fingerprint::Process::of(&spec, plugin, &settings);
+            let mut outcome = "started".to_string();
+            if let Some(pane) = tmux.window(&session, &window) {
+                if !pane.dead {
+                    let reason = if declaration_changes.contains(name) {
+                        Some("declaration changed".into())
+                    } else {
+                        process.change_since(entry.process.as_ref())
+                    };
+                    if let Some(reason) = reason {
+                        outcome = format!("restarted: {reason}");
+                    } else {
+                        plugin_changes.insert(name.clone(), "left".into());
+                        continue;
+                    }
+                }
+                stop_plugin_window(&tmux, &meta, &session, &window, &mut notes)?;
+            }
+            let result = start_window(&tmux, &brg, state, &mut meta, &session, &window, &spec);
             if result.is_err() {
                 unrecord_windows(state, &mut meta, fresh && !any_window, may_still_run);
             }
             result?;
             any_window = true;
+            meta.plugins
+                .get_mut(name)
+                .expect("registered plugin")
+                .process = Some(process);
+            state::write_meta(state, &meta)?;
+            plugin_changes.insert(name.clone(), outcome);
         }
     }
 
@@ -1420,25 +1494,52 @@ fn start_members(
     }
 
     let mut nodes = member_nodes(inst, v, |id| outcomes.get(id).cloned().unwrap_or_default());
+    if scope == StartScope::Up {
+        for (id, issued) in record.kept_members() {
+            if v.team.roles.contains_key(&issued.role)
+                || tmux.window(&session, id).is_none_or(|w| w.dead)
+            {
+                continue;
+            }
+            let previous = meta.members.get(id);
+            nodes.push(tree::Node {
+                id: id.clone(),
+                parent: previous.and_then(|member| member.parent.clone()),
+                cols: vec![
+                    previous
+                        .map(|member| member.vendor.clone())
+                        .unwrap_or_default(),
+                    member_currency(inst, v, id, None),
+                ],
+                look: tree::Look::default(),
+                plugins: Vec::new(),
+            });
+        }
+    }
     if full {
-        for (name, member) in process_targets(inst, v) {
-            if let Some(node) = nodes.iter_mut().find(|n| Some(&n.id) == member.as_ref()) {
+        let targets: BTreeMap<_, _> = plugin_targets(inst, v).collect();
+        for (name, outcome) in &plugin_changes {
+            let member = targets.get(name.as_str()).and_then(Option::as_ref);
+            let label = (scope == StartScope::Up).then_some(outcome);
+            if let Some(node) = nodes.iter_mut().find(|n| Some(&n.id) == member) {
                 if node.plugins.is_empty() {
                     node.cols.push(String::new());
                 }
-                node.plugins.push((name.into(), tree::Tone::Faded));
-            } else {
-                nodes.push(tree::Node {
-                    id: format!("plugin {name}"),
-                    parent: None,
-                    cols: Vec::new(),
-                    look: tree::Look {
-                        tone: tree::Tone::Faded,
-                        ..Default::default()
-                    },
-                    plugins: Vec::new(),
-                });
+                let text =
+                    label.map_or_else(|| name.clone(), |outcome| format!("{name}: {outcome}"));
+                node.plugins.push((text, tree::Tone::Faded));
+                continue;
             }
+            nodes.push(tree::Node {
+                id: format!("plugin {name}"),
+                parent: None,
+                cols: label.into_iter().cloned().collect(),
+                look: tree::Look {
+                    tone: tree::Tone::Faded,
+                    ..Default::default()
+                },
+                plugins: Vec::new(),
+            });
         }
     }
     Ok(UpOutcome {
@@ -1449,7 +1550,41 @@ fn start_members(
         ),
         notes,
         failed,
+        changed: any_window || plugin_changes.values().any(|outcome| outcome != "left"),
     })
+}
+
+fn needs_plugin_values(v: &Validated, name: &str, previous: Option<&PluginMeta>) -> bool {
+    previous.is_none_or(|plugin| {
+        plugin
+            .declaration
+            .as_ref()
+            .is_some_and(|digest| *digest != fingerprint::plugin(v, name))
+    })
+}
+
+fn member_currency(
+    inst: &Instance,
+    v: &Validated,
+    id: &str,
+    role: Option<&crate::team::Role>,
+) -> String {
+    let previous = lifecycle::load_incarnation(&inst.state, id).ok().flatten();
+    let previous_brg = previous.as_ref().and_then(|inc| inc.brg_digest.as_deref());
+    let reason = if previous_brg.is_none() || previous_brg != fingerprint::installed_brg() {
+        "the installed brg"
+    } else if role.is_none_or(|role| {
+        previous.as_ref().and_then(|inc| inc.role_digest.as_ref())
+            != Some(&fingerprint::member(v, role))
+    }) {
+        "its role's current template"
+    } else {
+        return "running, current".into();
+    };
+    let addr = inst.at(id);
+    format!(
+        "running, started before {reason}; restart to apply: brg stop {addr} && brg start {addr}"
+    )
 }
 
 /// The first line of a team's tree: its ID, template folder and working
@@ -1749,7 +1884,7 @@ pub fn create(team_arg: &str, folder: &str, name: Option<&str>) -> Result<UpOutc
                 created_folders.push((id.clone(), folder));
             }
         }
-        start_members(lock, &inst, &v, ids, true, false, values)
+        start_members(lock, &inst, &v, ids, StartScope::Create, false, values)
     })();
     if result.is_err() {
         unregister_if_never_started(&inst);
@@ -1932,7 +2067,15 @@ pub fn create_member(
         .into_iter()
         .collect();
     lock.save_instance(&inst.state, &inst.record)?;
-    let mut outcome = start_members(lock, &inst, &v, vec![id.clone()], false, false, values)?;
+    let mut outcome = start_members(
+        lock,
+        &inst,
+        &v,
+        vec![id.clone()],
+        StartScope::Member,
+        false,
+        values,
+    )?;
     if let Some(start) = start {
         outcome.tree = outcome
             .tree
@@ -2285,7 +2428,7 @@ pub fn is_running(inst: &Instance) -> bool {
     tmux.windows(&inst.state.session()).iter().any(|w| !w.dead)
 }
 
-/// `brg start <team> --template <path>`: point a stopped team at its
+/// `brg up <team> --template <path>`: point a stopped team at its
 /// template folder's new place.
 fn repoint(inst: &mut Instance, team: &Path) -> Result<(), String> {
     let dir = team
@@ -2388,37 +2531,45 @@ fn recorded_session(state: &StateDir, member: &str) -> Option<String> {
     crate::gate::usable_session_id(id).then(|| id.to_string())
 }
 
-/// `brg start <team>[/<member>] [--template <path>] [--resume]`.
-pub fn start(
-    inst: Instance,
-    member: Option<&str>,
-    team: Option<&Path>,
-    resume: bool,
-) -> Result<UpOutcome, String> {
-    start_instance(inst, member, team, true, resume)
+/// `brg start <team>/<member> [--resume]`.
+pub fn start(inst: Instance, member: &str, resume: bool) -> Result<UpOutcome, String> {
+    start_instance(inst, Some(member), None, ChildTeams::Skip, resume)
+}
+
+/// `brg up <team> [--template <path>] [--resume]`.
+pub fn up(inst: Instance, template: Option<&Path>, resume: bool) -> Result<UpOutcome, String> {
+    let mut outcome = start_instance(inst, None, template, ChildTeams::Apply, resume)?;
+    if !outcome.changed && !outcome.failed {
+        outcome.notes.push("nothing to change".into());
+    }
+    Ok(outcome)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChildTeams {
+    Apply,
+    RunningOnly,
+    Skip,
 }
 
 fn start_instance(
     mut inst: Instance,
     member: Option<&str>,
     team: Option<&Path>,
-    restore_copies: bool,
+    children: ChildTeams,
     resume: bool,
 ) -> Result<UpOutcome, String> {
+    if children == ChildTeams::RunningOnly && !is_running(&inst) {
+        return Ok(UpOutcome::default());
+    }
     require_running_for_plugin(|| is_running(&inst))?;
     if let Some(dir) = team {
-        if member.is_some() {
-            return Err(
-                "`--template` points the whole team at a template folder; leave the member out"
-                    .into(),
-            );
-        }
         repoint(&mut inst, dir)?;
     }
     let member = member.map(|m| address::member(&inst, m)).transpose()?;
     if !inst.record.team_dir.join(crate::team::TEAM_FILE).is_file() {
         return Err(format!(
-            "team `{}`'s template folder {} is gone; if it moved, point the team at it: brg start {} --template <path>",
+            "team `{}`'s template folder {} is gone; if it moved, point the team at it: brg up {} --template <path>",
             inst.id,
             inst.record.team_dir.display(),
             inst.id
@@ -2449,7 +2600,9 @@ fn start_instance(
             .team
             .plugins
             .keys()
-            .filter(|name| !previous.as_ref().unwrap().plugins.contains_key(*name))
+            .filter(|name| {
+                needs_plugin_values(&v, name, previous.as_ref().unwrap().plugins.get(*name))
+            })
             .cloned()
             .collect::<Vec<_>>();
         Some(crate::secrets::values_for(&v, &inst.id, &names)?)
@@ -2458,6 +2611,9 @@ fn start_instance(
     };
     let lock = registry::lock()?;
     inst.reload()?;
+    if children == ChildTeams::RunningOnly && !is_running(&inst) {
+        return Ok(UpOutcome::default());
+    }
     crate::nesting::check_not_stopping(&inst)?;
     require_running_for_plugin(|| is_running(&inst))?;
     if let Some(id) = &member {
@@ -2467,7 +2623,15 @@ fn start_instance(
         check_instance_authority(&inst)?;
     }
     match member {
-        Some(id) => start_members(lock, &inst, &v, vec![id], false, resume, values),
+        Some(id) => start_members(
+            lock,
+            &inst,
+            &v,
+            vec![id],
+            StartScope::Member,
+            resume,
+            values,
+        ),
         None => {
             // Check every role and kept member this full start brings back,
             // before any role can issue an ID or add a worktree.
@@ -2498,42 +2662,58 @@ fn start_instance(
             let mut created_folders = Vec::new();
             let result = (|| {
                 let ids = full_start_members(&lock, &mut inst, &v, &mut created_folders)?;
-                start_members(lock, &inst, &v, ids, true, resume, values)
+                start_members(lock, &inst, &v, ids, StartScope::Up, resume, values)
             })();
             if result.is_err() {
                 remove_unkept_worktrees(&inst, created_folders);
                 return result;
             }
             let mut outcome = name_worktrees(&inst, &created_folders, result?);
-            if !restore_copies {
+            if children == ChildTeams::Skip {
                 return Ok(outcome);
             }
             let registered = registry::load()?;
-            let mut copies: Vec<_> = inst
-                .record
-                .copies_running_at_stop
-                .iter()
-                .flatten()
-                .collect();
-            copies.sort_by_key(|id| id.split('/').count());
+            let copies: Vec<_> = if fresh {
+                let mut copies: Vec<_> = inst
+                    .record
+                    .copies_running_at_stop
+                    .iter()
+                    .flatten()
+                    .collect();
+                copies.sort_by_key(|id| id.split('/').count());
+                copies
+            } else {
+                inst.record
+                    .copies
+                    .iter()
+                    .filter(|(_, copy)| !copy.deleted)
+                    .map(|(id, _)| id)
+                    .collect()
+            };
             for id in copies {
                 let full_id = inst.at(id);
                 if !registered.instances.contains_key(&full_id) {
                     continue;
                 }
                 let copy = address::instance(&full_id);
-                if copy.as_ref().is_ok_and(is_running) {
+                if fresh && copy.as_ref().is_ok_and(is_running) {
                     continue;
                 }
-                match copy.and_then(|copy| start_instance(copy, None, None, false, resume)) {
+                let mode = if fresh {
+                    ChildTeams::Skip
+                } else {
+                    ChildTeams::RunningOnly
+                };
+                match copy.and_then(|copy| start_instance(copy, None, None, mode, resume)) {
                     Ok(copy) => {
                         outcome.tree.push_str(&copy.tree);
                         outcome.notes.extend(copy.notes);
                         outcome.failed |= copy.failed;
+                        outcome.changed |= copy.changed;
                     }
                     Err(error) => {
                         outcome.notes.push(format!(
-                            "{full_id}: {}; start it with: brg start {full_id}",
+                            "{full_id}: {}; bring it up with: brg up {full_id}",
                             error
                                 .replace(" and run the command again; nothing was started", "")
                                 .replace("; run the command again; nothing was started", "")
@@ -2680,7 +2860,7 @@ pub fn delete_member(mut inst: Instance, name: &str, force: bool) -> Result<Vec<
         })
     {
         return Err(format!(
-            "brg can't tell whether member `{}` has kept children, so it can't be deleted, even with --force; restore its template and start the team: brg start {} --template <path>",
+            "brg can't tell whether member `{}` has kept children, so it can't be deleted, even with --force; restore its template and start the team: brg up {} --template <path>",
             inst.at(&id),
             inst.id
         ));
@@ -2704,7 +2884,7 @@ pub fn delete_member(mut inst: Instance, name: &str, force: bool) -> Result<Vec<
                 .join("\n  "),
             if recorded_only {
                 format!(
-                    "\nthe template file changed since the last start; brg start {} applies it",
+                    "\nthe template file changed since the last start; brg up {} applies it",
                     inst.id
                 )
             } else {
@@ -3324,7 +3504,7 @@ fn start_window(
 /// an absent server requires any recorded pane processes to have exited. A member's
 /// incarnation is marked ended, and launch files and secrets removed, only
 /// once its pane was stopped or confirmed gone. A full stop records which members were
-/// running, for the next `start`; stopping a stopped one changes nothing.
+/// running, for the next `up`; stopping a stopped one changes nothing.
 pub fn stop(inst: &Instance, only: Option<&str>) -> Result<Vec<String>, String> {
     let lock = registry::lock()?;
     let mut current = inst.clone();
@@ -3669,6 +3849,65 @@ fn stop_pause() {
 #[cfg(not(feature = "test-support"))]
 fn stop_pause() {}
 
+fn pane_processes(
+    server: &lifecycle::Server,
+    panes: impl Iterator<Item = u32>,
+) -> Result<Vec<proctree::Proc>, String> {
+    let panes: Vec<_> = panes.collect();
+    if panes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (socket, pid) = server.identity()?;
+    proctree::snapshot(&panes, pid, &socket)
+}
+
+fn end_pane_processes(procs: Result<Vec<proctree::Proc>, String>) -> Option<String> {
+    match procs.and_then(|p| proctree::end(&p)) {
+        Ok(left) if left.is_empty() => None,
+        Ok(left) => Some(format!(
+            "processes {} didn't exit after KILL",
+            left.iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+        Err(e) => Some(format!(
+            "{e}; processes left running in the background, if any, weren't checked"
+        )),
+    }
+}
+
+fn stop_plugin_window(
+    tmux: &Tmux,
+    meta: &Meta,
+    session: &str,
+    window: &str,
+    notes: &mut Vec<String>,
+) -> Result<bool, String> {
+    if tmux.window(session, window).is_none() {
+        return Ok(false);
+    }
+    let server = lifecycle::Server::of(meta);
+    let rows = server.panes()?;
+    let Some(pane) = rows
+        .iter()
+        .find(|p| p.session == session && p.window == window)
+    else {
+        return Ok(false);
+    };
+    let procs = pane_processes(
+        &server,
+        rows.iter()
+            .filter(|p| p.session == session && p.window_id == pane.window_id && !p.dead)
+            .map(|p| p.pane_pid),
+    );
+    server.act(&["kill-window", "-t", &pane.pane_id])?;
+    if let Some(note) = end_pane_processes(procs) {
+        notes.push(format!("plugin {}: {note}", window.trim_start_matches('_')));
+    }
+    Ok(true)
+}
+
 fn stop_one(
     lock: &registry::Lock,
     inst: &Instance,
@@ -3739,7 +3978,7 @@ fn stop_one(
     // outlive it. Only live panes in this session on the recorded server,
     // and with `--member`, only those in the one window it kills.
     let target = only.and_then(|id| rows.iter().filter(in_session).find(|r| r.window == id));
-    let panes: Vec<u32> = rows
+    let panes = rows
         .iter()
         .filter(in_session)
         .filter(|r| !r.dead)
@@ -3747,15 +3986,8 @@ fn stop_one(
             Some(_) => target.is_some_and(|t| t.window_id == r.window_id),
             None => true,
         })
-        .map(|r| r.pane_pid)
-        .collect();
-    let procs = if panes.is_empty() {
-        Ok(Vec::new())
-    } else {
-        server
-            .identity()
-            .and_then(|(socket, pid)| proctree::snapshot(&panes, pid, &socket))
-    };
+        .map(|r| r.pane_pid);
+    let procs = pane_processes(&server, panes);
     // Panes that are certainly stopped now: killed by this `stop`, or not on
     // the server that answered.
     let mut killed: Vec<String> = Vec::new();
@@ -3803,15 +4035,8 @@ fn stop_one(
     };
     // Now the panes are gone, end what ran under them, before anything
     // below can return early.
-    match procs.and_then(|p| proctree::end(&p)) {
-        Ok(left) if left.is_empty() => {}
-        Ok(left) => messages.push(format!(
-            "processes {} didn't exit after KILL",
-            left.iter().map(u32::to_string).collect::<Vec<_>>().join(", ")
-        )),
-        Err(e) => messages.push(format!(
-            "{e}; processes the stopped members left running in the background, if any, weren't checked"
-        )),
+    if let Some(note) = end_pane_processes(procs) {
+        messages.push(note);
     }
     {
         for id in &members {
@@ -3991,7 +4216,7 @@ pub fn state_label(row: &StatusRow) -> String {
 pub(crate) fn validated(inst: &Instance) -> Result<Validated, String> {
     if !inst.record.team_dir.join(crate::team::TEAM_FILE).is_file() {
         return Err(format!(
-            "team `{}`'s template folder {} is gone; if it moved, point the team at it after a full stop: brg start {} --template <path>",
+            "team `{}`'s template folder {} is gone; if it moved, point the team at it after a full stop: brg up {} --template <path>",
             inst.id,
             inst.record.team_dir.display(),
             inst.id
@@ -4426,7 +4651,9 @@ fn status_with_counts(
         }
         rows.push(row);
     }
-    for (name, member) in process_targets(inst, &v) {
+    for (name, member) in
+        plugin_targets(inst, &v).filter(|(name, _)| v.team.plugins[*name].process.is_some())
+    {
         let (process_state, detail) = match windows
             .iter()
             .find(|w| w.name.strip_prefix('_') == Some(name))
@@ -4647,7 +4874,7 @@ fn printable(text: &str) -> String {
 }
 
 /// Display each declared process on its delivery member, falling back to a local root.
-fn process_targets<'a>(
+fn plugin_targets<'a>(
     inst: &'a Instance,
     v: &'a Validated,
 ) -> impl Iterator<Item = (&'a str, Option<String>)> {
@@ -4657,18 +4884,14 @@ fn process_targets<'a>(
             .get(&m.role)
             .is_some_and(|r| r.parent.is_none())
     });
-    v.team
-        .plugins
-        .iter()
-        .filter(|(_, plugin)| plugin.process.is_some())
-        .map(move |(name, plugin)| {
-            let member = plugin
-                .delivers_to
-                .as_ref()
-                .and_then(|role| inst.record.members_of(role).into_iter().next())
-                .or_else(|| root.map(|(id, _)| id.clone()));
-            (name.as_str(), member)
-        })
+    v.team.plugins.iter().map(move |(name, plugin)| {
+        let member = plugin
+            .delivers_to
+            .as_ref()
+            .and_then(|role| inst.record.members_of(role).into_iter().next())
+            .or_else(|| root.map(|(id, _)| id.clone()));
+        (name.as_str(), member)
+    })
 }
 
 /// Move processes with a display member into that member’s details. A process

@@ -37,6 +37,10 @@ pub struct Incarnation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_alias: Option<crate::team::Model>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brg_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pane: Option<PaneIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_at: Option<String>,

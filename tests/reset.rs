@@ -54,7 +54,7 @@ fn started_copy(env: &Env, root: &str) -> (String, std::path::PathBuf) {
     let out = env.ok(&["create", &format!("{root}/dev")]);
     let copy = stdout(&out).split_whitespace().next().unwrap().to_string();
     let folder = env.worktree(&copy);
-    env.ok(&["start", &copy]);
+    env.ok(&["up", &copy]);
     env.wait_for("child team lead", || !env.member(&copy, "lead").is_empty());
     (copy, folder)
 }

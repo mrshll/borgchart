@@ -56,7 +56,7 @@ elif args[:2] == ["msg", "ack"]:
     s["inboxes"][team] = [r for r in s["inboxes"][team] if r["id"] not in args]
 elif args[0] == "stop":
     code = s.get("stop_code", 0)
-elif args[0] == "start":
+elif args[0] == "up":
     code = s.get("start_code", 0)
 p.write_text(json.dumps(s))
 print(json.dumps(out))
@@ -148,7 +148,7 @@ class FakeUpgrade:
         return [
             call[-1] if call[0] == "make" else call[1]
             for call in self.calls()
-            if call[0] == "make" or call[1] in ("stop", "start")
+            if call[0] == "make" or call[1] in ("stop", "up")
         ]
 
 
@@ -183,7 +183,7 @@ def test_matching_handover_precedes_stop_install_and_fresh_start(
         }
     )
     assert result.returncode == 0, result.stderr
-    assert fake.actions() == ["build", "stop", "install", "start"]
+    assert fake.actions() == ["build", "stop", "install", "up"]
     assert next(i for i, call in enumerate(fake.calls()) if call[-1] == "build") < next(
         i for i, call in enumerate(fake.calls()) if call[1:3] == ["msg", "send"]
     )
@@ -197,7 +197,7 @@ def test_matching_handover_precedes_stop_install_and_fresh_start(
         "--json",
     ] in fake.calls()
     assert len([call for call in fake.calls() if call[1:3] == ["msg", "ack"]]) == 1
-    assert fake.calls()[-1] == ["brg", "start", "sample-1111"]
+    assert fake.calls()[-1] == ["brg", "up", "sample-1111"]
 
 
 def test_built_binary_secrets_failure_aborts_before_handover_stop_or_install(
@@ -230,7 +230,7 @@ def test_built_binary_checks_each_distinct_live_team_before_stop(
     )
     checked = ["sample-1111", "second-2222", "sample-1111/dev"]
     assert result.returncode == 0, result.stderr
-    assert fake.actions() == ["build", "stop", "stop", "install", "start", "start"]
+    assert fake.actions() == ["build", "stop", "stop", "install", "up", "up"]
     calls = fake.calls()
     checks = [call for call in calls if call[1] == "secrets"]
     assert Counter(tuple(call) for call in checks) == Counter(
@@ -355,7 +355,7 @@ def test_working_child_after_handover_refuses_before_stopping(
 def test_force_skips_handover_wait_and_working_refusal(fake: FakeUpgrade) -> None:
     result = fake.run({"statuses": [[member(state="working")]]}, FORCE="1")
     assert result.returncode == 0, result.stderr
-    assert fake.actions() == ["build", "stop", "install", "start"]
+    assert fake.actions() == ["build", "stop", "install", "up"]
     assert not any(call[1:3] == ["msg", "send"] for call in fake.calls())
     assert not any(call[1:3] == ["msg", "wait"] for call in fake.calls())
 
@@ -365,7 +365,7 @@ def test_failed_install_starts_stopped_trees_and_preserves_failure(
 ) -> None:
     result = fake.run({"statuses": [[member()]], "install_code": 42}, FORCE="1")
     assert result.returncode != 0
-    assert fake.actions() == ["build", "stop", "install", "start"]
+    assert fake.actions() == ["build", "stop", "install", "up"]
 
 
 def test_dry_run_sends_stops_and_installs_nothing(fake: FakeUpgrade) -> None:
@@ -401,7 +401,7 @@ def test_stop_failure_never_installs(fake: FakeUpgrade) -> None:
 def test_restart_failure_is_reported_as_failed_upgrade(fake: FakeUpgrade) -> None:
     result = fake.run({"statuses": [[member()]], "start_code": 1}, FORCE="1")
     assert result.returncode != 0
-    assert fake.actions() == ["build", "stop", "install", "start"]
+    assert fake.actions() == ["build", "stop", "install", "up"]
 
 
 @pytest.mark.parametrize("force", [False, True])
@@ -426,7 +426,7 @@ def test_live_child_without_live_root_requires_force(
     assert not any(call[1:3] == ["msg", "send"] for call in fake.calls())
     if force:
         assert result.returncode == 0, result.stderr
-        assert fake.actions() == ["build", "stop", "install", "start"]
+        assert fake.actions() == ["build", "stop", "install", "up"]
     else:
         assert result.returncode != 0
         assert fake.actions() == []
@@ -451,7 +451,7 @@ def test_all_trees_are_stopped_before_install_and_all_are_restarted(
         }
     )
     assert result.returncode == 0, result.stderr
-    assert fake.actions() == ["build", "stop", "stop", "install", "start", "start"]
+    assert fake.actions() == ["build", "stop", "stop", "install", "up", "up"]
     assert [
         "brg",
         "msg",
@@ -487,7 +487,7 @@ def test_explicit_brg_and_make_paths_work_with_spaces(fake: FakeUpgrade) -> None
         MAKE=shlex.quote(str(commands / "make")),
     )
     assert result.returncode == 0, result.stderr
-    assert fake.actions() == ["build", "stop", "install", "start"]
+    assert fake.actions() == ["build", "stop", "install", "up"]
 
 
 def test_make_dry_run_never_sends_or_stops(fake: FakeUpgrade) -> None:
@@ -531,7 +531,7 @@ def test_working_replier_can_settle_before_deadline(fake: FakeUpgrade) -> None:
         TIMEOUT="5",
     )
     assert result.returncode == 0, result.stderr
-    assert fake.actions() == ["build", "stop", "install", "start"]
+    assert fake.actions() == ["build", "stop", "install", "up"]
 
 
 @pytest.mark.parametrize("after_stop", [False, True])
@@ -542,14 +542,14 @@ def test_new_live_tree_outside_stop_set_blocks_install(
     statuses = [[member()], [member()], rows] if after_stop else [[member()], rows]
     result = fake.run({"statuses": statuses}, FORCE="1")
     assert result.returncode != 0
-    assert fake.actions() == (["build", "stop", "start"] if after_stop else ["build"])
+    assert fake.actions() == (["build", "stop", "up"] if after_stop else ["build"])
     assert "second-2222/dev/lead-aaaa" in result.stdout
 
 
 def test_failed_final_live_tree_check_restarts_stopped_trees(fake: FakeUpgrade) -> None:
     result = fake.run({"statuses": [[member()]], "status_codes": [0, 0, 1]}, FORCE="1")
     assert result.returncode != 0
-    assert fake.actions() == ["build", "stop", "start"]
+    assert fake.actions() == ["build", "stop", "up"]
 
 
 def test_already_present_reply_avoids_wait_minimum(fake: FakeUpgrade) -> None:
@@ -566,7 +566,7 @@ def test_already_present_reply_avoids_wait_minimum(fake: FakeUpgrade) -> None:
         TIMEOUT="2",
     )
     assert result.returncode == 0, result.stderr
-    assert fake.actions() == ["build", "stop", "stop", "install", "start", "start"]
+    assert fake.actions() == ["build", "stop", "stop", "install", "up", "up"]
     assert not any(
         call[1:5] == ["msg", "wait", "--team", "second-2222"] for call in fake.calls()
     )

@@ -143,7 +143,7 @@ fn secrets_check_reads_edited_template_for_nested_child() {
         .find(|id| id.contains('/'))
         .unwrap()
         .clone();
-    env.ok(&["start", &child]);
+    env.ok(&["up", &child]);
     assert_eq!(runs(&env), 0);
     env.write(
         "templates/dev/template.yaml",
@@ -266,7 +266,7 @@ fn plugin_cannot_create_or_start_a_stopped_team_and_prompt_for_secrets() {
     env.ok(&["stop", &id]);
     for args in [
         ["create", &format!("{id}/scout")].as_slice(),
-        ["start", &id].as_slice(),
+        ["up", &id].as_slice(),
         ["create", "oncall", env.path("work/b").to_str().unwrap()].as_slice(),
     ] {
         let out = env.cmd(args).env("BORGCHART_TEAM", &id).output().unwrap();
@@ -284,7 +284,7 @@ fn plugin_cannot_resolve_a_new_plugin_source_on_a_running_team() {
     env.write(path, &format!("{text}\n  notifier:\n    process: [sleep, '60']\n    env: {{TOKEN: {{from: 'fake://new'}}}}\n"));
     let before = runs(&env);
     let out = env
-        .cmd(&["start", &id])
+        .cmd(&["up", &id])
         .env("BORGCHART_TEAM", &id)
         .output()
         .unwrap();
@@ -417,9 +417,9 @@ fn restored_children_resolve_same_named_secrets_from_their_own_references() {
         .find(|id| id.contains('/'))
         .unwrap()
         .clone();
-    env.ok(&["start", &child]);
+    env.ok(&["up", &child]);
     env.ok(&["stop", &root]);
-    env.ok(&["start", &root]);
+    env.ok(&["up", &root]);
     assert_eq!(token(&env, &root), "fake-value-root");
     assert_eq!(token(&env, &child), "fake-value-child");
     assert_eq!(runs(&env), 4);
@@ -468,7 +468,7 @@ fn environment_secrets_skip_the_configured_resolver_and_sourced_ones_refuse_memb
     let id = env.create("oncall", "work/a");
     env.ok(&["stop", &id]);
     let out = env
-        .cmd(&["start", &id])
+        .cmd(&["up", &id])
         .env("BORGCHART_MEMBER", "lead-example")
         .output()
         .unwrap();
@@ -477,7 +477,7 @@ fn environment_secrets_skip_the_configured_resolver_and_sourced_ones_refuse_memb
     assert!(both(&out).contains("ask the owner"));
     assert_eq!(runs(&env), 1);
     env.config("");
-    let out = env.brg(&["start", &id]);
+    let out = env.brg(&["up", &id]);
     assert!(!out.status.success());
     assert!(both(&out).contains("plugin secrets need a resolver"));
     assert!(both(&out).contains(env.path("config.yaml").to_str().unwrap()));
@@ -538,7 +538,7 @@ fn slow_resolution_does_not_block_status_or_another_start() {
     let id = env.create("oncall", "work/a");
     env.ok(&["stop", &id]);
     let child = env
-        .cmd(&["start", &id])
+        .cmd(&["up", &id])
         .env("MODE", "slow")
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())

@@ -601,7 +601,7 @@ fn status_terminal(no_colour: bool, action: &str) -> (String, String) {
 
 #[test]
 fn no_color_keeps_one_shot_terminal_status_unpainted() {
-    for action in ["status", "start"] {
+    for action in ["status", "up"] {
         let (painted, _) = status_terminal(false, action);
         assert!(
             painted.contains("\x1b["),

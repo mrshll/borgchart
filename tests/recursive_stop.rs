@@ -262,17 +262,17 @@ fn full_start_skips_run_members_and_status_distinguishes_them() {
     );
     assert!(lead.get("run").is_none());
     assert!(!line(lead_id).contains("run:"), "{status}");
-    let out = env.ok(&["start", &inst]);
+    let out = env.ok(&["up", &inst]);
     let text = stdout(&out);
     assert!(
         text.lines()
-            .any(|line| line.contains(&helper) && line.ends_with("already running")),
+            .any(|line| line.contains(&helper) && line.ends_with("running, current")),
         "{text}"
     );
     assert_eq!(env.starts(&helper).len(), 1);
     env.ok(&["create", &format!("{inst}/scout")]);
     env.ok(&["stop", &inst]);
-    env.ok(&["start", &inst]);
+    env.ok(&["up", &inst]);
     assert_eq!(env.state_of(&inst, "helper"), "stopped");
     assert_eq!(env.row(&inst, "scout")["liveness"], "alive");
     env.ok(&["start", &format!("{inst}/{helper}")]);

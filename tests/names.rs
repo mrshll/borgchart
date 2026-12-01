@@ -142,7 +142,7 @@ fn named_team_survives_restart_and_cleanup_recognizes_only_its_issued_id() {
     let out = stdout(&env.ok(&["create", "oncall", "work/a", "--name", "north-west"]));
     assert_eq!(out.split_whitespace().next(), Some(id));
     env.ok(&["stop", id]);
-    env.ok(&["start", id]);
+    env.ok(&["up", id]);
     env.wait_for("restarted lead", || env.state_of(id, "lead") == "idle");
     env.ok(&["stop", id]);
     env.ok(&["delete", id]);

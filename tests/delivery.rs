@@ -49,7 +49,7 @@ impl Tree {
             .find(|id| id.starts_with(&format!("{parent}/")))
             .unwrap()
             .clone();
-        env.ok(&["start", &child]);
+        env.ok(&["up", &child]);
         let child_member = env.member(&child, "lead");
         Self {
             env,
@@ -260,7 +260,7 @@ fn sibling_child_teams_exchange_messages_unless_restricted_or_deleted() {
         "roles:\n  lead: {prompt: lead.md}\n  leaf: {template: leaf, parent: lead, start: false}\n",
     );
     tree.env.team("templates/leaf");
-    tree.env.ok(&["start", &tree.parent]);
+    tree.env.ok(&["up", &tree.parent]);
     tree.env.ok(&["create", &format!("{}/helper", tree.parent)]);
     let helper = tree.env.member(&tree.parent, "helper");
     let parent = format!("{}/{}", tree.parent, tree.parent_member);
@@ -309,7 +309,7 @@ fn sibling_child_teams_exchange_messages_unless_restricted_or_deleted() {
         .find(|id| id.starts_with(&format!("{}/", tree.parent)) && **id != tree.child)
         .unwrap()
         .clone();
-    tree.env.ok(&["start", &sibling]);
+    tree.env.ok(&["up", &sibling]);
     let mut leaves = Vec::new();
     for instance in [&tree.child, &sibling] {
         tree.env.ok(&["create", &format!("{instance}/leaf")]);
@@ -320,7 +320,7 @@ fn sibling_child_teams_exchange_messages_unless_restricted_or_deleted() {
             .find(|id| id.starts_with(&format!("{instance}/")))
             .unwrap()
             .clone();
-        tree.env.ok(&["start", &leaf]);
+        tree.env.ok(&["up", &leaf]);
         let member = tree.env.member(&leaf, "lead");
         leaves.push(format!("{leaf}/{member}"));
     }
@@ -510,8 +510,8 @@ fn stopping_without_a_tree_store_does_not_poison_the_next_root_start() {
         fs::read_dir(&store).unwrap().next().is_none(),
         "stop must leave the replacement store empty"
     );
-    tree.env.ok(&["start", &tree.parent]);
-    tree.env.ok(&["start", &tree.child]);
+    tree.env.ok(&["up", &tree.parent]);
+    tree.env.ok(&["up", &tree.child]);
 }
 
 #[test]
@@ -555,14 +555,14 @@ fn stopped_and_restarted_child_team_sessions_cannot_send_ack_or_wait() {
         let mut wait = tree.member_cmd(true, &["msg", "wait", "--timeout", "60", "--json"]);
         tree.env.ok(&["stop", &tree.child]);
         if restart {
-            tree.env.ok(&["start", &tree.child]);
+            tree.env.ok(&["up", &tree.child]);
         }
         for (cmd, code) in [(&mut send, 5), (&mut ack, 8), (&mut wait, 8)] {
             let out = cmd.output().unwrap();
             assert_eq!(out.status.code(), Some(code), "{}", both(&out));
         }
         if !restart {
-            tree.env.ok(&["start", &tree.child]);
+            tree.env.ok(&["up", &tree.child]);
         }
     }
     assert_eq!(tree.inbox(true)["records"][0]["id"], id);
@@ -592,7 +592,7 @@ fn a_child_team_restart_fences_a_publish_waiting_for_the_tree_lock() {
         gate.with_extension("waiting").exists()
     });
     tree.env.ok(&["stop", &tree.child]);
-    tree.env.ok(&["start", &tree.child]);
+    tree.env.ok(&["up", &tree.child]);
     fs::write(&gate, b"").unwrap();
     let out = finish(publishing);
     assert_eq!(out.status.code(), Some(5), "{}", both(&out));
@@ -753,7 +753,7 @@ fn a_child_team_cannot_initialize_or_ignore_a_damaged_tree_store() {
         } else {
             fs::write(store.join("records/0000000001.json"), b"damaged").unwrap();
         }
-        let out = tree.env.brg(&["start", &tree.child]);
+        let out = tree.env.brg(&["up", &tree.child]);
         assert!(!out.status.success(), "{}", both(&out));
         if damage == "missing" {
             assert!(

@@ -60,10 +60,10 @@ fn nested_addresses_start_and_stop_only_the_named_child_team_or_member() {
     let (first, folder) = create_copy(&env, &dept, "dev");
     let (peer, peer_folder) = create_copy(&env, &dept, "dev");
     for (copy, _) in [(&first, &folder), (&peer, &peer_folder)] {
-        env.ok(&["start", copy]);
+        env.ok(&["up", copy]);
     }
     let (panel, _) = create_copy(&env, &first, "design");
-    env.ok(&["start", &panel]);
+    env.ok(&["up", &panel]);
     env.ok(&["create", &format!("{first}/helper")]);
     // Status includes descendants: pick this team's own role, even
     // when the panel has an uncreated role with the same name.
@@ -112,7 +112,7 @@ fn nested_addresses_start_and_stop_only_the_named_child_team_or_member() {
     assert_eq!(env.state_of(&panel, "lead"), "stopped");
     assert_eq!(env.state_of(&peer, "lead"), "idle");
     assert_eq!(env.state_of(&dept, "lead"), "idle");
-    env.ok(&["start", &first]);
+    env.ok(&["up", &first]);
     assert_eq!(env.state_of(&first, "lead"), "idle");
     assert_eq!(state_of(&first, "helper"), "idle");
     assert_eq!(env.state_of(&peer, "lead"), "idle");
@@ -126,10 +126,7 @@ fn invalid_address_segments_are_refused_before_reading_the_registry() {
     // must be refused by the parser before reaching it, even inside a member.
     env.write("state/registry.json", "not a registry");
     let registry_path = env.path("state/registry.json").display().to_string();
-    assert!(
-        env.fails(&["start", "oncall-2222"])
-            .contains(&registry_path)
-    );
+    assert!(env.fails(&["up", "oncall-2222"]).contains(&registry_path));
     for address in [
         "",
         ".",
@@ -142,7 +139,7 @@ fn invalid_address_segments_are_refused_before_reading_the_registry() {
         "oncall-2222/bad.name",
         "bad.name",
     ] {
-        for command in ["start", "stop", "create"] {
+        for command in ["up", "start", "stop", "create"] {
             // `create` also accepts team-folder paths; only its nested
             // role-address form goes through address resolution.
             if command == "create" && !address.starts_with("oncall-2222/") {
@@ -179,7 +176,7 @@ fn underscore_team_names_create_addressable_teams() {
     env.ok(&["status", &id]);
     assert!(stdout(&env.ok(&["status"])).contains(&id));
     env.ok(&["stop", &id]);
-    env.ok(&["start", &id]);
+    env.ok(&["up", &id]);
     env.ok(&["stop", &id]);
     env.ok(&["delete", &id, "--force"]);
 }
@@ -192,7 +189,7 @@ fn missing_nested_child_team_reports_kept_alternatives() {
     fs::create_dir(env.path("work/b/lead")).unwrap();
     let unrelated = env.create("oncall", "work/b");
     let missing = format!("{dept}/dev-zzzz/lead-c4nd");
-    let refused = env.fails(&["start", &missing]);
+    let refused = env.fails(&["up", &missing]);
     assert!(
         refused.contains(&dept) && refused.contains("dev-zzzz"),
         "{refused}"
@@ -239,7 +236,7 @@ fn status_nests_child_teams_once_with_full_paths_and_states() {
     let (second, second_folder) = create_copy(&env, &dept, "dev");
     for (copy, _) in [(&first, &first_folder), (&second, &second_folder)] {
         let out = env
-            .cmd(&["start", copy])
+            .cmd(&["up", copy])
             .env("BORGCHART_SUFFIX_SEED", "73")
             .output()
             .unwrap();
@@ -252,7 +249,7 @@ fn status_nests_child_teams_once_with_full_paths_and_states() {
         "exercise repeated local IDs across child teams"
     );
     let (panel, _) = create_copy(&env, &first, "design");
-    env.ok(&["start", &panel]);
+    env.ok(&["up", &panel]);
     let panel_lead = env.member(&panel, "lead");
     env.ok(&["stop", &format!("{first}/{lead}")]);
     let rows = env.rows(&dept);
@@ -329,7 +326,7 @@ fn nested_status_screens_keep_healthy_members_visible_when_a_child_team_becomes_
     let (peer, peer_folder) = create_copy(&env, &dept, "dev");
     for (id, _) in [(&copy, &folder), (&peer, &peer_folder)] {
         let out = env
-            .cmd(&["start", id])
+            .cmd(&["up", id])
             .env("BORGCHART_SUFFIX_SEED", "73")
             .output()
             .unwrap();
@@ -522,7 +519,7 @@ fn child_teams_share_the_tree_store_and_keep_separate_slots_until_deleted() {
         "{refused}"
     );
     for copy in [&first, &second] {
-        env.ok(&["start", copy]);
+        env.ok(&["up", copy]);
         env.wait_for("child team lead idle", || {
             env.state_of(copy, "lead") == "idle"
         });
@@ -606,7 +603,7 @@ fn depth_three_child_teams_wait_for_preparation_and_cascade_before_parent_deleti
     assert!(well_formed(dev_id, "dev"));
     assert_eq!(dev_folder, env.worktree(&dev));
     assert!(dev_folder.join(".git").is_file());
-    env.ok(&["start", &dev]);
+    env.ok(&["up", &dev]);
     env.wait_for("dev lead idle", || env.state_of(&dev, "lead") == "idle");
     let dev_lead = env.member(&dev, "lead");
     let start = &env.starts(&dev_lead)[0];
@@ -627,7 +624,7 @@ fn depth_three_child_teams_wait_for_preparation_and_cascade_before_parent_deleti
         panel_folder, dev_folder,
         "a panel without a worktree shares its parent's"
     );
-    env.ok(&["start", &panel]);
+    env.ok(&["up", &panel]);
     for role in ["amber", "violet"] {
         env.wait_for("designer idle", || env.state_of(&panel, role) == "idle");
         let member = env.member(&panel, role);
@@ -720,7 +717,7 @@ fn worktrees_in_a_child_team_never_follow_the_child_teams_rewritten_git_file() {
         format!("gitdir: {}\n", hostile.join(".git").display()),
     )
     .unwrap();
-    env.ok(&["start", &copy]);
+    env.ok(&["up", &copy]);
     env.ok(&["create", &format!("{copy}/helper")]);
     let helper = env.member(&copy, "helper");
     env.ok(&["stop", &dept]);

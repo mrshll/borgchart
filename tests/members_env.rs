@@ -482,7 +482,7 @@ fn partial_and_stale_member_contexts_are_refused() {
     );
     // A start replaced by a newer one is fenced.
     env.ok(&["stop", &a]);
-    env.ok(&["start", &a]);
+    env.ok(&["up", &a]);
     env.wait_for("lead idle", || env.state_of(&a, "lead") == "idle");
     let out = env.as_member(&lead, 0, &["msg", "list", "--json"]);
     assert_eq!(out.status.code(), Some(8), "{}", both(&out));
@@ -543,7 +543,7 @@ fn a_shared_folder_replaced_by_a_symlink_refuses_the_restart() {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(state.join("notes"), fs::Permissions::from_mode(0o777)).unwrap();
         }
-        let err = env.fails(&["start", &a]);
+        let err = env.fails(&["up", &a]);
         assert!(err.contains("notes"), "{how}: {err}");
         // Neither vendor started again, so neither got the folder.
         assert_eq!(env.starts(&lead).len(), 1, "{how}");

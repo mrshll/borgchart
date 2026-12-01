@@ -15,6 +15,7 @@ pub mod config;
 pub mod config_snapshot;
 pub mod diag;
 pub mod exec;
+mod fingerprint;
 pub mod frontmatter;
 pub mod gate;
 mod graph;

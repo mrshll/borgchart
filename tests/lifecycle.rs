@@ -193,7 +193,7 @@ impl Env {
         };
         let own = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         match args {
-            ["start", rest @ ..] if rest.is_empty() || rest[0].starts_with('-') => match &inst {
+            ["up", rest @ ..] => match &inst {
                 None => {
                     let mut v = vec![
                         "create".to_string(),
@@ -204,7 +204,7 @@ impl Env {
                     v
                 }
                 Some(i) => {
-                    let mut v = vec!["start".to_string(), i.clone()];
+                    let mut v = vec!["up".to_string(), i.clone()];
                     v.extend(own(rest));
                     v
                 }
@@ -320,7 +320,7 @@ impl Env {
     }
 
     fn up(&self) -> Output {
-        let out = self.ok(&["start"]);
+        let out = self.ok(&["up"]);
         self.wait_for("lead idle", |e| e.state_of("lead") == "idle");
         out
     }
@@ -430,7 +430,7 @@ fn missing_values_write_nothing() {
     for bus in [false, true] {
         let env = Env::new(bus);
         let out = env
-            .brg_cmd(&["start"])
+            .brg_cmd(&["up"])
             .env_remove("PAGER_TOKEN")
             .output()
             .unwrap();
@@ -447,7 +447,7 @@ fn missing_values_write_nothing() {
         env.ok(&["stop"]);
         let before = env.snapshot();
         let out = env
-            .brg_cmd(&["start"])
+            .brg_cmd(&["up"])
             .env_remove("PAGER_TOKEN")
             .output()
             .unwrap();
@@ -477,10 +477,10 @@ fn up_prints_the_team_as_a_tree() {
          └─ lead      claude opus high            started\n   \
          └─ helper not created (start: false)\n"
     );
-    let again = env.ok(&["start"]);
+    let again = env.ok(&["up"]);
     assert_eq!(
         outcomes(&stdout(&again), &env.m("lead")),
-        ["already running"]
+        ["running, current"]
     );
     let child = env.ok(&["start", "helper"]);
     assert_eq!(
@@ -593,7 +593,7 @@ fn a_damaged_start_record_is_refused_not_read_as_not_running() {
 
     // Reading it as "nothing recorded" would report the running lead as
     // not running and leave its window up.
-    for args in [&["stop"][..], &["start"][..]] {
+    for args in [&["stop"][..], &["up"][..]] {
         let out = env.brg(args);
         assert!(!out.status.success(), "brg {args:?}:\n{}", both(&out));
         assert!(
@@ -773,7 +773,7 @@ fn a_changed_member_file_reaches_its_next_start() {
             .to_string()
             .contains("helper, edited")
     );
-    env.ok(&["start"]);
+    env.ok(&["up"]);
     assert_eq!(env.starts("lead").len(), 1);
     env.ok(&["stop"]);
     env.write(
@@ -839,7 +839,7 @@ fn changed_files_need_every_member_positively_stopped() {
         &LEAD.replace("You are the lead.", "You are the lead, edited."),
     );
     let before = env.snapshot();
-    let out = env.brg(&["start"]);
+    let out = env.brg(&["up"]);
     assert_eq!(out.status.code(), Some(1), "{}", both(&out));
     assert!(
         both(&out).contains(&format!(
@@ -862,7 +862,7 @@ fn a_lost_store_identity_is_not_a_first_start() {
     env.ok(&["stop"]);
     fs::remove_file(env.store().join("store.json")).unwrap();
     let before = env.snapshot();
-    let out = env.brg(&["start"]);
+    let out = env.brg(&["up"]);
     assert_eq!(out.status.code(), Some(1), "{}", both(&out));
     assert!(
         both(&out).contains(&format!(
@@ -1080,7 +1080,7 @@ fn refuses_when_unreachable(bus: bool) {
         assert_eq!(out.status.code(), Some(1), "{args:?}: {}", both(&out));
         assert!(both(&out).contains("cannot start tmux"), "{}", both(&out));
         if args.len() == 1 {
-            let refused = both(&env.brg(&["start"]));
+            let refused = both(&env.brg(&["up"]));
             assert!(
                 refused.contains(&format!("brg stop {}", env.inst())),
                 "{refused}"
@@ -1118,7 +1118,7 @@ fn a_previous_boot_stops_without_tmux_even_with_only_deferred_roles() {
                 "oncall/template.yaml",
                 &format!("{}{team}", if bus { "bus: {}\n" } else { "" }),
             );
-            env.ok(&["start"]);
+            env.ok(&["up"]);
             env.ok(&["start", "lead"]);
             let file = env.incarnation_file("lead");
             let mut inc = read_json(&file);
@@ -1220,7 +1220,7 @@ fn boot_evidence_is_conservative_when_the_server_is_unreachable() {
                 .unwrap();
             assert!(!out.status.success(), "{}", both(&out));
             assert!(both(&out).contains("retry: brg stop"), "{}", both(&out));
-            assert!(!both(&out).contains("brg start"));
+            assert!(!both(&out).contains("brg up"));
             assert!(read_json(&file)["ended_at"].is_null());
         }
     }
@@ -1317,7 +1317,7 @@ fn down_on_a_team_that_never_started_says_not_running() {
                 "    prompt: lead.md\n    start: false\n",
             ),
         );
-        env.ok(&["start"]);
+        env.ok(&["up"]);
         assert_eq!(env.tmux(&["list-sessions"]), "", "bus: {bus}");
         let out = env.ok(&["stop"]);
         assert!(
@@ -1345,7 +1345,7 @@ fn an_up_that_cannot_see_the_server_does_not_make_down_say_not_running() {
                 "    prompt: lead.md\n    start: false\n",
             ),
         );
-        env.ok(&["start"]);
+        env.ok(&["up"]);
         env.ok(&["start", "lead"]);
         env.wait_for("lead idle", |e| e.state_of("lead") == "idle");
         // A caller without tmux finds no session, so it starts the
@@ -1356,11 +1356,11 @@ fn an_up_that_cannot_see_the_server_does_not_make_down_say_not_running() {
                 .output()
                 .unwrap()
         };
-        let out = no_tmux(&["start"]);
+        let out = no_tmux(&["up"]);
         assert!(out.status.success(), "bus: {bus}: {}", both(&out));
         let out = no_tmux(&["stop"]);
         assert_eq!(out.status.code(), Some(1), "bus: {bus}: {}", both(&out));
-        let refused = both(&env.brg(&["start"]));
+        let refused = both(&env.brg(&["up"]));
         assert!(
             refused.contains(&format!("brg stop {}", env.inst())),
             "{refused}"
@@ -1386,13 +1386,13 @@ fn killed_plugin_only_server_does_not_wedge_stop_or_start() {
                 ),
         );
         env.script("oncall/plugins/pager/watch", "#!/bin/sh\nexec sleep 300\n");
-        env.ok(&["start"]);
+        env.ok(&["up"]);
         env.wait_for("the plugin's window", |e| {
             e.tmux(&["list-windows", "-a"]).contains("_pager")
         });
         env.kill_server();
         env.ok(&["stop"]);
-        env.ok(&["start"]);
+        env.ok(&["up"]);
         env.ok(&["stop"]);
     }
 }
@@ -1600,7 +1600,7 @@ fn start_with_unreadable_restricted_pane(kill_fails: bool) -> (Env, Output) {
         env.tmux.guard().display()
     ));
     let out = env
-        .brg_cmd(&["start"])
+        .brg_cmd(&["up"])
         .env(
             "PATH",
             format!("{}:{}", env.path("shim").display(), env.base_path()),
@@ -1630,7 +1630,7 @@ fn a_stale_gate_waiter_leaves_a_replacement_alone() {
     fs::write(env.path("home/fake-agent/no-hooks"), "").unwrap();
     let started = Instant::now();
     let first = env
-        .brg_cmd(&["start"])
+        .brg_cmd(&["up"])
         .env("BORGCHART_GATE_WAIT_MS", "4000")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1657,7 +1657,7 @@ fn a_stale_gate_waiter_leaves_a_replacement_alone() {
     }
     env.ok(&["stop"]);
     let second = env
-        .brg_cmd(&["start"])
+        .brg_cmd(&["up"])
         .env("BORGCHART_GATE_WAIT_MS", "10000")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1699,7 +1699,7 @@ fn a_stale_gate_waiter_leaves_a_replacement_alone() {
 fn api_key_child_starts_take_the_key_from_the_caller() {
     let env = Env::new(true);
     env.write("config.yaml", "schema: 1\nauth: api_key\n");
-    env.brg_cmd(&["start"])
+    env.brg_cmd(&["up"])
         .env("ANTHROPIC_API_KEY", "fake-key-first")
         .output()
         .map(|o| assert!(o.status.success(), "{}", both(&o)))
@@ -1762,7 +1762,7 @@ fn a_plugin_command_may_not_hide_brg() {
             .replace("plugins: {pager: [read]}", "plugins: {pager: [read, run]}"),
     );
     env.script("oncall/plugins/pager/brg", "#!/bin/sh\necho plugin\n");
-    let out = env.brg(&["start"]);
+    let out = env.brg(&["up"]);
     assert_eq!(out.status.code(), Some(1), "{}", both(&out));
     assert!(
         both(&out).contains("would hide the installed `brg` from"),
@@ -1787,7 +1787,7 @@ fn unknown_helper(env: &Env) -> String {
 /// `oncall/<member>` and changes nothing.
 fn assert_changed_files_refused(env: &Env, member: &str) {
     let before = env.snapshot();
-    let out = env.brg(&["start"]);
+    let out = env.brg(&["up"]);
     assert_eq!(out.status.code(), Some(1), "{}", both(&out));
     assert!(
         both(&out).contains(&format!(
@@ -1848,7 +1848,7 @@ fn a_lost_store_identity_is_damaged_storage() {
     env.up_helper();
     env.ok(&["stop"]);
     fs::remove_file(env.store().join("store.json")).unwrap();
-    for args in [&["start"][..], &["start", "helper"][..]] {
+    for args in [&["up"][..], &["start", "helper"][..]] {
         let before = env.snapshot();
         let out = env.brg(args);
         assert_eq!(out.status.code(), Some(1), "{args:?}: {}", both(&out));
@@ -1873,7 +1873,7 @@ fn storage_errors_name_the_team_not_its_files() {
     let lock = env.store().join("store.json");
     fs::remove_file(&lock).unwrap();
     fs::create_dir(&lock).unwrap();
-    let out = env.brg(&["start"]);
+    let out = env.brg(&["up"]);
     assert_eq!(out.status.code(), Some(1), "{}", both(&out));
     let text = both(&out);
     assert!(text.contains(&format!("team `{}`", env.inst())), "{text}");
@@ -1905,9 +1905,12 @@ fn a_running_team_is_reached_by_its_recorded_server() {
         cmd.env_remove("BORGCHART_TMUX_TMPDIR");
         cmd.output().unwrap()
     };
-    let out = caller(&["start"]);
+    let out = caller(&["up"]);
     assert!(out.status.success(), "{}", both(&out));
-    assert_eq!(outcomes(&stdout(&out), &env.m("lead")), ["already running"]);
+    assert_eq!(
+        outcomes(&stdout(&out), &env.m("lead")),
+        ["running, current"]
+    );
     assert_eq!(sockets(&env).len(), 1, "{:?}", sockets(&env));
 
     let out = caller(&["status", "--json"]);
@@ -1928,7 +1931,7 @@ fn a_running_team_is_reached_by_its_recorded_server() {
 fn up_refuses_a_relative_tmux_directory() {
     let env = Env::new(true);
     let out = env
-        .brg_cmd(&["start"])
+        .brg_cmd(&["up"])
         .env("BORGCHART_TMUX_TMPDIR", "tmux")
         .output()
         .unwrap();
@@ -1962,6 +1965,8 @@ mod liveness {
         let paths = StateDir::from_root(dir.path());
         let mut inc = Incarnation {
             resolved_alias: None,
+            brg_digest: None,
+            role_digest: None,
             member: "lead".into(),
             incarnation: "lead.1.abcd".into(),
             started_at: utc_now(),
@@ -2004,6 +2009,8 @@ mod liveness {
             .unwrap();
         let inc = Incarnation {
             resolved_alias: None,
+            brg_digest: None,
+            role_digest: None,
             member: "lead".into(),
             incarnation: "lead.1.abcd".into(),
             started_at: utc_now(),
@@ -2028,12 +2035,12 @@ mod liveness {
                 .collect(),
             ..Default::default()
         };
-        assert!(check_stopped(&paths, &meta, "brg start").is_err());
+        assert!(check_stopped(&paths, &meta, "brg up").is_err());
 
         survivor.kill().unwrap();
         survivor.wait().unwrap();
         assert_eq!(liveness(&paths, "lead", "lead.1.abcd"), Liveness::Gone);
         // So changed files can now be applied.
-        check_stopped(&paths, &meta, "brg start").unwrap();
+        check_stopped(&paths, &meta, "brg up").unwrap();
     }
 }

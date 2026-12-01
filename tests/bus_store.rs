@@ -117,7 +117,7 @@ fn one_store_keeps_ids_references_and_acks_across_a_restart() {
         "m2"
     );
     env.ok(&["stop", &instance]);
-    env.ok(&["start", &instance]);
+    env.ok(&["up", &instance]);
     env.wait_for("lead idle", || env.state_of(&instance, "lead") == "idle");
     assert_eq!(
         publish(
@@ -171,7 +171,7 @@ fn changed_roles_keep_the_store_and_replies_to_removed_members() {
         "templates/oncall/lead.md",
         "---\nmodels: {claude: opus high}\n---\nThe lead, edited.\n",
     );
-    env.ok(&["start", &instance]);
+    env.ok(&["up", &instance]);
     env.wait_for("helper idle", || {
         env.state_of(&instance, "helper") == "idle"
     });
@@ -228,7 +228,7 @@ fn changed_files_require_every_previous_member_positively_stopped() {
         ),
     );
     let before = bytes(&state);
-    let err = env.fails(&["start", &instance]);
+    let err = env.fails(&["up", &instance]);
     assert!(err.contains(&helper) && err.contains("can't tell"), "{err}");
     assert!(bytes(&state) == before, "refused start changed team state");
 }
@@ -259,7 +259,7 @@ fn damaged_store(case: &str) {
         _ => unreachable!(),
     }
     let before = bytes(&store);
-    let err = env.fails(&["start", &instance]);
+    let err = env.fails(&["up", &instance]);
     assert!(err.contains("damaged"), "{err}");
     let check = env.brg(&["msg", "integrity-check", "--team", &instance, "--json"]);
     assert!(!check.status.success(), "{}", both(&check));
@@ -305,7 +305,7 @@ fn full_start_cannot_hide_unacked_work_on_a_kept_unstarted_locked_member() {
             "prompt: scout.md\n    restricted_access: true",
         ),
     );
-    let out = env.brg(&["start", &instance]);
+    let out = env.brg(&["up", &instance]);
     assert!(!out.status.success(), "{}", both(&out));
     assert!(env.starts(&scout).len() == 1);
     let out = env.brg(&["start", &format!("{instance}/{scout}")]);
@@ -351,7 +351,7 @@ fn vendor_to_locked_requires_settling_ordinary_messages() {
             "    prompt: lead.md\n    restricted_access: true",
         ),
     );
-    let out = env.cmd(&["start", &instance]).output().unwrap();
+    let out = env.cmd(&["up", &instance]).output().unwrap();
     assert!(!out.status.success(), "{}", both(&out));
     assert!(
         both(&out).contains("settle them before restricting it"),
@@ -368,7 +368,7 @@ fn vendor_to_locked_requires_settling_ordinary_messages() {
     );
     // Settle it under the vendor configuration, then the same transition succeeds.
     env.write("templates/oncall/template.yaml", TEAM);
-    env.ok(&["start", &instance]);
+    env.ok(&["up", &instance]);
     env.wait_for("new lead launch", || env.starts(&lead).len() >= 2);
     let ack = member_command(&env, &instance, &lead, &["msg", "ack", "m1", "--json"]);
     assert!(ack.status.success(), "{}", both(&ack));
@@ -380,7 +380,7 @@ fn vendor_to_locked_requires_settling_ordinary_messages() {
             "    prompt: lead.md\n    restricted_access: true",
         ),
     );
-    env.ok(&["start", &instance]);
+    env.ok(&["up", &instance]);
     let meta: Value = serde_json::from_slice(
         &fs::read(env.path(&format!("state/{instance}/start.json"))).unwrap(),
     )

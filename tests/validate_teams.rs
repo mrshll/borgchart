@@ -61,7 +61,7 @@ fn broken_subteam_during_department_command(command: &str) {
         format!("{original}  helper: {{prompt: helper.md, parent: lead, start: false}}\n"),
     )
     .unwrap();
-    env.ok(&["start", &dept]);
+    env.ok(&["up", &dept]);
     let lead = env.member(&dept, "lead");
     if command == "member start" {
         env.ok(&["stop", &format!("{dept}/{lead}")]);
@@ -84,7 +84,7 @@ fn broken_subteam_during_department_command(command: &str) {
             });
         }
         "full start" => {
-            env.ok(&["start", &dept]);
+            env.ok(&["up", &dept]);
             assert_eq!(env.state_of(&dept, "lead"), "idle");
         }
         _ => unreachable!(),
@@ -123,7 +123,7 @@ fn broken_child_template_still_blocks_child_team_creation_and_start() {
     for args in [
         vec!["validate", "oncall"],
         vec!["create", &format!("{dept}/dev")],
-        vec!["start", &child],
+        vec!["up", &child],
     ] {
         assert!(env.fails(&args).contains("missing.md"));
     }
@@ -141,7 +141,7 @@ fn missing_subteam_during_department_commands(remove_folder: bool) {
         format!("{original}  helper: {{prompt: helper.md, parent: lead, start: false}}\n"),
     )
     .unwrap();
-    env.ok(&["start", &dept]);
+    env.ok(&["up", &dept]);
     let (child, _) = copy(&env, &dept);
     let lead = env.member(&dept, "lead");
     let subteam = env.path("templates/dev");
@@ -153,7 +153,7 @@ fn missing_subteam_during_department_commands(remove_folder: bool) {
     }
     // The declaring team may still create and manage its own agents.
     env.ok(&["create", &format!("{dept}/helper")]);
-    env.ok(&["start", &dept]);
+    env.ok(&["up", &dept]);
     env.ok(&["stop", &format!("{dept}/{lead}")]);
     env.ok(&["start", &format!("{dept}/{lead}")]);
     let before = env.registry();
@@ -161,7 +161,7 @@ fn missing_subteam_during_department_commands(remove_folder: bool) {
         env.fails(&["create", &format!("{dept}/dev")])
             .contains("no template `dev`")
     );
-    assert!(env.fails(&["start", &child]).contains("template folder"));
+    assert!(env.fails(&["up", &child]).contains("template folder"));
     let validation = env.fails(&["validate", "oncall"]);
     assert!(validation.contains("no template `dev`"), "{validation}");
     assert_eq!(env.registry(), before);
@@ -199,7 +199,7 @@ fn missing_running_subteam_during_status_and_stop(remove_folder: bool) {
     for role in ["dev", "ops"] {
         let out = env.ok(&["create", &format!("{dept}/{role}")]);
         let id = stdout(&out).split_whitespace().next().unwrap().to_string();
-        env.ok(&["start", &id]);
+        env.ok(&["up", &id]);
         env.wait_for("child team lead idle", || {
             env.state_of(&id, "lead") == "idle"
         });
@@ -310,7 +310,7 @@ fn changed_child_template_reaches_only_members_that_restart() {
         "---\nmodels: {claude: opus}\n---\nRelease amber.\n",
     );
     for inst in [&first, &peer] {
-        env.ok(&["start", inst]);
+        env.ok(&["up", inst]);
         let lead = env.member(inst, "lead");
         assert!(latest_prompt(&env, inst, &lead).contains("Release amber."));
     }
@@ -320,7 +320,7 @@ fn changed_child_template_reaches_only_members_that_restart() {
         "templates/dev/lead.md",
         "---\nmodels: {claude: opus}\n---\nRelease blue.\n",
     );
-    env.ok(&["start", &first]);
+    env.ok(&["up", &first]);
     env.ok(&["stop", &format!("{first}/{first_lead}")]);
     env.ok(&["start", &format!("{first}/{first_lead}")]);
     env.wait_for("restarted child team's agent", || {
@@ -337,7 +337,7 @@ fn changed_child_template_reaches_only_members_that_restart() {
     // Neither child team restart required the department to restart. A new child team
     // also reads the sub-team's current files while the department runs.
     let (fresh, _) = copy(&env, &dept);
-    env.ok(&["start", &fresh]);
+    env.ok(&["up", &fresh]);
     let lead = env.member(&fresh, "lead");
     assert!(latest_prompt(&env, &fresh, &lead).contains("Release blue."));
     env.ok(&["stop", &dept]);
@@ -347,14 +347,14 @@ fn changed_child_template_reaches_only_members_that_restart() {
 fn moved_child_template_folder_errors_without_rebinding_to_a_same_named_template() {
     let (env, dept) = department();
     let (child, _) = copy(&env, &dept);
-    env.ok(&["start", &child]);
+    env.ok(&["up", &child]);
     let lead = env.member(&child, "lead");
     let starts = env.starts(&lead).len();
     env.ok(&["stop", &child]);
     let original = env.path("templates/dev");
     fs::create_dir(env.path("elsewhere")).unwrap();
     fs::rename(&original, env.path("elsewhere/dev")).unwrap();
-    env.fails(&["start", &child]);
+    env.fails(&["up", &child]);
     let registry = env.registry();
     assert_eq!(
         registry["teams"][&child]["template_dir"],
@@ -368,9 +368,9 @@ fn moved_child_template_folder_errors_without_rebinding_to_a_same_named_template
 fn changed_template_path_resolution_reaches_new_child_teams_without_restart() {
     let (env, dept) = department();
     env.ok(&["stop", &dept]);
-    env.ok(&["start", &dept]);
+    env.ok(&["up", &dept]);
     let (kept, _) = copy(&env, &dept);
-    env.ok(&["start", &kept]);
+    env.ok(&["up", &kept]);
     env.team("redirect/dev");
     env.write(
         "redirect/dev/template.yaml",
@@ -388,19 +388,19 @@ fn changed_template_path_resolution_reaches_new_child_teams_without_restart() {
         ),
     );
     let (fresh, _) = copy(&env, &dept);
-    env.ok(&["start", &fresh]);
+    env.ok(&["up", &fresh]);
     let lead = env.member(&fresh, "lead");
     assert!(latest_prompt(&env, &fresh, &lead).contains("Alternative team."));
     // A kept child team keeps its recorded source, independently of the role's
     // current catalog target and of a later department restart.
     env.ok(&["stop", &kept]);
-    env.ok(&["start", &kept]);
+    env.ok(&["up", &kept]);
     assert_eq!(
         env.registry()["teams"][&kept]["template_dir"],
         env.path("templates/dev").display().to_string()
     );
     env.ok(&["stop", &dept]);
-    env.ok(&["start", &dept]);
+    env.ok(&["up", &dept]);
     env.ok(&["stop", &dept]);
 }
 
@@ -421,7 +421,7 @@ fn move_ancestor_within_copy(env: &Env, dept: &str) {
         "roles: {lead: {prompt: lead.md}}\n",
     );
     env.ok(&[
-        "start",
+        "up",
         dept,
         "--template",
         &env.path("relocated/oncall").display().to_string(),
@@ -447,14 +447,14 @@ fn create_refuses_a_child_template_edited_to_contain_its_actual_ancestor() {
 fn full_start_refuses_a_child_template_edited_to_contain_its_actual_ancestor() {
     let (env, dept) = department();
     let (child, _) = copy(&env, &dept);
-    env.ok(&["start", &child]);
+    env.ok(&["up", &child]);
     let lead = env.member(&child, "lead");
     move_ancestor_within_copy(&env, &dept);
     env.wait_for("restored child team lead launch recorded", || {
         env.starts(&lead).len() == 2
     });
     let count = env.starts(&lead).len();
-    env.fails(&["start", &child]);
+    env.fails(&["up", &child]);
     assert_eq!(
         env.starts(&lead).len(),
         count,
@@ -490,7 +490,7 @@ fn interactive_is_not_an_option_on_nested_team_roles() {
 fn parent_team_and_child_team_share_a_store_without_bus_opt_in() {
     let (env, dept) = department();
     let (child, _) = copy(&env, &dept);
-    env.ok(&["start", &child]);
+    env.ok(&["up", &child]);
     let lead = env.member(&child, "lead");
     env.ok(&[
         "msg",
@@ -525,7 +525,7 @@ fn missing_named_child_blocks_fresh_start_without_losing_status_or_stop() {
     env.ok(&["status", &dept]);
     env.fails(&["create", &format!("{dept}/dev")]);
     env.ok(&["stop", &dept]);
-    assert!(env.fails(&["start", &dept]).contains("no template `dev`"));
+    assert!(env.fails(&["up", &dept]).contains("no template `dev`"));
     env.ok(&["status", &dept]);
     env.ok(&["stop", &dept]);
 }
@@ -548,10 +548,7 @@ fn ambiguous_catalog_does_not_block_status_but_refuses_new_child_teams() {
             .contains("more than one template")
     );
     env.ok(&["stop", &dept]);
-    assert!(
-        env.fails(&["start", &dept])
-            .contains("more than one template")
-    );
+    assert!(env.fails(&["up", &dept]).contains("more than one template"));
 }
 
 #[test]
@@ -559,7 +556,7 @@ fn unclean_restart_refuses_missing_named_child() {
     let (env, dept) = department();
     env.kill_server();
     fs::rename(env.path("templates/dev"), env.path("saved-dev")).unwrap();
-    let output = env.brg(&["start", &dept]);
+    let output = env.brg(&["up", &dept]);
     assert!(!output.status.success(), "{}", both(&output));
     assert!(
         both(&output).contains("no template `dev`"),

@@ -88,12 +88,12 @@ fn child_choice_reaches_empty_role_launch_and_resume() {
     assert_eq!(row["overrides"], json!({"vendor": "codex"}));
     println!("before start: {row}");
     assert!(stdout(&env.ok(&["status", &child])).contains("codex example-model medium"));
-    env.ok(&["start", &child]);
+    env.ok(&["up", &child]);
     let id = env.member(&child, "lead");
     launched(&env, &id, 1, "codex", "example-model", "medium");
     env.wait_for("lead idle", || env.state_of(&child, "lead") == "idle");
     env.ok(&["stop", &child]);
-    env.ok(&["start", &child, "--resume"]);
+    env.ok(&["up", &child, "--resume"]);
     launched(&env, &id, 2, "codex", "example-model", "medium");
     assert_eq!(env.starts(&id)[1]["argv"][1], "resume");
     env.ok(&["stop", &parent]);
@@ -107,7 +107,7 @@ fn member_choices_do_not_leak_and_beat_team_choices() {
         &parent,
         &["--set", "worker.vendor=codex,worker.effort=high"],
     );
-    env.ok(&["start", &child]);
+    env.ok(&["up", &child]);
     let target = format!("{child}/worker");
     env.ok(&["create", &target, "--name", "first"]);
     env.ok(&[
@@ -138,7 +138,7 @@ fn member_choices_do_not_leak_and_beat_team_choices() {
 fn vendor_only_member_uses_edited_pin_at_next_start() {
     let (env, parent) = setup();
     let child = child(&env, &parent, &[]);
-    env.ok(&["start", &child]);
+    env.ok(&["up", &child]);
     env.ok(&[
         "create",
         &format!("{child}/worker"),
@@ -179,7 +179,7 @@ fn vendor_only_member_uses_edited_pin_at_next_start() {
 fn invalid_choices_leave_records_and_worktrees_untouched() {
     let (env, parent) = setup();
     let child = child(&env, &parent, &[]);
-    env.ok(&["start", &child]);
+    env.ok(&["up", &child]);
     let template = fs::read_to_string(env.path("templates/child/template.yaml")).unwrap();
     env.write(
         "templates/child/template.yaml",
@@ -235,7 +235,7 @@ fn stale_member_choice_does_not_block_other_starts_or_creates() {
         ),
     );
     let child = child(&env, &parent, &["--set", "worker.vendor=codex"]);
-    env.ok(&["start", &child]);
+    env.ok(&["up", &child]);
     env.ok(&[
         "create",
         &format!("{child}/worker"),
@@ -295,7 +295,7 @@ fn stale_member_choice_does_not_block_other_starts_or_creates() {
     launched(&env, "helper-fresh", 1, "claude", "opus", "low");
     env.ok(&["start", &format!("{child}/worker-masked")]);
     launched(&env, "worker-masked", 2, "claude", "opus", "low");
-    env.ok(&["start", &child]);
+    env.ok(&["up", &child]);
     let error = env.fails(&["start", &format!("{child}/worker-inherited")]);
     assert!(
         error.contains(&format!("`{child}` was created with `worker.vendor=codex`")),
@@ -319,7 +319,7 @@ fn stale_member_choice_does_not_block_other_starts_or_creates() {
         "templates/child/template.yaml",
         &template.replace("start: false", "start: true"),
     );
-    let error = env.fails(&["start", &child]);
+    let error = env.fails(&["up", &child]);
     assert!(error.contains(&format!("brg delete {address}")), "{error}");
     env.ok(&["stop", &parent]);
 }
@@ -357,7 +357,7 @@ fn stale_team_choice_refuses_full_start_before_issuing_or_adding_worktrees() {
     );
     let before = fs::read(env.path(&format!("state/{child}/team.json"))).unwrap();
     let worktrees = git(&env.path("work/repo"), &["worktree", "list", "--porcelain"]);
-    let error = env.fails(&["start", &child]);
+    let error = env.fails(&["up", &child]);
     assert!(error.contains("sets `args`"), "{error}");
     assert!(
         !env.path("worktree-adds").exists(),
@@ -385,7 +385,7 @@ fn stale_team_choice_refuses_full_start_before_issuing_or_adding_worktrees() {
 fn stale_choices_keep_status_rows_and_recorded_running_vendor() {
     let (env, parent) = setup();
     let child = child(&env, &parent, &["--set", "worker.vendor=codex"]);
-    env.ok(&["start", &child]);
+    env.ok(&["up", &child]);
     env.ok(&[
         "create",
         &format!("{child}/worker"),
@@ -456,7 +456,7 @@ fn stale_choices_keep_status_rows_and_recorded_running_vendor() {
 fn invalid_child_choices_do_not_bypass_caller_authority() {
     let (env, parent) = setup();
     let child = child(&env, &parent, &[]);
-    env.ok(&["start", &child]);
+    env.ok(&["up", &child]);
     let member = env.member(&child, "lead");
     env.wait_for("child lead launch", || !env.starts(&member).is_empty());
     let starts = env.starts(&member);
@@ -535,7 +535,7 @@ fn remote_launch(env: &Env, team: &str, id: &str, count: usize, enabled: bool) {
 fn remote_control_choices_survive_resume_and_false_masks_inherited_true() {
     let (env, parent) = setup();
     let child = child(&env, &parent, &["--set", "lead.remote_control=true"]);
-    env.ok(&["start", &child]);
+    env.ok(&["up", &child]);
     let lead = env.member(&child, "lead");
     remote_launch(&env, &child, &lead, 1, true);
     let template = fs::read_to_string(env.path("templates/child/template.yaml")).unwrap();
@@ -576,7 +576,7 @@ fn remote_control_choices_survive_resume_and_false_masks_inherited_true() {
                     })
             });
             env.ok(&["stop", &child]);
-            env.ok(&["start", &child, "--resume"]);
+            env.ok(&["up", &child, "--resume"]);
         }
     }
     env.ok(&["stop", &parent]);
@@ -586,7 +586,7 @@ fn remote_control_choices_survive_resume_and_false_masks_inherited_true() {
 fn remote_control_invalid_choices_refuse_before_creating_members() {
     let (env, parent) = setup();
     let child = child(&env, &parent, &[]);
-    env.ok(&["start", &child]);
+    env.ok(&["up", &child]);
     let target = format!("{child}/worker");
     let record = || fs::read(env.path(&format!("state/{child}/team.json"))).unwrap();
     let before = record();
@@ -655,7 +655,7 @@ fn codex_alias_uses_the_newest_visible_model_at_each_start() {
         );
     };
     catalog(10);
-    env.ok(&["start", &child]);
+    env.ok(&["up", &child]);
     let id = env.member(&child, "lead");
     launched(&env, &id, 1, "codex", "gpt-6.10-sol", "medium");
     catalog(11);
@@ -666,7 +666,7 @@ fn codex_alias_uses_the_newest_visible_model_at_each_start() {
     assert_eq!(env.row(&child, "lead")["model"], "gpt-6.10-sol");
     assert!(stdout(&env.ok(&["status", &child])).contains("codex gpt-6.10-sol medium"));
     env.ok(&["stop", &child]);
-    env.ok(&["start", &child]);
+    env.ok(&["up", &child]);
     launched(&env, &id, 2, "codex", "gpt-6.11-sol", "high");
     env.ok(&["stop", &parent]);
 }
@@ -680,7 +680,7 @@ fn unavailable_catalog_blocks_alias_override_but_a_pin_starts() {
         &["--set", "lead.vendor=codex,lead.model=astra"],
     );
     env.write("home/fake-usage/codex.json", r#"{"mode":"exit"}"#);
-    assert!(env.fails(&["start", &child]).contains("pin a full"));
+    assert!(env.fails(&["up", &child]).contains("pin a full"));
     let id = env.member(&child, "lead");
     assert!(env.starts(&id).is_empty());
     env.ok(&[

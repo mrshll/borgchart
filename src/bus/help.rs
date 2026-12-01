@@ -2,7 +2,7 @@
 
 pub fn root() -> String {
     "Templates and teams:
-  `brg create <template> <folder>` starts a team. `start`, `stop`, `delete`
+  `brg create <template> <folder>` starts a team. `up`, `start`, `stop`, `delete`
   and `status` act on it; members are addressed as <team>/<member>.
 
 Inside a member:
