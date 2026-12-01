@@ -177,8 +177,8 @@ files exit 1 with the same error as startup.
 At startup and on reload, the timer also checks `delivers_to` for delivery
 schedules, `BORGCHART_RUNS` for declared roles and `BORGCHART_RUN_ROLE` for ad-hoc roles.
 
-To deploy, edit the timer's process line and schedule files, then run
-`make install`. End only the team's timer window and run `brg start <team>`.
+To deploy, edit the timer's process line and schedule files. Run
+`make install` if the binary changed, then run `brg up <team>`.
 Later valid file edits reload without another restart.
 
 ## Scheduled runs

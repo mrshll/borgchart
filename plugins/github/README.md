@@ -52,8 +52,8 @@ both trees list it by name, remove it from one.
 
 The engineering template runs one poller and grants its lead `read`. The
 dev-team template grants its lead `read` without running another poller. After
-updating templates for a running tree, run `brg start <root>` once to register
-the plugin; members stay running and get the new action at their next start.
+updating templates for a running tree, run `brg up <root>` to apply the
+declarations. Members stay running and get the new action at their next start.
 Private templates can use the same declarations:
 
 ```yaml
@@ -114,9 +114,9 @@ the next poll when added while running. Listing a first repository after none
 skips activity before it. Admitted event IDs stay for four
 days to suppress replay duplicates; pending deliveries carry over. Health reports
 the earliest replay floor, before which activity is not delivered.
-Installing a binary leaves running processes on the old binary: end the GitHub
-plugin process and run `brg start <root>` to replace it. Updated role text and
-action grants need each member's next start.
+After installing a binary, run `brg up <root>` to replace a running GitHub
+process whose binary changed. Updated role text and action grants need a
+fresh member start.
 
 Known limits: shared branch names across repositories can misroute a notice;
 child teams are found by a role named `lead`;

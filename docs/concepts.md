@@ -65,16 +65,17 @@ under its parent team, independently of where its team template is stored.
 
 ## Commands
 
-There's no `up`. `create` always makes something new; `start`, `stop` and `delete` are safe to repeat:
+`create` makes something new. `up`, `start`, `stop` and `delete` are safe to repeat.
 
 | Command | On a team | On a member |
 | --- | --- | --- |
 | `brg create` | `create <template> <folder>` makes a new team working in that folder (the current folder by default), starts it, and prints its ID and tree. `<template>` is a template's name or a path to its folder. Run it twice and you have two teams. | `create <team>/<role>` makes a new member of that role and starts it. `create` takes only a template or a role, never a member. It's refused past `max`; for a `max: 1` role whose member already exists, it points to `start`. |
-| `brg start` | Brings the team to what should be running. That's the `start: true` roles and the members that were running when it was last stopped. A `start: true` role whose member was deleted gets a fresh member. Members already running are left alone. Members that start use current files and configuration. It takes no folder. | Starts that member with a new start. If it's already running, it says so and changes nothing. A deleted ID is refused. |
+| `brg up` | Starts missing members and applies plugin changes, including in running child teams. A stopped team also restores members and child teams that were running when it stopped. Running members keep their panes, and brg reports which ones need a restart. | |
+| `brg start` | | Starts that member. If it's already running, it says so and changes nothing. A deleted ID is refused. |
 | `brg stop` | Stops every member. On a stopped team, it says so and changes nothing. | Stops that member; the same on a stopped one. |
 | `brg delete` | Removes a stopped team: its notes, state and registration. Child team messages stay as history in the tree store; root deletion removes that store. It's refused while anything runs. Unread messages, or messages it cannot read, are listed and need `--force`. | Removes a stopped member. Unread messages are listed with a count and require `--force`; running or unknown liveness is always refused. Kept children, running or stopped, also prevent deletion, even with `--force`: their full addresses are listed; delete them first. Its ID stays issued. Immutable messages remain as history; unread ones to a deleted member stop counting as open work. |
 
-**Restarting** is `stop` then `start`. That's also how changed files are applied.
+To restart a member, run `stop` then `start`. To restart a team, run `stop` then `up`. Members that start use current files and configuration.
 
 **Members.** With a bus, member lifecycle commands require a person or the declared parent's latest running start. A replaced start, a sibling, the member itself or another team's member is refused. Creating a child requires a kept parent member. No-bus teams and whole-team commands keep their existing caller rules.
 
@@ -105,7 +106,7 @@ There's no `up`. `create` always makes something new; `start`, `stop` and `delet
 
 Two folders with the same name can both run. Their teams are told apart by their suffixes, and `brg templates` shows each one's folder.
 
-**Leaving the team out.** Inside a member, an address without a team means that member's own team, so a lead writes `implementer-x7k2`. Everywhere else the full team ID is needed (`dev-team-k3f9/implementer-x7k2`, `brg start dev-team-k3f9`). There are no other shortcuts for now: brg never infers a team from a template's name or from which teams are running. `msg` commands other than `msg send` take the team as `--team`; inside a member it's always the member's own.
+**Leaving the team out.** Inside a member, an address without a team means that member's own team, so a lead writes `implementer-x7k2`. Everywhere else the full team ID is needed (`dev-team-k3f9/implementer-x7k2`, `brg up dev-team-k3f9`). There are no other shortcuts for now: brg never infers a team from a template's name or from which teams are running. `msg` commands other than `msg send` take the team as `--team`; inside a member it's always the member's own.
 
 **Members are always named in full.** Commands that act on a member (`attach`, `msg send`, `stop`), and messages, take its full ID (`lead-q8m3`). A role name there is refused, listing the role's members. There are no shortcuts for now.
 
@@ -118,12 +119,12 @@ Two folders with the same name can both run. Their teams are told apart by their
 ## Lifetimes
 
 **A team lives from `create` until `delete`.**
-- **Stopping and starting:** `stop` and `start` keep its ID, messages and notes, and its members keep their IDs.
+- **Stopping and starting:** `stop` and `up` keep its ID, messages and notes, and its members keep their IDs.
 - **Members are kept:** a member exists from `create` until `delete`, running or stopped. `max` counts those members. A stopped member stays addressable and can be started again.
-- **Its template folder:** the team records the folder's path, not its name, so a same-named template elsewhere never takes its place. If the folder moves, `start` refuses, and `start <team> --template <new path>` points it there.
-- **Its working folder** is fixed at `create`. If it's gone, `start` refuses; create a new team.
+- **Its template folder:** the team records the folder's path, not its name, so a same-named template elsewhere never takes its place. If the folder moves, `up` refuses, and `up <team> --template <new path>` points it there.
+- **Its working folder** is fixed at `create`. If it's gone, `up` refuses; create a new team.
 - **Message store:** one per team tree, in the root team's state folder. Message numbers continue across stops, starts and child team deletion.
-- **Checkouts:** every operation that starts a member (`create`, `start`, `start --template`) checks its resolved working folder. It refuses if that folder is the same as, inside, or around a folder that another team's member holds while running or while brg cannot tell it stopped. Members of one tree (a team and its child teams) may share a folder: a child team without `worktree: true` works in its parent's. Members work in the team's folder unless their role sets `worktree: true`: then each member or child team gets its own git worktree from the team's folder, which brg adds when it issues it (`create`, or a full `start` that gives a `start: true` role a new member), detached at the folder's `HEAD` or on `create --branch <name>`. It lives beside brg's state folder, at `~/.local/state/borgchart-worktrees/<address>` (with `/` written as `.`); the command that adds it names it, and `status --json` gives it as `worktree`. `delete` removes it when it is clean, refuses while it holds uncommitted work or committed work not accounted for by remote-tracking refs, and with `--force` leaves it as it is. Starting an existing member never adds its worktree; one that is gone refuses the start. The checks, creation and reservation happen under one registry lock.
+- **Checkouts:** every operation that starts a member (`create`, `up`, `start`) checks its resolved working folder. It refuses if that folder is the same as, inside, or around a folder that another team's member holds while running or while brg cannot tell it stopped. Members of one tree (a team and its child teams) may share a folder: a child team without `worktree: true` works in its parent's. Members work in the team's folder unless their role sets `worktree: true`: then each member or child team gets its own git worktree from the team's folder, which brg adds when it issues it (`create`, or `up` when it gives a `start: true` role a new member), detached at the folder's `HEAD` or on `create --branch <name>`. It lives beside brg's state folder, at `~/.local/state/borgchart-worktrees/<address>` (with `/` written as `.`); the command that adds it names it, and `status --json` gives it as `worktree`. `delete` removes it when it is clean, refuses while it holds uncommitted work or committed work not accounted for by remote-tracking refs, and with `--force` leaves it as it is. Starting an existing member never adds its worktree; one that is gone refuses the start. The checks, creation and reservation happen under one registry lock.
 - **Damaged message storage:** brg refuses to start any team whose tree store is damaged. `stop` and liveness never parse messages, so they still work. A stopped team holds no checkout; `delete` of unreadable messages needs `--force` ("its contents can't be inspected").
 - **Durability:** brg refuses a state folder under `/tmp` or any other path cleaned by age. Reads scan the store; there is no index or archiving.
 

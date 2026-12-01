@@ -86,7 +86,7 @@ before starting the team, or use login auth.
 
 `brg attach slack-devops-k3f9/<member>` opens a session; detach with your tmux
 prefix then `d`. `brg stop slack-devops-k3f9` stops the team and removes the
-private token file; `brg start slack-devops-k3f9` starts it again.
+private token file; `brg up slack-devops-k3f9` starts it again.
 
 ## Smoke test (real Slack)
 

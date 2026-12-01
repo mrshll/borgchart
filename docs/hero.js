@@ -1,8 +1,8 @@
 // The first screen: a small made-up team template (hero-team.js) typed by
 // hand, beside the team it makes. Type a reviewer role and its prompt, run
-// `brg start`: a reviewer joins. Add a role naming another template,
+// `brg up`: a reviewer joins. Add a role naming another template,
 // create and start it: a child team nests under the lead. Add an on-call
-// role and the Slack plugin that delivers to it, run `brg start`: the
+// role and the Slack plugin that delivers to it, run `brg up`: the
 // plugin comes up, an alert lands in #ops-high, and the on-call member
 // wakes. Then it starts again. It draws like a terminal: characters and
 // rows appear at once, and the block cursor blinks only while idle.
@@ -318,7 +318,7 @@
     await sleep(400);
     await type(REVIEWER[1]);
     await sleep(500);
-    await command(`brg start ${TEAM}`);
+    await command(`brg up ${TEAM}`);
     await join(lead.children, m("reviewer-p7xm", MODEL.reviewer));
     await sleep(900);
 
@@ -334,7 +334,7 @@
     lead.children.push(qa);
     render();
     await sleep(900);
-    await command(`brg start ${TEAM}/qa-x2b9`);
+    await command(`brg up ${TEAM}/qa-x2b9`);
     await join(qa.children, m("lead-h4nw", MODEL.qaLead));
     await sleep(900);
 
@@ -345,7 +345,7 @@
     await sleep(300);
     await type(ONCALL[1]);
     await sleep(500);
-    await command(`brg start ${TEAM}`);
+    await command(`brg up ${TEAM}`);
     const oncall = m("oncall-m5rt", MODEL.oncall);
     oncall.plugin = "slack";
     await join(top, oncall, true);
@@ -386,7 +386,7 @@
       }
     }
     $('.tab[data-file="reviewer.md"]').classList.remove("unmade");
-    cmdEl.textContent = `brg start ${TEAM}`;
+    cmdEl.textContent = `brg up ${TEAM}`;
     cmdEl.classList.add("ran");
     const qa = childTeam("qa-x2b9", "qa");
     qa.children.push(m("lead-h4nw", MODEL.qaLead, "working"));

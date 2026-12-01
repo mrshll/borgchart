@@ -3,7 +3,7 @@
 // after the start and after every beat, with the files the editor never
 // shows and the `qa` template beside it, and checks each one validates.
 // The Slack tokens come from the secrets resolver (made-up op:// paths);
-// `environment` names what a person exports before `brg start` (the
+// `environment` names what a person exports before `brg up` (the
 // #ops-high channel ID), and the test sets a stand-in for it.
 // Keep the lines short: the widest has to fit a phone.
 window.HERO_TEAM = {
