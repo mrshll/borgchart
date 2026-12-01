@@ -646,6 +646,59 @@ fn stopping_a_child_team_waits_for_a_publication_already_authorized_in_the_tree(
 }
 
 #[test]
+fn a_leads_unread_signoff_does_not_block_deleting_a_member_or_child_team() {
+    for delete_team in [false, true] {
+        let tree = Tree::new();
+        let signoff = tree.publish(false, "Finished", &[]);
+        let member = format!("{}/{}", tree.child, tree.child_member);
+        let target = if delete_team { &tree.child } else { &member };
+        tree.env.ok(&["stop", target]);
+        let refused = tree.env.fails(&["delete", target]);
+        assert!(
+            refused
+                .split_whitespace()
+                .any(|word| Some(word) == signoff["id"].as_str()),
+            "{refused}"
+        );
+        let deleted = tree
+            .member_cmd(false, &["delete", target])
+            .output()
+            .unwrap();
+        assert!(deleted.status.success(), "{}", both(&deleted));
+    }
+}
+
+#[test]
+fn another_senders_unread_message_still_blocks_a_leads_delete() {
+    let tree = Tree::new();
+    let member = format!("{}/{}", tree.child, tree.child_member);
+    let signoff = tree.publish(false, "Finished", &[]);
+    let pending = value(
+        tree.env
+            .ok(&["msg", "send", &member, "Pending task", "--json"]),
+    );
+    tree.env.ok(&["stop", &member]);
+    let deleted = tree
+        .member_cmd(false, &["delete", &member])
+        .output()
+        .unwrap();
+    assert!(!deleted.status.success());
+    let refusal = both(&deleted);
+    assert!(
+        refusal
+            .split_whitespace()
+            .any(|word| Some(word) == pending["id"].as_str()),
+        "{refusal}"
+    );
+    assert!(
+        !refusal
+            .split_whitespace()
+            .any(|word| Some(word) == signoff["id"].as_str()),
+        "{refusal}"
+    );
+}
+
+#[test]
 fn deleting_a_child_team_preserves_history_without_leaving_pending_work() {
     let tree = Tree::new();
     let sent = tree.publish(false, "Child team task", &[]);

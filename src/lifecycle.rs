@@ -226,7 +226,7 @@ pub fn open_work(state: &StateDir) -> Result<OpenWork, String> {
     if !snap.healthy() {
         return Err(format!("team `{}`'s messages are incomplete", bus.instance));
     }
-    Ok(unacked_work(&bus, &snap, None))
+    Ok(unacked_work(&bus, &snap, None, None))
 }
 
 /// Open messages for kept recipients, optionally restricted to one member.
@@ -235,6 +235,7 @@ pub(crate) fn unacked_work(
     bus: &crate::bus::store::Bus,
     snap: &crate::bus::store::Snapshot,
     only: Option<&str>,
+    ignore_sender: Option<&str>,
 ) -> OpenWork {
     let mut work = OpenWork::default();
     for r in snap
@@ -249,7 +250,8 @@ pub(crate) fn unacked_work(
         let Some(recipient) = r.to.strip_prefix(&format!("{}/", bus.instance)) else {
             continue;
         };
-        if only.is_some_and(|member| recipient != member)
+        if Some(r.from.as_str()) == ignore_sender
+            || only.is_some_and(|member| recipient != member)
             || !bus
                 .record
                 .members
