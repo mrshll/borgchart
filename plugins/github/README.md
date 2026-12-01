@@ -114,9 +114,9 @@ the next poll when added while running. Listing a first repository after none
 skips activity before it. Admitted event IDs stay for four
 days to suppress replay duplicates; pending deliveries carry over. Health reports
 the earliest replay floor, before which activity is not delivered.
-After installing a binary, run `brg up <root>` to replace a running GitHub
-process whose binary changed. Updated role text and action grants need a
-fresh member start.
+Run `make up` from the checkout to install a changed binary and refresh GitHub
+processes across running trees. To refresh one tree after installing, run
+`brg up <root>`. Updated role text and action grants need a fresh member start.
 
 Known limits: shared branch names across repositories can misroute a notice;
 child teams are found by a role named `lead`;

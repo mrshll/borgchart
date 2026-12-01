@@ -2,7 +2,7 @@
 # /// script
 # requires-python = ">=3.11"
 # ///
-"""Collect handovers, stop running trees, install brg, and start them fresh."""
+"""Install brg and reconcile running trees or stop and start them fresh."""
 
 import json
 import math
@@ -28,9 +28,16 @@ def say(message: str) -> None:
     print(message, flush=True)
 
 
-def run(*args: str, timeout: float | None = None) -> subprocess.CompletedProcess[str]:
+def run(
+    *args: str, timeout: float | None = None, capture_stderr: bool = True
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [BRG, *args], capture_output=True, text=True, check=False, timeout=timeout
+        [BRG, *args],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE if capture_stderr else None,
+        text=True,
+        check=False,
+        timeout=timeout,
     )
 
 
@@ -169,29 +176,68 @@ def start(trees: list[str]) -> bool:
     return ok
 
 
-def main() -> int:
-    if any(
-        os.environ.get(f"BORGCHART_{key}")
-        for key in ("TEAM", "MEMBER", "INCARNATION", "ROLE", "NOTES", "PARENT")
-    ):
-        raise RuntimeError("run make upgrade from your own shell, outside any member")
-    timeout = float(os.environ.get("TIMEOUT") or "1800")
-    if not math.isfinite(timeout) or timeout <= 0:
-        raise ValueError("TIMEOUT must be a positive number of seconds")
-    force = os.environ.get("FORCE") == "1"
-    flags = os.environ.get("MAKEFLAGS", "").split()
-    dry_run = os.environ.get("DRY_RUN") == "1" or bool(
-        flags and not flags[0].startswith("--") and any(c in flags[0] for c in "ntq")
-    )
-    rows = data(run("status", "--json"))
-    leads: dict[str, list[str]] = {}
+def running_members(
+    rows: list[dict[str, Any]],
+) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
     members: dict[str, list[str]] = {}
+    leads: dict[str, list[str]] = {}
     for row in rows:
         if live(row):
             tree = row["team"].split("/")[0]
             members.setdefault(tree, []).append(f"{row['team']}/{row['member']}")
             if "/" not in row["team"] and not row.get("parent"):
                 leads.setdefault(tree, []).append(f"{row['team']}/{row['member']}")
+    return members, leads
+
+
+def reconcile(tree: str, *, verify: bool) -> bool:
+    say(f"{'verifying' if verify else 'applying'}: {tree}")
+    try:
+        result = run("up", tree, capture_stderr=False)
+    except OSError as error:
+        say(f"failed: {tree}: {error}")
+        return False
+    print(result.stdout, end="", flush=True)
+    if result.returncode:
+        say(f"failed: {tree}: brg up exited {result.returncode}")
+        return False
+    if verify and "nothing to change" not in result.stdout.splitlines():
+        say(f"failed: {tree}: second brg up did not settle")
+        return False
+    return True
+
+
+def rollout(dry_run: bool) -> int:
+    members, _ = running_members(data(run("status", "--json")))
+    if dry_run:
+        say("dry-run: make install")
+        for tree in members:
+            say(f"dry-run: brg up {tree} (apply, then run again to verify)")
+        return 0
+    if not make("install"):
+        say("summary: install failed; no trees were upped")
+        return 1
+    results = {}
+    for tree in members:
+        applied = reconcile(tree, verify=False)
+        settled = reconcile(tree, verify=True)
+        results[tree] = applied and settled
+    for tree, ok in results.items():
+        summary = "ok" if ok else f"inspect with: {shlex.join([BRG, 'status', tree])}"
+        say(f"summary: {tree}: {summary}")
+    prefix = Path(os.environ.get("PREFIX") or Path.home() / ".local/share")
+    revision = (ROOT / prefix / "brg" / "REVISION").read_text().strip()
+    say(f"installed revision: {revision}")
+    return 0 if all(results.values()) else 1
+
+
+def upgrade(dry_run: bool) -> int:
+    timeout = float(os.environ.get("TIMEOUT") or "1800")
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("TIMEOUT must be a positive number of seconds")
+    force = os.environ.get("FORCE") == "1"
+    rows = data(run("status", "--json"))
+    members, leads = running_members(rows)
     trees = list(members)
     teams = secret_teams(rows, trees)
     if not force:
@@ -295,10 +341,26 @@ def main() -> int:
     return 0 if installed and restarted else 1
 
 
+def main(command: str) -> int:
+    if any(
+        os.environ.get(f"BORGCHART_{key}")
+        for key in ("TEAM", "MEMBER", "INCARNATION", "ROLE", "NOTES", "PARENT")
+    ):
+        raise RuntimeError(
+            f"run make {command} from your own shell, outside any member"
+        )
+    flags = os.environ.get("MAKEFLAGS", "").split()
+    dry_run = os.environ.get("DRY_RUN") == "1" or bool(
+        flags and not flags[0].startswith("--") and any(c in flags[0] for c in "ntq")
+    )
+    return rollout(dry_run) if command == "up" else upgrade(dry_run)
+
+
 if __name__ == "__main__":
+    command = "up" if sys.argv[1:] == ["up"] else "upgrade"
     try:
-        sys.exit(main())
+        sys.exit(main(command))
     except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
         say(f"failed: {error}")
-        say("summary: upgrade aborted; inspect tree status before retrying")
+        say(f"summary: {command} aborted; inspect tree status before retrying")
         sys.exit(1)
