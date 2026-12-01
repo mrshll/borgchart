@@ -30,6 +30,8 @@ pub struct Slack {
     pub journal_before_ack: Vec<bool>,
     pub hello: Option<Value>,
     pub partial_replies: bool,
+    pub user_info: Value,
+    pub channel_info: Value,
     pub method_rate_limits: BTreeMap<String, String>,
     pub reply_delay: Duration,
     pub close_delay: Duration,
@@ -102,6 +104,8 @@ fn handle(mut stream: TcpStream, state: &Mutex<Slack>) -> std::io::Result<()> {
                 json!({"ok":true,"user_id":"U0000BOT","bot_id":"B0000BOT","team_id":"T0000EXAMPLE"})
             }
             "apps.connections.open" => json!({"ok":true,"url":s.socket_url}),
+            "users.info" => s.user_info.clone(),
+            "conversations.info" => s.channel_info.clone(),
             "conversations.history" | "conversations.replies" => {
                 let mut messages = if method.ends_with("history") {
                     s.messages.clone()
