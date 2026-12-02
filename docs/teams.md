@@ -118,7 +118,7 @@ By each brief's existing deadline, check ordinary records' ack/status. Start a s
 
 ## Secrets
 
-Plugin secrets come from the root team's [registered store](format.md#registered-plugin-secrets). An owner-shell start approves the declarations for plugins that use secrets. Members can start those plugins with approved declarations. To rotate a value, pipe the replacement into `brg secret add <tree> <NAME>` and run `brg up <tree>`. The affected plugins restart. At stop, brg removes each plugin's 0600 settings file. The tree's separate 0600 store survives stops until the root is deleted. Unrestricted members run as your OS user and can read either file.
+Plugin secrets come from the root team's [registered store](format.md#registered-plugin-secrets). An owner-shell start approves the declarations for plugins that use secrets. Members can start those plugins with approved declarations. These checks prevent mistakes, and a member running as your OS user can still edit the store. To rotate a value, pipe the replacement into `brg secret add <tree> <NAME>` and run `brg up <tree>`. The affected plugins restart. At stop, brg removes each plugin's 0600 settings file. The tree's separate 0600 store survives stops until the root is deleted. Unrestricted members run as your OS user and can read either file.
 
 ## Roles with several members
 

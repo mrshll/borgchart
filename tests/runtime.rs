@@ -1456,6 +1456,7 @@ fn shim_refuses_wrong_member_identity_and_corrupt_settings_without_leaking() {
     assert!(!err.contains(SECRET));
     let out = env.brg(&["up"]);
     assert!(out.status.success(), "{out:?}");
+    assert!(stdout(&out).contains("restarted: settings missing or corrupt"));
     assert!(action.output().unwrap().status.success());
 }
 

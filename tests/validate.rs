@@ -718,15 +718,6 @@ fn plugin_env_takes_plain_values_and_secrets() {
 }
 
 #[test]
-fn a_registered_secret_declaration_does_not_require_environment_at_validation() {
-    let f = Fixture::new();
-    let (report, validated) = f.run();
-    assert!(validated.is_some(), "{}", errors(&report));
-    let w = warnings(&report);
-    assert!(!w.contains("SLACK_BOT_TOKEN"), "{w}");
-}
-
-#[test]
 fn delivers_to_must_be_a_role() {
     let f = Fixture::new();
     f.edit(

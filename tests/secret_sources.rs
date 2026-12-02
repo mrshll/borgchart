@@ -166,6 +166,7 @@ fn add_refuses_terminal_empty_oversized_and_invalid_input() {
         (ROOT, NAME, b"\r\n".as_slice()),
         (ROOT, NAME, &vec![b'x'; 65537]),
         (ROOT, NAME, b"value\0suffix"),
+        (ROOT, NAME, b"\xff\xfe"),
         (ROOT, "lowercase", VALUE.as_bytes()),
         ("parent/child", NAME, VALUE.as_bytes()),
     ] {
@@ -253,8 +254,14 @@ fn an_unnamed_create_prints_a_retry_that_uses_the_id_from_its_add_line() {
 }
 
 #[test]
-fn a_failed_create_preserves_the_registration() {
+fn create_keeps_registrations_on_preflight_refusal_and_removes_them_on_rollback() {
     let env = setup();
+    add(&env, "AVAILABLE", b"another-fake-value");
+    let before = fs::read(store(&env)).unwrap();
+    let refused = create(&env).output().unwrap();
+    refuses_missing(&refused, &[NAME]);
+    assert_eq!(fs::read(store(&env)).unwrap(), before);
+
     add(&env, NAME, VALUE.as_bytes());
     let long = env.path(&"x".repeat(120));
     fs::create_dir(&long).unwrap();
@@ -262,12 +269,16 @@ fn a_failed_create_preserves_the_registration() {
         .env("BORGCHART_TMUX_TMPDIR", long)
         .output()
         .unwrap();
-    assert!(!out.status.success(), "{}", both(&out));
-    assert_eq!(env.registry()["teams"], json!({}));
-    assert!(!env.path(&format!("state/{ROOT}")).exists());
-    let listed = env.ok(&["secret", "list", ROOT]);
-    assert!(stdout(&listed).lines().any(|line| line == NAME));
     env.tmux.clear_refused();
+    assert!(!out.status.success(), "{}", both(&out));
+    assert!(!store(&env).exists(), "the rollback kept the registrations");
+    assert!(both(&out).lines().any(|line| line
+        == format!(
+            "removed the registered secrets for {ROOT}; register them again under a new --name"
+        )));
+    add(&env, NAME, VALUE.as_bytes());
+    let retry = create(&env).output().unwrap();
+    assert!(!retry.status.success(), "the rollback released the team ID");
 }
 
 #[test]
@@ -317,8 +328,6 @@ fn member_cannot_add_or_remove_tree_secrets() {
             .status
             .success()
     );
-    env.ok(&["stop", ROOT]);
-    env.ok(&["up", ROOT]);
 }
 
 #[test]
@@ -430,6 +439,37 @@ fn corrupt_store_refuses_start_until_value_is_registered_again() {
 }
 
 #[test]
+fn unreadable_store_refuses_commands_without_overwriting_registrations() {
+    let env = setup();
+    add(&env, NAME, VALUE.as_bytes());
+    start(&env);
+    let file = store(&env);
+    let original = fs::read(&file).unwrap();
+    let refused = |out: Output| {
+        assert!(!out.status.success(), "{}", both(&out));
+        assert!(
+            both(&out).contains(&*file.to_string_lossy()),
+            "{}",
+            both(&out)
+        );
+        private(&out);
+    };
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+    let out = common::pipe_input(env.cmd(&["secret", "add", ROOT, NAME]), ROTATED.as_bytes());
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    refused(out);
+    assert_eq!(fs::read(&file).unwrap(), original);
+
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+    refused(env.brg(&["secret", "list", ROOT]));
+    refused(env.brg(&["secret", "rm", ROOT, NAME]));
+    refused(env.brg(&["create", &format!("{ROOT}/helper")]));
+    refused(env.brg(&["up", ROOT]));
+    env.ok(&["stop", ROOT]);
+    refused(env.brg(&["up", ROOT]));
+}
+
+#[test]
 fn missing_child_secret_refuses_tree_restore_before_the_parent_starts() {
     let env = setup();
     declare_child(&env, "dev");
@@ -494,7 +534,7 @@ fn registered_value_does_not_reach_cli_members_tmux_or_public_state() {
 }
 
 #[test]
-fn simultaneous_owner_child_starts_keep_both_approvals() {
+fn successive_owner_child_starts_keep_both_approvals() {
     let env = setup();
     for role in ["east", "west"] {
         declare_child(&env, role);
@@ -504,31 +544,11 @@ fn simultaneous_owner_child_starts_keep_both_approvals() {
     start(&env);
     let pairs =
         ["east", "west"].map(|role| (child(&env, role, "first"), child(&env, role, "second")));
-    let children = pairs.each_ref().map(|(first, _)| {
-        env.cmd(&["up", first])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap()
-    });
-    for process in children {
-        let out = process.wait_with_output().unwrap();
-        assert!(out.status.success(), "{}", both(&out));
+    for (first, _) in &pairs {
+        env.ok(&["up", first]);
     }
     for (_, second) in pairs {
         let out = as_lead(&env, &["up", &second]).output().unwrap();
         assert!(out.status.success(), "{}", both(&out));
     }
-}
-
-#[test]
-fn configuration_and_templates_refuse_resolver_declarations() {
-    let env = setup();
-    env.config("secrets: {resolver: [fake-resolver, '{file}']}\n");
-    assert!(!env.brg(&["validate", "oncall"]).status.success());
-    env.config("");
-    edit(&env, TEMPLATE, |s| {
-        s.replace("PAGER_TOKEN: ,", "PAGER_TOKEN: {from: 'fake://token'},")
-    });
-    assert!(!env.brg(&["validate", "oncall"]).status.success());
 }

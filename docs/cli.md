@@ -47,7 +47,7 @@ Only explicit keys are stored. At every start, resume and status, choices layer 
 | `brg msg ack ID… [--external NAME] [--json]` | Acknowledge messages addressed to you; acking twice is a no-op |
 | `brg msg integrity-check [--json]` | Check the store for gaps, unreadable files and stray temporaries; never writes |
 
-**Creating a tree that needs secrets.** Register each name against the new root ID before running `create`. For example, pipe `example-secrets read fake://orchard/pager-token | brg secret add orchard-north PAGER_TOKEN`, then run `brg create orchard --name north`. A create refused for missing names prints their add commands and a retry command with the suffix chosen for that ID.
+**Creating a tree that needs secrets.** Register each name against the new root ID before running `create`. For example, pipe `example-secrets read fake://orchard/pager-token | brg secret add orchard-north PAGER_TOKEN`, then run `brg create orchard --name north`. A create refused for missing names prints their add commands and a retry command with the suffix chosen for that ID. If create issues the ID and rolls back before any window starts, choose a new suffix and register the values again.
 
 **Creating from a folder of clones.** Use one child team per repository; the root lead sequences them:
 

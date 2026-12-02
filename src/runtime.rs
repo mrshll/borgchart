@@ -703,20 +703,15 @@ fn start_members(
         && (fresh || full)
     {
         let mut settings = BTreeMap::new();
+        let values = &store.values;
         for (name, plugin) in &v.team.plugins {
             let declaration = fingerprint::plugin(v, name);
             let previous = meta.plugins.get(name);
             if let Some(change) = plugin_settings_change(v, name, previous, state, Some(store)) {
                 let mut env = plugin.values.clone();
-                env.extend(
-                    plugin
-                        .secrets()
-                        .map(|n| (n.clone(), store.values[n].clone())),
-                );
-                settings.insert(
-                    name.clone(),
-                    serde_json::to_vec(&PluginEnv { env }).unwrap(),
-                );
+                env.extend(plugin.secrets().map(|n| (n.clone(), values[n].clone())));
+                let body = serde_json::to_vec(&PluginEnv { env }).unwrap();
+                settings.insert(name.clone(), body);
                 if previous.is_some() {
                     settings_changes.insert(name.clone(), change);
                 }
@@ -1591,7 +1586,7 @@ fn plugin_settings_change(
     v.team.plugins[name]
         .secrets()
         .any(|n| settings.as_ref().and_then(|s| s.env.get(n)) != values.get(n))
-        .then_some("secret values changed")
+        .then_some(settings.map_or("settings missing or corrupt", |_| "secret values changed"))
 }
 
 fn member_currency(
@@ -1894,7 +1889,7 @@ pub fn create(team_arg: &str, folder: &str, name: Option<&str>) -> Result<UpOutc
         .map_err(|e| format!("the working {e}; nothing was created"))?;
     let lock = registry::lock()?;
     crate::checkouts::check_folder(&lock, &folder)?;
-    let (state, mut record) = registry::create(
+    let (state, mut record, secrets) = registry::create(
         &lock,
         &v.team.name,
         &v.team.dir,
@@ -1902,16 +1897,14 @@ pub fn create(team_arg: &str, folder: &str, name: Option<&str>) -> Result<UpOutc
         &utc_now(),
         name,
         |id, suffix| {
-            Store::checked(id, &v, &[]).map(drop).map_err(|error| {
-                format!(
-                    "{error}\nbrg create {} {} --name {suffix}",
-                    shell_quote(team_arg),
-                    shell_quote(&folder.to_string_lossy())
-                )
+            Store::load(id)?.check(id, &v, &[]).map_err(|error| {
+                let template = shell_quote(team_arg);
+                let cwd = shell_quote(&folder.to_string_lossy());
+                format!("{error}\nbrg create {template} {cwd} --name {suffix}")
             })
         },
     )?;
-    let secrets = Some(Store::load(&state.id));
+    let secrets = Some(secrets);
     for role in &starting {
         record.issue_member(&role.id, None, |id| v.team.roles.contains_key(id))?;
     }
@@ -1977,7 +1970,16 @@ fn unregister_if_never_started(inst: &Instance) {
     }
     let _ = std::fs::remove_dir_all(&inst.state.root);
     registry.instances.remove(&inst.id);
-    let _ = lock.save(&registry);
+    if lock.save(&registry).is_ok() {
+        match secrets::remove(&inst.id, &lock) {
+            Ok(true) => eprintln!(
+                "removed the registered secrets for {}; register them again under a new --name",
+                inst.id
+            ),
+            Err(error) => eprintln!("brg: {error}"),
+            Ok(false) => {}
+        }
+    }
 }
 
 /// Test builds: `BORGCHART_TEST_ROLLBACK_PAUSE=<path>` makes a failed
@@ -2085,8 +2087,9 @@ pub fn create_member(
     crate::nesting::check_not_stopping(&inst)?;
     require_running_for_plugin(|| is_running(&inst))?;
     check_parent_authority(&inst, role, Some(&v), None)?;
+    let store = Store::load(&inst.id)?;
     let secrets = (!is_running(&inst))
-        .then(|| Store::checked(&inst.id, &v, &[]))
+        .then(|| store.check(&inst.id, &v, &[]))
         .transpose()?;
     let existing = inst.record.members_of(role);
     if existing.len() >= member.max {
@@ -2655,16 +2658,13 @@ fn start_instance(
     }
     let mut names = Vec::new();
     if children != ChildTeams::Skip {
+        let saved = inst.record.copies_running_at_stop.as_ref();
         for copy in crate::nesting::descendants(&inst)?
             .into_iter()
             .filter_map(|c| c.instance.ok())
         {
             let running = is_running(&copy);
-            let restore = inst
-                .record
-                .copies_running_at_stop
-                .as_ref()
-                .is_some_and(|ids| ids.contains(&copy.id[inst.id.len() + 1..]));
+            let restore = saved.is_some_and(|ids| ids.contains(&copy.id[inst.id.len() + 1..]));
             if ((!fresh && running) || (fresh && !running && restore))
                 && let Ok(declared) = crate::team::plugin_secret_names(&copy.record.team_dir)
             {
@@ -2672,8 +2672,9 @@ fn start_instance(
             }
         }
     }
+    let store = Store::load(&inst.id)?;
     let secrets = (member.is_none() || !is_running(&inst))
-        .then(|| Store::checked(&inst.id, &v, &names))
+        .then(|| store.check(&inst.id, &v, &names))
         .transpose()?;
     match member {
         Some(id) => start_members(

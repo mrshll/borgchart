@@ -441,15 +441,15 @@ impl Registry {
 /// Register a new team from template `team` (its name and folder), working in
 /// `folder`: a fresh suffix, the registry entry, the state folder and its
 /// record. Called with the lock held.
-pub fn create(
+pub fn create<T>(
     lock: &Lock,
     team: &str,
     team_dir: &Path,
     folder: &Path,
     created_at: &str,
     name: Option<&str>,
-    preflight: impl FnOnce(&str, &str) -> Result<(), String>,
-) -> Result<(StateDir, InstanceRecord), String> {
+    preflight: impl FnOnce(&str, &str) -> Result<T, String>,
+) -> Result<(StateDir, InstanceRecord, T), String> {
     let mut registry = lock.load()?;
     let (id, suffix) = if let Some(name) = name {
         let id = named_id(team, name)?;
@@ -476,7 +476,7 @@ pub fn create(
         })?;
         (format!("{team}-{suffix}"), suffix)
     };
-    preflight(&id, &suffix)?;
+    let checked = preflight(&id, &suffix)?;
     registry
         .issued
         .entry(team.to_owned())
@@ -497,7 +497,7 @@ pub fn create(
         stopping: false,
         copies_running_at_stop: None,
     };
-    register(lock, registry, record)
+    register(lock, registry, record).map(|(state, record)| (state, record, checked))
 }
 
 /// Register a stopped nested team. Its ID was issued by the parent.

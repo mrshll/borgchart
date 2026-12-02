@@ -1,6 +1,6 @@
 //! Register plugin secrets for a root tree and check them before starts.
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{IsTerminal, Read};
+use std::io::{ErrorKind, IsTerminal, Read};
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -31,20 +31,26 @@ fn digests(v: &Validated) -> impl Iterator<Item = String> {
         .map(|p| fingerprint::plugin(v, &p.name))
 }
 
-pub(crate) fn remove(id: &str, _lock: &Lock) -> Result<(), String> {
-    state::remove_if_exists(&path(id)).map_err(|e| format!("cannot remove registered secrets: {e}"))
+pub(crate) fn remove(id: &str, _lock: &Lock) -> Result<bool, String> {
+    match std::fs::remove_file(path(id)) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("cannot remove registered secrets for {id}: {e}")),
+    }
 }
 
-pub(crate) fn owner_shell() -> bool {
+fn owner_shell() -> bool {
     !runtime::has_member_context() && !runtime::plugin_context()
 }
 
 impl Store {
-    pub(crate) fn load(id: &str) -> Self {
-        std::fs::read(path(id))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+    pub(crate) fn load(id: &str) -> Result<Self, String> {
+        let file = path(id);
+        match std::fs::read(&file) {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes).unwrap_or_default()),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(format!("cannot read {}: {e}", file.display())),
+        }
     }
 
     fn save(&self, id: &str, _lock: &Lock) -> Result<(), String> {
@@ -52,15 +58,11 @@ impl Store {
             .map_err(|e| format!("cannot write registered secrets: {e}"))
     }
 
-    pub(crate) fn checked(id: &str, v: &Validated, children: &[String]) -> Result<Self, String> {
-        let store = Self::load(id);
-        let missing: BTreeSet<_> = v
-            .team
-            .plugins
-            .values()
-            .flat_map(team::Plugin::secrets)
+    pub fn check(self, id: &str, v: &Validated, children: &[String]) -> Result<Self, String> {
+        let declared = v.team.plugins.values().flat_map(team::Plugin::secrets);
+        let missing: BTreeSet<_> = declared
             .chain(children)
-            .filter(|name| !store.values.contains_key(*name))
+            .filter(|name| !self.values.contains_key(*name))
             .collect();
         if !missing.is_empty() {
             let mut error = "register missing plugin secrets; nothing was started".to_owned();
@@ -69,10 +71,10 @@ impl Store {
             }
             return Err(error);
         }
-        if !owner_shell() && digests(v).any(|digest| !store.approved.contains(&digest)) {
+        if !owner_shell() && digests(v).any(|digest| !self.approved.contains(&digest)) {
             return Err(format!("ask the owner to run brg up {id}"));
         }
-        Ok(store)
+        Ok(self)
     }
 
     pub(crate) fn approve(mut self, id: &str, v: &Validated, lock: &Lock) -> Result<(), String> {
@@ -126,7 +128,7 @@ impl Command {
         }
         let value = add.then(read_value).transpose()?;
         let lock = registry::lock()?;
-        let mut store = Store::load(&tree);
+        let mut store = Store::load(&tree)?;
         if let Some(value) = value {
             store.values.insert(name.clone(), value);
         } else if store.values.remove(&name).is_none() {
@@ -180,17 +182,13 @@ fn list(tree: &str, json: bool) -> Result<(), String> {
     if !is_valid_member_id(tree) {
         return Err("give a root team ID".into());
     }
-    let store = Store::load(tree);
-    let registered: Vec<_> = store.values.keys().collect();
-    for name in registered.iter().filter(|_| !json) {
+    let store = Store::load(tree)?;
+    for name in store.values.keys().filter(|_| !json) {
         println!("{name}");
     }
     let mut missing = Vec::new();
-    for id in registry::load()?
-        .instances
-        .keys()
-        .filter(|id| root(id) == tree)
-    {
+    let registry = registry::load()?;
+    for id in registry.instances.keys().filter(|id| root(id) == tree) {
         let record = registry::read_instance(&state::StateDir::new(id))?;
         for (plugin, name) in team::plugin_secret_names(&record.team_dir)? {
             if !store.values.contains_key(&name) {
@@ -204,6 +202,7 @@ fn list(tree: &str, json: bool) -> Result<(), String> {
         }
     }
     if json {
+        let registered: Vec<_> = store.values.keys().collect();
         println!(
             "{}",
             serde_json::json!({ "registered": registered, "missing": missing })
