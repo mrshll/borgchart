@@ -1,6 +1,7 @@
-//! Optional quota plugin. Explicit vendor/model only; never launches a member.
+//! Subscription quota readings for launch decisions and usage history.
 pub mod cache;
 pub mod context;
+mod history;
 pub mod policy;
 pub mod protocol;
 
@@ -13,6 +14,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 #[derive(Subcommand)]
 pub enum Command {
+    /// Append fresh subscription usage readings to private history.
+    Record,
     /// Check subscription quota for exactly this vendor/model; go=0, wait=3.
     Route {
         /// Subscription vendor: claude or codex.
@@ -61,19 +64,11 @@ fn wait(reason: &str) -> ExitCode {
     println!("wait: {reason}");
     ExitCode::from(3)
 }
-pub fn run(command: Command) -> ExitCode {
-    let Command::Route {
-        vendor,
-        model,
-        refresh,
-    } = command;
-    let Some(path) = cache_path() else {
-        return wait("invalid cache location; use an absolute path without parent components");
-    };
-    let Ok(context) = context::Context::discover(vendor) else {
-        return wait(policy::UNAVAILABLE);
-    };
-    let reading = cache::snapshot(
+fn reading(vendor: Provider, refresh: bool) -> Result<policy::Snapshot, &'static str> {
+    let path = cache_path()
+        .ok_or("invalid cache location; use an absolute path without parent components")?;
+    let context = context::Context::discover(vendor).map_err(|_| policy::UNAVAILABLE)?;
+    Ok(cache::snapshot(
         &path,
         vendor,
         refresh,
@@ -101,7 +96,34 @@ pub fn run(command: Command) -> ExitCode {
             // profiles. A silently stale vendor reply remains a documented risk.
             (models, raw.map(|value| (value, SystemTime::now())))
         },
-    );
+    ))
+}
+pub fn run(command: Command) -> ExitCode {
+    let (vendor, model, refresh) = match command {
+        Command::Route {
+            vendor,
+            model,
+            refresh,
+        } => (vendor, model, refresh),
+        Command::Record => {
+            return match history::record() {
+                Ok(()) => {
+                    println!("recorded");
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!(
+                        "cannot append seat history: {err}; check state directory permissions and available space"
+                    );
+                    ExitCode::FAILURE
+                }
+            };
+        }
+    };
+    let reading = match reading(vendor, refresh) {
+        Ok(reading) => reading,
+        Err(reason) => return wait(reason),
+    };
     let mut notice = None;
     let mut requested = model.as_str();
     if vendor == Provider::Codex {

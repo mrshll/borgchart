@@ -30,10 +30,11 @@ plugins:
   seat:
     actions:
       route: brg-seat route <vendor> <model>
+      record: brg-seat record
 
 roles:
   lead:
-    plugins: {seat: [route], timer: [alarm-set, alarm-show, alarm-clear, last], github: [read]}
+    plugins: {seat: [route, record], timer: [alarm-set, alarm-show, alarm-clear, last], github: [read]}
     prompt: lead.md
     interactive: true
     vendor: claude

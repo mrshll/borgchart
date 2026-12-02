@@ -4,7 +4,7 @@ use clap::Parser;
 #[command(
     name = "brg-seat",
     version,
-    about = "Check explicit subscription quota before seating"
+    about = "Check subscription quota before seating or record usage history"
 )]
 struct Cli {
     #[command(subcommand)]

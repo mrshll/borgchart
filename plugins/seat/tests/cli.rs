@@ -208,3 +208,57 @@ fn codex_route_names_the_alias_target_and_warns_without_switching_a_pin() {
     assert_eq!(denied.status.code(), Some(3));
     assert!(String::from_utf8_lossy(&denied.stdout).contains("gpt-6.2-astra"));
 }
+
+#[test]
+fn record_appends_fresh_private_readings_when_one_vendor_fails() {
+    use std::os::unix::fs::PermissionsExt;
+
+    for (failed, surviving) in [("claude", "codex"), ("codex", "claude")] {
+        let f = Fixture::new();
+        let path =
+            f.0.path()
+                .join("home/.local/state/borgchart/seat/history.jsonl");
+        let first = f.run(&["record"]);
+        assert!(
+            first.status.success(),
+            "{}",
+            String::from_utf8_lossy(&first.stderr)
+        );
+        let original = fs::read_to_string(&path).unwrap();
+        assert_eq!(original.lines().count(), 2);
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        f.control(failed, json!({"mode":"malformed"}));
+        let second = f.run(&["record"]);
+        assert!(second.status.success());
+        assert_eq!(first.stdout, second.stdout);
+        let contents = fs::read_to_string(path).unwrap();
+        assert!(contents.starts_with(&original));
+        let rows: Vec<Value> = contents
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[2]["vendor"], surviving);
+        assert!(rows[..2].iter().any(|row| row["vendor"] == failed));
+        assert!(rows[..2].iter().any(|row| row["vendor"] == surviving));
+        for row in rows {
+            assert_eq!(row.as_object().unwrap().len(), 3);
+            assert!(borgchart::bus::time::parse_utc(row["timestamp"].as_str().unwrap()).is_some());
+            assert!(
+                row["windows"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|window| { window["scope"] == "all" && window["used_percent"] == 25.0 })
+            );
+            for window in row["windows"].as_array().unwrap() {
+                assert_eq!(window.as_object().unwrap().len(), 4);
+                assert!(window["key"].is_string() && window["scope"].is_string());
+                assert!(window.get("resets_at").is_some());
+            }
+        }
+    }
+}
