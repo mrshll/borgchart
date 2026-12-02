@@ -24,7 +24,7 @@ struct Cli {
 
 /// The top-level help's headed groups. Every visible command is in one.
 const GROUPS: &[(&str, &[&str])] = &[
-    ("Team templates", &["templates", "validate", "secrets"]),
+    ("Team templates", &["templates", "validate", "secret"]),
     (
         "Teams and members",
         &[
@@ -246,23 +246,9 @@ enum Command {
         #[arg(value_name = "TEAM", add = crate::complete::instances())]
         instance: Option<String>,
     },
-    /// List, hold, or refresh plugin secrets.
-    ///
-    /// Prints no values or references.
-    Secrets {
-        /// A template name or folder, or a registered team ID with --hold or --refresh.
-        #[arg(add = crate::complete::teams())]
-        template: String,
-        /// Print {secrets: [{plugin, name, source, set?}]} as JSON.
-        #[arg(long, conflicts_with_all = ["hold", "refresh"])]
-        json: bool,
-        /// Hold the team's sourced secrets without starting anything (owner only).
-        #[arg(long, conflicts_with = "refresh")]
-        hold: bool,
-        /// Resolve the root tree's current sources again and replace its held values (owner only).
-        #[arg(long)]
-        refresh: bool,
-    },
+    /// Register, list or remove plugin secrets.
+    #[command(subcommand)]
+    Secret(crate::secrets::Command),
     /// List available team templates and their teams.
     ///
     /// The templates found in the search paths (`templates:` in brg's configuration),
@@ -336,8 +322,6 @@ enum Command {
         #[command(subcommand)]
         command: crate::bus::cli::MsgCommand,
     },
-    #[command(name = "_secrets", hide = true)]
-    ResolveSecrets,
     #[command(name = "_exec", hide = true)]
     Exec { state: PathBuf, window: String },
     #[command(name = "_run", hide = true)]
@@ -633,37 +617,8 @@ fn run(cli: Cli, started: std::time::Instant) -> ExitCode {
                 ExitCode::SUCCESS
             }
         }
-        Command::Secrets {
-            template,
-            json,
-            hold,
-            refresh,
-        } => {
-            if hold || refresh {
-                or_fail!(runtime::hold_secrets(&template, refresh));
-                return ExitCode::SUCCESS;
-            }
-            let secrets = or_fail!(runtime::secrets(&template));
-            if json {
-                println!("{}", serde_json::json!({ "secrets": secrets }));
-            } else if secrets.is_empty() {
-                println!("the template's plugins need no secrets");
-            } else {
-                for secret in &secrets {
-                    let state = secret
-                        .set
-                        .map(|set| if set { ": set" } else { ": not set" })
-                        .unwrap_or("");
-                    println!(
-                        "{}: {}  {}{state}",
-                        secret.plugin, secret.name, secret.source
-                    );
-                }
-            }
-            ExitCode::SUCCESS
-        }
-        Command::ResolveSecrets => {
-            crate::secrets::helper();
+        Command::Secret(command) => {
+            or_fail!(command.run());
             ExitCode::SUCCESS
         }
         Command::Templates { json } => {

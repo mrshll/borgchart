@@ -319,33 +319,6 @@ fn cross_check(v: &Validated, report: &mut Report) {
             }
         }
     }
-
-    // Plugin env names that nothing supplies yet.
-    for plugin in v.team.plugins.values() {
-        let used = plugin.process.is_some()
-            || v.team
-                .roles
-                .values()
-                .any(|m| m.grants.contains_key(&plugin.name));
-        if !used {
-            continue;
-        }
-        for name in plugin.secrets() {
-            if plugin.sources.contains_key(name) {
-                if v.config.secrets.is_none() {
-                    report.warning(team_file, format!("plugin `{}`: secret `{name}` comes from the resolver; add secrets.resolver to brg's configuration before starting", plugin.name));
-                }
-            } else if std::env::var_os(name).is_none() {
-                report.warning(
-                    team_file,
-                    format!(
-                        "plugin `{}`: the secret `{name}` (source environment) is not set in your environment; `brg create` and `brg up` will need it",
-                        plugin.name
-                    ),
-                );
-            }
-        }
-    }
 }
 
 fn check_bus(v: &Validated, bus: &team::BusConfig, team_file: Option<&Path>, report: &mut Report) {

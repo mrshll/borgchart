@@ -154,10 +154,6 @@ impl StateDir {
     pub fn plugin_env_file(&self, plugin: &str) -> PathBuf {
         self.root.join("secrets").join(format!("{plugin}.json"))
     }
-    /// Resolver values held for the entire root tree.
-    pub fn held_secrets_file(&self) -> PathBuf {
-        Self::new(self.id.split('/').next().unwrap()).plugin_env_file("_held")
-    }
     /// A member's own temp directory (its TMPDIR), apart from its enforcement files.
     pub fn member_tmp(&self, member: &str) -> PathBuf {
         self.root.join("tmp").join(member)

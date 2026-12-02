@@ -470,13 +470,11 @@ pub struct Plugin {
     pub env: Vec<String>,
     /// The plain values the template gives; every other name is a secret.
     pub values: BTreeMap<String, String>,
-    /// Secrets the resolver supplies: name → reference.
-    pub sources: BTreeMap<String, String>,
     pub actions: BTreeMap<String, Action>,
 }
 
 impl Plugin {
-    /// The names whose values come from the environment or resolver.
+    /// The names whose values come from the tree’s secret store.
     pub fn secrets(&self) -> impl Iterator<Item = &String> {
         self.env.iter().filter(|n| !self.values.contains_key(*n))
     }
@@ -603,6 +601,23 @@ pub fn parse_model(value: &str) -> Result<Model, String> {
 
 /// Load and check a template directory. Problems go into `report`; a template is
 /// returned only when there were no errors.
+pub(crate) fn plugin_secret_names(dir: &Path) -> Result<Vec<(String, String)>, String> {
+    let file = dir.join(TEAM_FILE);
+    let raw: TeamFileRaw = read_text(&file)
+        .and_then(|text| yaml::parse(&text))
+        .map_err(|_| format!("cannot read plugin declarations in {}", file.display()))?;
+    Ok(raw
+        .plugins
+        .into_iter()
+        .flat_map(|(plugin, spec)| {
+            spec.env
+                .into_iter()
+                .filter(|(_, value)| value.is_null())
+                .map(move |(name, _)| (plugin.clone(), name))
+        })
+        .collect())
+}
+
 pub fn load(dir: &Path, report: &mut Report) -> Option<Team> {
     let config = crate::config::load(report)?;
     load_with(dir, &config.teams, None, report)
@@ -845,7 +860,6 @@ fn load_plugin(
 
     let mut env = Vec::new();
     let mut values = BTreeMap::new();
-    let mut sources = BTreeMap::new();
     for (name, value) in &p.env {
         if !is_valid_env_name(name) {
             report.error(
@@ -854,16 +868,6 @@ fn load_plugin(
             );
         }
         match value {
-            serde_json::Value::Object(source)
-                if source.len() == 1
-                    && source.get("from").is_some_and(serde_json::Value::is_string) =>
-            {
-                let reference = source["from"].as_str().unwrap();
-                if reference.is_empty() || reference.chars().any(|c| c.is_control() || c == '\'') {
-                    report.error(Some(team_file), at(format!("env `{name}`: `from` must be non-empty with no control characters or single quote")));
-                }
-                sources.insert(name.clone(), reference.to_string());
-            }
             serde_json::Value::Null => {}
             plain @ (serde_json::Value::String(_)
             | serde_json::Value::Number(_)
@@ -876,7 +880,7 @@ fn load_plugin(
             _ => report.error(
                 Some(team_file),
                 at(format!(
-                    "env `{name}`: give a plain value, nothing, or {{from: \"<reference>\"}}"
+                    "env `{name}`: give a plain value or leave it empty"
                 )),
             ),
         }
@@ -975,7 +979,6 @@ fn load_plugin(
         delivers_to: p.delivers_to.clone(),
         env,
         values,
-        sources,
         actions,
     })
 }

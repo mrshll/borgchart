@@ -448,6 +448,7 @@ pub fn create(
     folder: &Path,
     created_at: &str,
     name: Option<&str>,
+    preflight: impl FnOnce(&str, &str) -> Result<(), String>,
 ) -> Result<(StateDir, InstanceRecord), String> {
     let mut registry = lock.load()?;
     let (id, suffix) = if let Some(name) = name {
@@ -473,6 +474,7 @@ pub fn create(
         })?;
         (format!("{team}-{suffix}"), suffix)
     };
+    preflight(&id, &suffix)?;
     registry
         .issued
         .entry(team.to_owned())
