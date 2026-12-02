@@ -52,6 +52,19 @@ together, use separate Slack apps and separate state directories. Set
 `SLACK_SKIP_MENTIONS: "true"` on watch if mentions of its bot should
 bypass channel intake.
 
+For several Slack apps in one root tree, give each app distinct registered
+names. The alerts app's plugin entry could use these aliases.
+
+```yaml
+env:
+  SLACK_APP_TOKEN: {secret: ALERTS_SLACK_APP_TOKEN}
+  SLACK_BOT_TOKEN: {secret: ALERTS_SLACK_BOT_TOKEN}
+```
+
+Register `ALERTS_SLACK_APP_TOKEN` and `ALERTS_SLACK_BOT_TOKEN` with `brg secret add`
+under the root team ID. Use different registered names for the other apps,
+including apps declared in child teams.
+
 The first `hello` establishes a baseline without replaying history. Each later
 `hello`, including reconnects, catches up from the saved last timestamp or
 `now − SLACK_WINDOW_HOURS`, whichever is later. Catch-up reads **one page of up

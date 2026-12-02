@@ -470,13 +470,19 @@ pub struct Plugin {
     pub env: Vec<String>,
     /// The plain values the template gives; every other name is a secret.
     pub values: BTreeMap<String, String>,
+    /// Explicit registered secret names, keyed by environment name.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    aliases: BTreeMap<String, String>,
     pub actions: BTreeMap<String, Action>,
 }
 
 impl Plugin {
-    /// The names whose values come from the tree’s secret store.
-    pub fn secrets(&self) -> impl Iterator<Item = &String> {
-        self.env.iter().filter(|n| !self.values.contains_key(*n))
+    /// The environment and registered names for each secret.
+    pub fn secrets(&self) -> impl Iterator<Item = (&String, &String)> {
+        self.env
+            .iter()
+            .filter(|env| !self.values.contains_key(*env))
+            .map(|env| (env, self.aliases.get(env).unwrap_or(env)))
     }
 
     fn run_role(&self, vendor: Vendor) -> Option<Role> {
@@ -599,7 +605,13 @@ pub fn parse_model(value: &str) -> Result<Model, String> {
     }
 }
 
-pub(crate) fn plugin_secret_names(dir: &Path) -> Result<Vec<(String, String)>, String> {
+fn secret_alias(value: &serde_json::Value) -> Option<&str> {
+    let fields = value.as_object().filter(|fields| fields.len() == 1)?;
+    let name = fields.get("secret")?.as_str()?;
+    is_valid_env_name(name).then_some(name)
+}
+
+pub(crate) fn plugin_secret_names(dir: &Path) -> Result<Vec<(String, String, String)>, String> {
     let file = dir.join(TEAM_FILE);
     let raw: TeamFileRaw = read_text(&file)
         .and_then(|text| yaml::parse(&text))
@@ -608,10 +620,14 @@ pub(crate) fn plugin_secret_names(dir: &Path) -> Result<Vec<(String, String)>, S
         .plugins
         .into_iter()
         .flat_map(|(plugin, spec)| {
-            spec.env
-                .into_iter()
-                .filter(|(_, value)| value.is_null())
-                .map(move |(name, _)| (plugin.clone(), name))
+            spec.env.into_iter().filter_map(move |(env, value)| {
+                let name = if value.is_null() {
+                    env.clone()
+                } else {
+                    secret_alias(&value)?.to_owned()
+                };
+                Some((plugin.clone(), env, name))
+            })
         })
         .collect())
 }
@@ -860,6 +876,7 @@ fn load_plugin(
 
     let mut env = Vec::new();
     let mut values = BTreeMap::new();
+    let mut aliases = BTreeMap::new();
     for (name, value) in &p.env {
         if !is_valid_env_name(name) {
             report.error(
@@ -877,12 +894,17 @@ fn load_plugin(
                     plain.as_str().map_or(plain.to_string(), str::to_string),
                 );
             }
-            _ => report.error(
-                Some(team_file),
-                at(format!(
-                    "env `{name}`: give a plain value or leave it empty"
-                )),
-            ),
+            _ => match secret_alias(value) {
+                Some(alias) => {
+                    aliases.insert(name.clone(), alias.to_owned());
+                }
+                None => report.error(
+                    Some(team_file),
+                    at(format!(
+                        "env `{name}`: give a plain value, leave it empty, or use {{secret: REGISTERED_NAME}} with a valid env name"
+                    )),
+                ),
+            },
         }
         env.push(name.clone());
     }
@@ -979,6 +1001,7 @@ fn load_plugin(
         delivers_to: p.delivers_to.clone(),
         env,
         values,
+        aliases,
         actions,
     })
 }

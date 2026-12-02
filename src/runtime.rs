@@ -709,7 +709,11 @@ fn start_members(
             let previous = meta.plugins.get(name);
             if let Some(change) = plugin_settings_change(v, name, previous, state, Some(store)) {
                 let mut env = plugin.values.clone();
-                env.extend(plugin.secrets().map(|n| (n.clone(), values[n].clone())));
+                env.extend(
+                    plugin
+                        .secrets()
+                        .map(|(env, name)| (env.clone(), values[name].clone())),
+                );
                 let body = serde_json::to_vec(&PluginEnv { env }).unwrap();
                 settings.insert(name.clone(), body);
                 if previous.is_some() {
@@ -1585,7 +1589,7 @@ fn plugin_settings_change(
     let settings = plugin_settings(state, name);
     v.team.plugins[name]
         .secrets()
-        .any(|n| settings.as_ref().and_then(|s| s.env.get(n)) != values.get(n))
+        .any(|(env, name)| settings.as_ref().and_then(|s| s.env.get(env)) != values.get(name))
         .then_some(settings.map_or("settings missing or corrupt", |_| "secret values changed"))
 }
 
@@ -2668,7 +2672,7 @@ fn start_instance(
             if ((!fresh && running) || (fresh && !running && restore))
                 && let Ok(declared) = crate::team::plugin_secret_names(&copy.record.team_dir)
             {
-                names.extend(declared.into_iter().map(|(_, name)| name));
+                names.extend(declared.into_iter().map(|(_, _, name)| name));
             }
         }
     }

@@ -88,7 +88,7 @@ New child teams resolve template names through the current catalog. Each child t
 
 **Parents.** A `parent` must be another agent role with `max: 1`, and parent links can't form a cycle. A plugin's `delivers_to:` also requires a `max: 1` agent role. A member's parent is the member of its parent role. Messages a plugin routes "to the parent" go along this edge. A person may manage anything; a member at its latest running start may create, start, stop or delete anything in its subtree. With `brg cleanup <team>`, a member may clean its own team's direct leftovers or recursively clean a team in its subtree. Only a person may run cleanup across all teams. Authority follows recorded parent edges within teams and across child teams, at every depth, and is checked under the registry lock with the caller's start in its own team. Members cannot manage themselves, ancestors, siblings or independent teams. A child team's roots cannot manage their own child team or each other. Stopped, replaced and incomplete starts are refused. Creating a child requires its parent role to have a member.
 
-**`env`.** A map such as `{A: , B: value}`. An empty value (`A:`) declares a [registered plugin secret](#registered-plugin-secrets). Strings, numbers and booleans in `env` are passed as plain text.
+**`env`.** Each entry names a variable the plugin receives. Strings, numbers and booleans are passed as plain text. An empty value (`A:`) uses the [registered plugin secret](#registered-plugin-secrets) named `A`. An alias (`A: {secret: OTHER_NAME}`) uses the registered name `OTHER_NAME` and still sets `A` in the plugin. Both names must match `[A-Z_][A-Z0-9_]*`, and an alias map accepts only the `secret` key.
 
 **`worktree`.** Members work in the team's working folder (a restricted Codex member: in its temp folder). With `worktree: true`, each member, or each child team of a team role, gets its own git worktree from the team's folder instead: brg adds it when it issues the member (`create`, or `up` when it gives a `start: true` role a new member), detached at the folder's `HEAD`, or on a new branch with `create <team>/<role> --branch <name>`. The folder must be in a git repository with a commit. The worktree lives beside brg's state folder, at `<state>-worktrees/<address>` (`~/.local/state/borgchart-worktrees/` by default, with the address's `/` written as `.`); the command that adds it names it, and `status --json` gives it as `worktree`. Starting an existing member never adds one; if it is gone, the start is refused. `delete` removes it with `git worktree remove` when it is clean; it refuses while the worktree holds uncommitted or untracked changes or committed work not accounted for by remote-tracking refs, and `--force` deletes the member but leaves the worktree as it is. A child team of a team role without `worktree: true` works in its parent's folder.
 
@@ -227,6 +227,20 @@ Each root tree shares one secret store at `<state home>/secrets/<tree>.json`. Fr
 ```sh
 example-secrets read fake://orchard/pager-token | brg secret add orchard-north PAGER_TOKEN
 ```
+
+Two chat apps in the same tree can use the same variable name. Give each app a distinct registered name in its plugin's `env`.
+
+```yaml
+plugins:
+  alerts:
+    process: [chat-watch]
+    env: {CHAT_TOKEN: {secret: ALERTS_CHAT_TOKEN}}
+  support:
+    process: [chat-watch]
+    env: {CHAT_TOKEN: {secret: SUPPORT_CHAT_TOKEN}}
+```
+
+Register `ALERTS_CHAT_TOKEN` and `SUPPORT_CHAT_TOKEN` under the same root team ID.
 
 Use the root team's full ID in `secret add`. For a new tree, choose its suffix with `brg create orchard --name north` and register the values before creating it. If a start needs a missing name, brg prints the corresponding `brg secret add` command and refuses the start. A create refused for missing names keeps the existing registrations. If create issues the ID and then rolls back because no window could start, brg removes the store. Choose a new suffix and register the values again. Starts read the store without prompting or consulting the launch environment. A missing or corrupt store counts as empty. The next `secret add` writes a fresh store. Other read errors cause starts and `secret list`, `secret add` and `secret rm` to refuse.
 

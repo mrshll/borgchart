@@ -151,6 +151,44 @@ fn registered_value_reaches_plugin_after_create_and_restart() {
 }
 
 #[test]
+fn plugins_sharing_an_env_receive_distinct_values_and_rotate_independently() {
+    let env = setup();
+    env.write(
+        TEMPLATE,
+        &format!(
+            r#"{TEAM}
+plugins:
+  first:
+    process: [sh, -c, 'test "$CHAT_TOKEN" = "fake-first" && touch "$HOME/first-ready"; exec sleep 60']
+    env: {{CHAT_TOKEN: }}
+  second:
+    process: [sh, -c, 'case "$CHAT_TOKEN" in fake-second|fake-rotated) touch "$HOME/$CHAT_TOKEN";; esac; exec sleep 60']
+    env: {{CHAT_TOKEN: {{secret: SECOND_CHAT_TOKEN}}}}
+"#
+        ),
+    );
+    add(&env, "CHAT_TOKEN", b"fake-first");
+    add(&env, "SECOND_CHAT_TOKEN", b"fake-second");
+    start(&env);
+    env.wait_for("both plugins received their own value", || {
+        env.path("home/first-ready").exists() && env.path("home/fake-second").exists()
+    });
+    let first = pid(&env, ROOT, "_first");
+    let second = pid(&env, ROOT, "_second");
+    assert!(!first.is_empty() && !second.is_empty());
+    env.ok(&["up", ROOT]);
+    assert_eq!(pid(&env, ROOT, "_second"), second);
+
+    add(&env, "SECOND_CHAT_TOKEN", b"fake-rotated");
+    env.ok(&["up", ROOT]);
+    env.wait_for("the second plugin received the replacement", || {
+        env.path("home/fake-rotated").exists()
+    });
+    assert_eq!(pid(&env, ROOT, "_first"), first);
+    assert_ne!(pid(&env, ROOT, "_second"), second);
+}
+
+#[test]
 fn add_refuses_terminal_empty_oversized_and_invalid_input() {
     let env = setup();
     use rustix::fs::{Mode, OFlags, open};
@@ -295,7 +333,7 @@ fn list_reports_current_missing_names_and_remove_leaves_plugin_running() {
     private(&out);
     assert!(!both(&out).contains("another-fake-value"));
     assert!(stdout(&out).contains(&format!(
-        "missing {NAME} (team {ROOT}, plugin pager) — {}",
+        "missing {NAME} (team {ROOT}, plugin pager, env {NAME}) — {}",
         add_line(NAME)
     )));
     let out = as_lead(&env, &["secret", "list", ROOT, "--json"])
@@ -306,8 +344,35 @@ fn list_reports_current_missing_names_and_remove_leaves_plugin_running() {
     let listed: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(
         listed,
-        json!({"registered": ["AVAILABLE"], "missing": [{"team": ROOT, "plugin": "pager", "name": NAME}]})
+        json!({"registered": ["AVAILABLE"], "missing": [{"team": ROOT, "plugin": "pager", "name": NAME, "env": NAME}]})
     );
+}
+
+#[test]
+fn missing_alias_reports_the_registered_name_for_list_and_restart() {
+    let env = setup();
+    add(&env, NAME, VALUE.as_bytes());
+    start(&env);
+    edit(&env, TEMPLATE, |text| {
+        text.replace("PAGER_TOKEN: ,", "PAGER_TOKEN: {secret: OPS_PAGER_TOKEN},")
+    });
+    let out = env.ok(&["secret", "list", ROOT]);
+    private(&out);
+    assert!(stdout(&out).contains(&format!(
+        "missing OPS_PAGER_TOKEN (team {ROOT}, plugin pager, env {NAME}) — {}",
+        add_line("OPS_PAGER_TOKEN")
+    )));
+    let out = env.ok(&["secret", "list", ROOT, "--json"]);
+    private(&out);
+    let listed: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(listed["missing"][0]["name"], "OPS_PAGER_TOKEN");
+    assert_eq!(listed["missing"][0]["env"], NAME);
+
+    env.ok(&["stop", ROOT]);
+    let out = env.brg(&["up", ROOT]);
+    refuses_missing(&out, &["OPS_PAGER_TOKEN"]);
+    assert!(!both(&out).lines().any(|line| line == add_line(NAME)));
+    assert!(pid(&env, ROOT, "_pager").is_empty());
 }
 
 #[test]
@@ -348,6 +413,7 @@ fn member_can_start_approved_child_but_cannot_change_secret_recipient() {
         ("process: [./watch]", "process: [./watch, extra]"),
         ("  pager:", "  alternate:"),
         ("PAGER_TOKEN:", "OTHER_TOKEN:"),
+        ("PAGER_TOKEN:", "PAGER_TOKEN: {secret: OTHER_TOKEN}"),
     ] {
         env.write(file, &approved.replace(old, new));
         let out = as_lead(&env, &["up", &second]).output().unwrap();
@@ -480,7 +546,7 @@ fn missing_child_secret_refuses_tree_restore_before_the_parent_starts() {
     env.ok(&["up", &child]);
     env.ok(&["stop", ROOT]);
     edit(&env, "templates/dev/template.yaml", |s| {
-        s.replace("PAGER_TOKEN:", "NEW_TOKEN:")
+        s.replace("PAGER_TOKEN:", "PAGER_TOKEN: {secret: NEW_TOKEN}")
     });
     refuses_missing(&env.brg(&["up", ROOT]), &["NEW_TOKEN"]);
     assert!(pid(&env, ROOT, "_pager").is_empty());

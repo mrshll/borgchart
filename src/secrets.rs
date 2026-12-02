@@ -61,6 +61,7 @@ impl Store {
     pub fn check(self, id: &str, v: &Validated, children: &[String]) -> Result<Self, String> {
         let declared = v.team.plugins.values().flat_map(team::Plugin::secrets);
         let missing: BTreeSet<_> = declared
+            .map(|(_, name)| name)
             .chain(children)
             .filter(|name| !self.values.contains_key(*name))
             .collect();
@@ -109,7 +110,7 @@ pub(crate) enum Command {
 pub(crate) struct Entry {
     /// The root team ID.
     tree: String,
-    /// The environment variable name.
+    /// The registered name (must be a valid environment variable name).
     name: String,
 }
 
@@ -190,14 +191,16 @@ fn list(tree: &str, json: bool) -> Result<(), String> {
     let registry = registry::load()?;
     for id in registry.instances.keys().filter(|id| root(id) == tree) {
         let record = registry::read_instance(&state::StateDir::new(id))?;
-        for (plugin, name) in team::plugin_secret_names(&record.team_dir)? {
+        for (plugin, env, name) in team::plugin_secret_names(&record.team_dir)? {
             if !store.values.contains_key(&name) {
                 if !json {
                     println!(
-                        "missing {name} (team {id}, plugin {plugin}) — brg secret add {tree} {name}"
+                        "missing {name} (team {id}, plugin {plugin}, env {env}) — brg secret add {tree} {name}"
                     );
                 }
-                missing.push(serde_json::json!({ "team": id, "plugin": plugin, "name": name }));
+                missing.push(
+                    serde_json::json!({ "team": id, "plugin": plugin, "name": name, "env": env }),
+                );
             }
         }
     }

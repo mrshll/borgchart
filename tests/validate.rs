@@ -714,7 +714,32 @@ fn plugin_env_takes_plain_values_and_secrets() {
     let p = &v.team.plugins["slackbot"];
     assert_eq!(p.env, ["SLACK_BOT_TOKEN", "SLACK_CHANNEL_ID"]);
     assert_eq!(p.values["SLACK_CHANNEL_ID"], "C0000EXAMPLE");
-    assert_eq!(p.secrets().collect::<Vec<_>>(), ["SLACK_BOT_TOKEN"]);
+    assert_eq!(
+        p.secrets().map(|(_, name)| name).collect::<Vec<_>>(),
+        ["SLACK_BOT_TOKEN"]
+    );
+}
+
+#[test]
+fn malformed_secret_aliases_are_refused() {
+    for (alias, valid) in [
+        ("{secret: OPS_TOKEN}", true),
+        ("{}", false),
+        ("{secret: OPS_TOKEN, other: extra}", false),
+        ("{other: OPS_TOKEN}", false),
+        ("{secret: 123}", false),
+        ("{secret: null}", false),
+        ("{secret: ops-token}", false),
+    ] {
+        let f = Fixture::new();
+        f.edit(
+            "template.yaml",
+            "SLACK_BOT_TOKEN:",
+            &format!("SLACK_BOT_TOKEN: {alias}"),
+        );
+        let (report, validated) = f.run();
+        assert_eq!(validated.is_some(), valid, "{alias}: {}", errors(&report));
+    }
 }
 
 #[test]

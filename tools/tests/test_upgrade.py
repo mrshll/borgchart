@@ -324,7 +324,7 @@ def test_matching_handover_precedes_stop_install_and_fresh_start(
     assert fake.calls()[-1] == ["brg", "up", "sample-1111"]
 
 
-def test_missing_registration_aborts_before_handover_stop_or_install(
+def test_missing_registration_including_alias_aborts_before_handover_stop_or_install(
     fake: FakeUpgrade,
 ) -> None:
     tree = "sample-1111"
@@ -334,11 +334,17 @@ def test_missing_registration_aborts_before_handover_stop_or_install(
             "secret_lists": {
                 tree: [
                     [
-                        {"team": tree, "plugin": "pager", "name": "PAGER_TOKEN"},
+                        {
+                            "team": tree,
+                            "plugin": "pager",
+                            "name": "OPS_PAGER_TOKEN",
+                            "env": "PAGER_TOKEN",
+                        },
                         {
                             "team": f"{tree}/dev",
                             "plugin": "timer",
                             "name": "TIMER_TOKEN",
+                            "env": "TIMER_TOKEN",
                         },
                     ]
                 ],
@@ -346,7 +352,8 @@ def test_missing_registration_aborts_before_handover_stop_or_install(
         }
     )
     assert result.returncode == 1
-    assert f"brg secret add {tree} PAGER_TOKEN" in result.stdout.splitlines()
+    assert f"brg secret add {tree} OPS_PAGER_TOKEN" in result.stdout.splitlines()
+    assert f"brg secret add {tree} PAGER_TOKEN" not in result.stdout.splitlines()
     assert f"brg secret add {tree} TIMER_TOKEN" in result.stdout.splitlines()
     assert "summary: secrets missing; nothing was stopped" in result.stdout
     assert fake.calls() == [
