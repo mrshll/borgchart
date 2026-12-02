@@ -133,7 +133,7 @@ struct Run {
 }
 
 impl Run {
-    fn brg(&self, args: &[&str]) -> Output {
+    fn cmd(&self, args: &[&str]) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_brg"));
         cmd.env_clear();
         self.tmux
@@ -144,12 +144,13 @@ impl Run {
             .env("BORGCHART_STATE_HOME", self.dir.path().join("state"))
             .env("BORGCHART_CONFIG", self.dir.path().join("config.yaml"))
             .env("BORGCHART_GATE_WAIT_MS", "15000")
-            .env("SLACK_BOT_TOKEN", TOKEN)
-            .env("SLACK_APP_TOKEN", APP_TOKEN)
             .current_dir(self.dir.path().join("team"))
-            .args(self.translate(args))
-            .output()
-            .unwrap()
+            .args(self.translate(args));
+        cmd
+    }
+
+    fn brg(&self, args: &[&str]) -> Output {
+        self.cmd(args).output().unwrap()
     }
 
     fn read(&self, rel: &str) -> Option<serde_json::Value> {
@@ -186,6 +187,8 @@ impl Run {
                     "create".into(),
                     self.dir.path().join("team").display().to_string(),
                     self.dir.path().join("work").display().to_string(),
+                    "--name".into(),
+                    "demo".into(),
                 ]
             }
             ["stop"] => v.push(inst),
@@ -318,6 +321,9 @@ fn slack_round_trip_through_the_example_team() {
         path,
     };
 
+    for (name, value) in [("SLACK_APP_TOKEN", APP_TOKEN), ("SLACK_BOT_TOKEN", TOKEN)] {
+        common::register_secret(run.cmd(&["secret", "add", "team-demo", name]), value);
+    }
     let up = run.brg(&["start"]);
     assert!(
         up.status.success(),
