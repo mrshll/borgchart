@@ -1,4 +1,4 @@
-"""Run the upgrade command against isolated brg and make executables."""
+"""Run the rollout and upgrade commands against isolated brg and make executables."""
 
 import json
 import os
@@ -25,6 +25,10 @@ with open(os.environ["CALLS"], "a") as f:
 code, out = 0, {}
 if name == "make":
     code = s.get("build_code" if args[-1] == "build" else "install_code", 0)
+    if args[-1] == "install" and code == 0 and "revision" in s:
+        revision = Path(os.environ["PREFIX"]) / "brg" / "REVISION"
+        revision.parent.mkdir(parents=True)
+        revision.write_text(s["revision"] + "\\n")
 elif args[0] == "status":
     out = s["statuses"].pop(0) if len(s["statuses"]) > 1 else s["statuses"][0]
     if s.get("status_codes"):
@@ -57,6 +61,16 @@ elif args[:2] == ["msg", "ack"]:
 elif args[0] == "stop":
     code = s.get("stop_code", 0)
 elif args[0] == "up":
+    if "ups" in s:
+        results = s["ups"].get(args[1], [])
+        code, stdout, stderr = results.pop(0) if results else (
+            0, f"{args[1]}\\nnothing to change", ""
+        )
+        p.write_text(json.dumps(s))
+        print(stdout)
+        if stderr:
+            print(stderr, file=sys.stderr)
+        sys.exit(code)
     code = s.get("start_code", 0)
 p.write_text(json.dumps(s))
 print(json.dumps(out))
@@ -144,6 +158,32 @@ class FakeUpgrade:
             else []
         )
 
+    def run_up(
+        self,
+        scenario: dict[str, object],
+        *flags: str,
+        **settings: str,
+    ) -> subprocess.CompletedProcess[str]:
+        return self.run(
+            {
+                "statuses": [[member()]],
+                "revision": "1234567890abcdef1234567890abcdef12345678",
+                "ups": {},
+                **scenario,
+            },
+            command=[
+                shutil.which("make") or "/usr/bin/make",
+                "--no-print-directory",
+                "-C",
+                str(ROOT),
+                *flags,
+                "up",
+                f"MAKE_COMMAND={shlex.quote(str(self.directory / 'make'))}",
+                f"PREFIX={self.directory / 'install prefix'}",
+            ],
+            **settings,
+        )
+
     def actions(self) -> list[str]:
         return [
             call[-1] if call[0] == "make" else call[1]
@@ -155,6 +195,90 @@ class FakeUpgrade:
 @pytest.fixture
 def fake(tmp_path: Path) -> FakeUpgrade:
     return FakeUpgrade(tmp_path)
+
+
+def test_up_from_inside_a_team_runs_nothing(fake: FakeUpgrade) -> None:
+    result = fake.run_up({}, BORGCHART_TEAM="sample-1111")
+    assert result.returncode != 0
+    assert fake.calls() == []
+
+
+def test_up_installs_then_applies_and_verifies_only_running_roots(
+    fake: FakeUpgrade,
+) -> None:
+    rows = [
+        member(),
+        member(team="sample-1111/dev", name="worker-bbbb"),
+        member(team="child-only-2222", state="stopped", liveness="gone"),
+        member(team="child-only-2222/dev", name="worker-bbbb"),
+        member(team="stopped-3333", state="stopped", liveness="gone"),
+    ]
+    revision = "abcdef1234567890abcdef1234567890abcdef12"
+    result = fake.run_up({"statuses": [rows], "revision": revision})
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert fake.calls() == [
+        ["make", "-C", str(ROOT), "install"],
+        ["brg", "status", "--json"],
+        ["brg", "up", "sample-1111"],
+        ["brg", "up", "sample-1111"],
+        ["brg", "up", "child-only-2222"],
+        ["brg", "up", "child-only-2222"],
+    ]
+    assert revision in result.stdout
+
+
+def test_failed_up_still_applies_the_other_trees_and_fails(fake: FakeUpgrade) -> None:
+    result = fake.run_up(
+        {
+            "statuses": [[member(), member(team="second-2222")]],
+            "ups": {"sample-1111": [[1, "partial rollout", "resolver failed"]]},
+        }
+    )
+    assert result.returncode != 0
+    assert [call[2] for call in fake.calls() if call[1] == "up"] == [
+        "sample-1111",
+        "sample-1111",
+        "second-2222",
+        "second-2222",
+    ]
+    assert "partial rollout" in result.stdout
+    assert "resolver failed" in result.stderr
+    assert "brg status sample-1111" in result.stdout
+
+
+@pytest.mark.parametrize(
+    "verification",
+    [
+        [0, "sample-1111\nplugin changed (expected nothing to change)", ""],
+        [1, "sample-1111\nnothing to change", "verification failed"],
+    ],
+    ids=["still-changing", "command-failed"],
+)
+def test_failed_verification_names_the_unsettled_tree(
+    fake: FakeUpgrade, verification: list[int | str]
+) -> None:
+    result = fake.run_up(
+        {"ups": {"sample-1111": [[0, "plugin restarted", ""], verification]}}
+    )
+    assert result.returncode != 0
+    assert "brg status sample-1111" in result.stdout
+
+
+@pytest.mark.parametrize("flags", [(), ("-n",)], ids=["dry-run", "make-n"])
+def test_up_preview_only_reads_status(
+    fake: FakeUpgrade, flags: tuple[str, ...]
+) -> None:
+    result = fake.run_up({}, *flags, **({} if flags else {"DRY_RUN": "1"}))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert fake.calls() == [["brg", "status", "--json"]]
+    assert "make install" in result.stdout
+    assert "brg up sample-1111" in result.stdout
+
+
+def test_failed_install_never_ups_any_tree(fake: FakeUpgrade) -> None:
+    result = fake.run_up({"install_code": 42})
+    assert result.returncode != 0
+    assert fake.actions() == ["install"]
 
 
 @pytest.mark.parametrize(
