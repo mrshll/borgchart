@@ -73,7 +73,7 @@ devteam-k3f9  template ~/.config/borgchart/templates/devteam · folder ~/work/pr
 
 - **`create`** makes a new team in that folder, with a suffixed ID; run it twice and you have two. Every team has durable messages.
 - **Per role** in `template.yaml`: `restricted_access`, extra vendor `args` and `worktree: true` for members that each need their own checkout. Standing rules go in the template's own files; context for one piece of work goes to the lead in a message.
-- **Secrets:** empty `env` values read your start environment; `NAME: {from: "<reference>"}` uses `secrets.resolver` instead. `brg secrets devteam` lists sources and which environment secrets are set, without values or references.
+- **Secrets** declared with an empty `env` value or `{secret: NAME}` must be [registered](format.md#registered-plugin-secrets) before the team starts. `brg secret list <tree>` shows registered and missing names.
 
 ## Commands
 
@@ -118,7 +118,7 @@ By each brief's existing deadline, check ordinary records' ack/status. Start a s
 
 ## Secrets
 
-Plugin secrets come from the start environment or a [configured resolver](format.md#configyaml), go only to that plugin's 0600 file, and are removed at `brg stop`. Fresh starts resolve once per team. On a running team, `up` resolves values for new or edited plugin declarations. A member cannot trigger the resolver; the owner starts the team and approves any prompt. Refresh a rotated secret with `stop` then `up`. `brg secrets <template>` lists sources without values or references. 0600 keeps other users out, not the members: an unrestricted member could read the file while it exists.
+Plugin secrets come from the root team's [registered store](format.md#registered-plugin-secrets). An owner-shell start approves the declaration, plugin folder and template folder for each plugin that uses secrets. Members can start those plugins with that approval. These checks prevent mistakes, and a member running as your OS user can still edit the store. To rotate a value, pipe the replacement into `brg secret add <tree> <NAME>` and run `brg up <tree>`. The affected plugins restart. At stop, brg removes each plugin's 0600 settings file. The tree's separate 0600 store survives stops until the root is deleted. Unrestricted members run as your OS user and can read either file.
 
 ## Roles with several members
 

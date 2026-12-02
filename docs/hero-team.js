@@ -2,9 +2,7 @@
 // beat's edits are typed in order; tests/site_hero.rs writes the template
 // after the start and after every beat, with the files the editor never
 // shows and the `qa` template beside it, and checks each one validates.
-// The Slack tokens come from the secrets resolver (made-up op:// paths);
-// `environment` names what a person exports before `brg up` (the
-// #ops-high channel ID), and the test sets a stand-in for it.
+// The owner registers the Slack tokens before starting the team.
 // Keep the lines short: the widest has to fit a phone.
 window.HERO_TEAM = {
   "team": "engineering",
@@ -61,10 +59,8 @@ window.HERO_TEAM = {
           "    delivers_to: oncall",
           "    env:",
           "      SLACK_APP_TOKEN:",
-          "        from: \"op://ops/slack/app\"",
           "      SLACK_BOT_TOKEN:",
-          "        from: \"op://ops/slack/bot\"",
-          "      SLACK_CHANNEL_ID:  # #ops-high",
+          "      SLACK_CHANNEL_ID: C0000EXAMPLE",
           "    actions:",
           "      read: brg-slack read <ts>",
           "      reply: brg-slack reply <ts> <text>"
@@ -72,7 +68,6 @@ window.HERO_TEAM = {
       ]
     }
   ],
-  "environment": ["SLACK_CHANNEL_ID"],
   "unseen": {
     "lead.md": "---\nmodels: {claude: opus high}\n---\nSplit the work and hand it out.\n",
     "coder.md": "---\nmodels: {codex: sol high}\n---\nMake the change the lead hands you.\n",

@@ -906,26 +906,17 @@ fn plain_plugin_values_come_from_the_team() {
         &env.path("templates/oncall/plugins/pager/pager"),
         "#!/bin/sh\necho \"room=$PAGER_ROOM token_len=${#PAGER_TOKEN} team=$BORGCHART_TEAM\" >> \"$BORGCHART_STATE_DIR/calls.log\"\n",
     );
-    // The secret must come from the environment.
-    let err = env.fails(&[
+    common::register_secret(
+        env.cmd(&["secret", "add", "oncall-demo", "PAGER_TOKEN"]),
+        "tok-not-real",
+    );
+    let out = env.ok(&[
         "create",
         "oncall",
         &env.path("work/a").display().to_string(),
+        "--name",
+        "demo",
     ]);
-    assert!(
-        err.contains("PAGER_TOKEN") && !err.contains("PAGER_ROOM"),
-        "{err}"
-    );
-    let out = env
-        .cmd(&[
-            "create",
-            "oncall",
-            &env.path("work/a").display().to_string(),
-        ])
-        .env("PAGER_TOKEN", "tok-not-real")
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{}", both(&out));
     let inst = stdout(&out).split_whitespace().next().unwrap().to_string();
     env.wait_for("lead idle", || env.state_of(&inst, "lead") == "idle");
     let lead = env.member(&inst, "lead");

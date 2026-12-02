@@ -23,7 +23,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 /// Remove every inherited variable that could point at the caller's team or
@@ -49,6 +49,26 @@ pub fn command(program: impl AsRef<OsStr>) -> Command {
     let mut cmd = Command::new(program);
     scrub(&mut cmd);
     cmd
+}
+
+pub fn pipe_input(mut command: Command, input: &[u8]) -> Output {
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let _ = child.stdin.take().unwrap().write_all(input);
+    child.wait_with_output().unwrap()
+}
+
+pub fn register_secret(command: Command, value: &str) {
+    let out = pipe_input(command, value.as_bytes());
+    assert!(
+        out.status.success(),
+        "secret add failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 /// Where the private directories go: `$BRG_TEST_TMPDIR_ROOT` (the checks

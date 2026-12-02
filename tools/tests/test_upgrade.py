@@ -6,7 +6,6 @@ import shlex
 import shutil
 import subprocess
 import time
-from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -33,10 +32,11 @@ elif args[0] == "status":
     out = s["statuses"].pop(0) if len(s["statuses"]) > 1 else s["statuses"][0]
     if s.get("status_codes"):
         code = s["status_codes"].pop(0)
-elif args[0] == "secrets":
-    code = 99 if name == "brg" else s.get("secrets_codes", {}).get(args[-1], 0)
-    if code:
-        print("the secrets resolver failed; check your resolver", file=sys.stderr)
+elif args[:2] == ["secret", "list"]:
+    assert name == "brg-built" and args[-1] == "--json"
+    tree = args[2]
+    passes = s.get("secret_lists", {}).get(tree, [])
+    out = {"registered": [], "missing": passes.pop(0) if passes else []}
 elif args[:2] == ["msg", "send"]:
     s["sent"] = s.get("sent", 0) + 1
     out = {"id": "m" + str(s["sent"])}
@@ -324,21 +324,46 @@ def test_matching_handover_precedes_stop_install_and_fresh_start(
     assert fake.calls()[-1] == ["brg", "up", "sample-1111"]
 
 
-def test_built_binary_secrets_failure_aborts_before_handover_stop_or_install(
+def test_missing_registration_including_alias_aborts_before_handover_stop_or_install(
     fake: FakeUpgrade,
 ) -> None:
-    result = fake.run({"statuses": [[member()]], "secrets_codes": {"sample-1111": 1}})
+    tree = "sample-1111"
+    result = fake.run(
+        {
+            "statuses": [[member()]],
+            "secret_lists": {
+                tree: [
+                    [
+                        {
+                            "team": tree,
+                            "plugin": "pager",
+                            "name": "OPS_PAGER_TOKEN",
+                            "env": "PAGER_TOKEN",
+                        },
+                        {
+                            "team": f"{tree}/dev",
+                            "plugin": "timer",
+                            "name": "TIMER_TOKEN",
+                            "env": "TIMER_TOKEN",
+                        },
+                    ]
+                ],
+            },
+        }
+    )
     assert result.returncode == 1
-    assert "sample-1111" in result.stdout
-    assert result.stderr
+    assert f"brg secret add {tree} OPS_PAGER_TOKEN" in result.stdout.splitlines()
+    assert f"brg secret add {tree} PAGER_TOKEN" not in result.stdout.splitlines()
+    assert f"brg secret add {tree} TIMER_TOKEN" in result.stdout.splitlines()
+    assert "summary: secrets missing; nothing was stopped" in result.stdout
     assert fake.calls() == [
         ["brg", "status", "--json"],
         ["make", "-C", str(ROOT), "build"],
-        ["brg-built", "secrets", "--check", "sample-1111"],
+        ["brg-built", "secret", "list", tree, "--json"],
     ]
 
 
-def test_built_binary_checks_each_distinct_live_team_before_stop(
+def test_registered_running_trees_restart_even_with_an_unrelated_stopped_tree(
     fake: FakeUpgrade,
 ) -> None:
     rows = [
@@ -349,80 +374,62 @@ def test_built_binary_checks_each_distinct_live_team_before_stop(
         member(team="stopped-3333", state="stopped", liveness="gone"),
     ]
     result = fake.run(
-        {"statuses": [rows]},
+        {
+            "statuses": [rows],
+            "secret_lists": {
+                "stopped-3333": [
+                    [{"team": "stopped-3333", "plugin": "pager", "name": "PAGER_TOKEN"}]
+                ]
+            },
+        },
         FORCE="1",
     )
-    checked = ["sample-1111", "second-2222", "sample-1111/dev"]
     assert result.returncode == 0, result.stderr
-    assert fake.actions() == ["build", "stop", "stop", "install", "up", "up"]
-    calls = fake.calls()
-    checks = [call for call in calls if call[1] == "secrets"]
-    assert Counter(tuple(call) for call in checks) == Counter(
-        ("brg-built", "secrets", "--check", team) for team in checked
-    )
-    build = calls.index(["make", "-C", str(ROOT), "build"])
-    stop = next(i for i, call in enumerate(calls) if call[1] == "stop")
-    assert all(build < i < stop for i, call in enumerate(calls) if call in checks)
+    assert [call for call in fake.calls() if call[1] in ("stop", "up")] == [
+        ["brg", "stop", "sample-1111"],
+        ["brg", "stop", "second-2222"],
+        ["brg", "up", "sample-1111"],
+        ["brg", "up", "second-2222"],
+    ]
 
 
-def test_plugin_only_child_secrets_failure_prevents_stopping(fake: FakeUpgrade) -> None:
-    child = "sample-1111/dev"
+def test_secret_removed_during_handover_aborts_before_stopping_any_tree(
+    fake: FakeUpgrade,
+) -> None:
+    tree = "second-2222"
+    child = f"{tree}/dev"
     result = fake.run(
         {
             "statuses": [
                 [
                     member(),
-                    member(team=child, state="exited", liveness="gone"),
-                    {"kind": "plugin", "team": child, "state": "alive"},
-                    {
-                        "kind": "plugin",
-                        "team": "sample-1111/dormant",
-                        "state": "exited",
-                    },
-                    {"kind": "plugin", "team": "other-2222/dev", "state": "alive"},
+                    member(team=tree),
+                    member(team=child, parent=tree, state="stopped", liveness="gone"),
                 ]
             ],
-            "secrets_codes": {child: 1},
-        },
-        FORCE="1",
-    )
-    assert result.returncode == 1
-    assert fake.actions() == ["build"]
-    assert [call[-1] for call in fake.calls() if call[1] == "secrets"] == [
-        "sample-1111",
-        child,
-    ]
-    assert child in result.stdout
-
-
-def test_child_started_during_handover_is_checked_before_stopping(
-    fake: FakeUpgrade,
-) -> None:
-    child = "sample-1111/dev"
-    result = fake.run(
-        {
-            "statuses": [[member()], [member(), member(team=child)]],
+            "inboxes": {
+                tree: [reply(sender=f"{tree}/lead-aaaa", sent="m2", record="m11")]
+            },
             "waits": [{"records": [reply()]}],
-            "secrets_codes": {child: 1},
+            "secret_lists": {
+                tree: [[], [{"team": child, "plugin": "pager", "name": "PAGER_TOKEN"}]],
+            },
         }
     )
     assert result.returncode == 1
     assert fake.actions() == ["build"]
-    calls = fake.calls()
-    check = ["brg-built", "secrets", "--check", child]
-    assert check in calls
-    assert next(
-        i for i, call in enumerate(calls) if call[1:3] == ["msg", "send"]
-    ) < calls.index(check)
-    assert sum(call[1:] == ["secrets", "--check", "sample-1111"] for call in calls) == 1
-    assert child in result.stdout
+    assert f"brg secret add {tree} PAGER_TOKEN" in result.stdout.splitlines()
+    assert "summary: secrets missing; nothing was stopped" in result.stdout
 
 
 def test_forced_live_child_checks_stopped_root_before_stop(fake: FakeUpgrade) -> None:
+    tree = "sample-1111"
     result = fake.run(
         {
-            "statuses": [[member(team="sample-1111/dev", parent="sample-1111")]],
-            "secrets_codes": {"sample-1111": 1},
+            "statuses": [[member(team=f"{tree}/dev", parent=tree)]],
+            "secret_lists": {
+                tree: [[{"team": tree, "plugin": "pager", "name": "PAGER_TOKEN"}]],
+            },
         },
         FORCE="1",
     )
@@ -430,7 +437,7 @@ def test_forced_live_child_checks_stopped_root_before_stop(fake: FakeUpgrade) ->
     assert fake.calls() == [
         ["brg", "status", "--json"],
         ["make", "-C", str(ROOT), "build"],
-        ["brg-built", "secrets", "--check", "sample-1111"],
+        ["brg-built", "secret", "list", tree, "--json"],
     ]
 
 

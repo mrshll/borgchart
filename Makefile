@@ -5,7 +5,7 @@ BINDIR ?= $(HOME)/.local/bin
 help:
 	@echo 'build: release binaries; install: build, copy binaries, link into BINDIR'
 	@echo 'up: install this checkout as it is (no pull or CI check), bring running trees in line without stopping members (DRY_RUN=1 previews)'
-	@echo 'upgrade: build, check secrets, collect handovers, stop every running tree, install and start fresh for changed role text (TIMEOUT=1800; FORCE=1 skips handover and working check; DRY_RUN=1 previews)'
+	@echo 'upgrade: build, check secrets are registered, collect handovers, stop every running tree, install and start fresh for changed role text (TIMEOUT=1800; FORCE=1 skips handover and working check; DRY_RUN=1 previews)'
 	@echo 'check: quick checks; test: full checks; lint: clippy'
 	@echo 'fmt: format Rust; clean: remove build artifacts'
 

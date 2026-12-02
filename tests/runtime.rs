@@ -82,7 +82,12 @@ roles:
         );
         fs::create_dir_all(env.path("work")).unwrap();
         env.config("");
+        env.register("PAGER_TOKEN", SECRET);
         env
+    }
+
+    fn register(&self, name: &str, value: &str) {
+        common::register_secret(self.brg_cmd(&["secret", "add", "team-demo", name]), value);
     }
 
     /// brg's configuration: `extra` after the schema.
@@ -143,6 +148,8 @@ roles:
                     "create".into(),
                     self.path("team").display().to_string(),
                     self.path("work").display().to_string(),
+                    "--name".into(),
+                    "demo".into(),
                 ],
                 Some(i) => vec!["up".into(), i.clone()],
             },
@@ -224,7 +231,6 @@ roles:
             .env("BORGCHART_STATE_HOME", self.path("state"))
             .env("BORGCHART_CONFIG", self.path("config.yaml"))
             .env("BORGCHART_GATE_WAIT_MS", "8000")
-            .env("PAGER_TOKEN", SECRET)
             .current_dir(self.path("team"))
             .args(self.translate(args));
         self.tmux.brg_env(&mut cmd, &self.socket);
@@ -479,11 +485,7 @@ fn up_status_send_logs_down() {
     let out = env.brg(&["stop"]);
     assert!(out.status.success());
     assert_eq!(env.tmux(&["list-sessions"]), "");
-    let state = env.path("state");
-    let leftover: Vec<_> = walk(&state)
-        .into_iter()
-        .filter(|p| p.to_string_lossy().contains("/secrets/"))
-        .collect();
+    let leftover = walk(&env.path(&format!("state/{inst}/secrets")));
     assert!(
         leftover.is_empty(),
         "plugin env files left after down: {leftover:?}"
@@ -612,42 +614,32 @@ fn up_restarts_a_changed_process_with_the_new_arguments() {
         "team/template.yaml",
         &template.replace("[./watch.sh]", "[./watch.sh, second]"),
     );
-    let out = env
-        .brg_cmd(&["up", &env.instance().unwrap()])
-        .env("PAGER_TOKEN", "fixture-updated")
-        .output()
-        .unwrap();
+    let out = env.brg(&["up"]);
     assert!(out.status.success(), "{out:?}");
     assert!(
         stdout(&out).contains("restarted: declaration changed"),
         "{out:?}"
     );
     env.wait_for("changed process argument and settings", |_| {
-        argument() == "second:fixture-updated"
+        argument() == format!("second:{SECRET}")
     });
 }
 
-fn pager_with_resolver(env: &Env) {
+fn pager_on_path(env: &Env) {
     let template = fs::read_to_string(env.path("team/template.yaml")).unwrap();
     env.write(
         "team/template.yaml",
         &template
             .replace("    path: plugins/pager\n", "")
-            .replace("[./watch.sh]", "[pager-watch]")
-            .replace("PAGER_TOKEN: ,", "PAGER_TOKEN: {from: 'fake://pager'},"),
+            .replace("[./watch.sh]", "[pager-watch]"),
     );
     env.script("bin/pager", "#!/bin/sh\necho ok\n");
-    env.script(
-        "bin/resolver",
-        "#!/bin/sh\nprintf 'run\n' >> \"$HOME/resolver-runs\"\nshift\nexport BORGCHART_SECRET_0=fixture-token\nexec \"$@\"\n",
-    );
-    env.config("secrets: {resolver: [resolver, '{file}']}\n");
 }
 
 #[test]
 fn up_restarts_a_changed_path_program_with_stored_settings() {
     let env = Env::new();
-    pager_with_resolver(&env);
+    pager_on_path(&env);
     let script = |version: &str| {
         env.script(
             "bin/pager-watch",
@@ -657,7 +649,7 @@ fn up_restarts_a_changed_path_program_with_stored_settings() {
     script("first");
     env.up();
     let version = || fs::read_to_string(env.path("home/pager-version")).unwrap_or_default();
-    env.wait_for("first version", |_| version() == "first:fixture-token");
+    env.wait_for("first version", |_| version() == format!("first:{SECRET}"));
     script("second");
     let out = env.brg(&["up"]);
     assert!(out.status.success(), "{out:?}");
@@ -665,17 +657,15 @@ fn up_restarts_a_changed_path_program_with_stored_settings() {
         stdout(&out).contains("restarted: program changed"),
         "{out:?}"
     );
-    env.wait_for("second version", |_| version() == "second:fixture-token");
-    assert_eq!(
-        fs::read_to_string(env.path("home/resolver-runs")).unwrap(),
-        "run\n"
-    );
+    env.wait_for("second version", |_| {
+        version() == format!("second:{SECRET}")
+    });
 }
 
 #[test]
-fn up_without_recorded_fingerprints_restarts_once_without_resolving_settings() {
+fn up_without_recorded_fingerprints_restarts_once_with_registered_settings() {
     let env = Env::new();
-    pager_with_resolver(&env);
+    pager_on_path(&env);
     let template = fs::read_to_string(env.path("team/template.yaml")).unwrap();
     env.write(
         "team/template.yaml",
@@ -714,7 +704,7 @@ fn up_without_recorded_fingerprints_restarts_once_without_resolving_settings() {
     assert_ne!(after, before);
     env.wait_for("plugin restarted with stored settings", |env| {
         fs::read_to_string(env.path("home/pager-starts"))
-            .is_ok_and(|text| text == "fixture-token\nfixture-token\n")
+            .is_ok_and(|text| text == format!("{SECRET}\n{SECRET}\n"))
     });
     let again = env.brg(&["up"]);
     assert!(again.status.success(), "{again:?}");
@@ -722,10 +712,6 @@ fn up_without_recorded_fingerprints_restarts_once_without_resolving_settings() {
     assert!(text.contains("nothing to change"), "{text}");
     assert!(!text.contains("settings from its last start"), "{text}");
     assert_eq!(window_pane(&env, &team, "_pager"), Some(after));
-    assert_eq!(
-        fs::read_to_string(env.path("home/resolver-runs")).unwrap(),
-        "run\n"
-    );
 }
 
 #[test]
@@ -1042,7 +1028,7 @@ fn up_reports_a_running_member_whose_role_was_removed() {
 }
 
 #[test]
-fn up_registers_new_plugins_without_restarting_members_or_resolving_known_values() {
+fn up_starts_new_plugin_with_registered_value_without_restarting_members() {
     let env = Env::new();
     env.up();
     let inst = env.instance().unwrap();
@@ -1052,30 +1038,24 @@ fn up_registers_new_plugins_without_restarting_members_or_resolving_known_values
         "team/template.yaml",
         &template.replace(
             "roles:\n",
-            "  clock:\n    path: plugins/clock\n    process: [./watch.sh]\n    env: {CLOCK_TOKEN: {from: 'fake://clock'}}\nroles:\n",
+            "  clock:\n    path: plugins/clock\n    process: [./watch.sh]\n    env: {CLOCK_TOKEN:}\nroles:\n",
         ),
     );
     env.script(
         "team/plugins/clock/watch.sh",
         "#!/bin/sh\ntest \"$CLOCK_TOKEN\" = fixture-token || exit 1\nprintf '{\"ok\":true,\"at\":\"now\"}' > \"$BORGCHART_STATE_DIR/health.json\"\nexec sleep 60\n",
     );
-    env.script(
-        "bin/resolver",
-        "#!/bin/sh\nprintf 'run\\n' >> \"$HOME/resolver-runs\"\nshift\nexport BORGCHART_SECRET_0=fixture-token\nexec \"$@\"\n",
-    );
-    env.config("secrets: {resolver: [resolver, '{file}']}\n");
-    let out = env
-        .brg_cmd(&["up"])
-        .env("BORGCHART_MEMBER", env.m("alpha"))
-        .output()
-        .unwrap();
+    let out = env.brg(&["up"]);
     assert!(!out.status.success(), "{out:?}");
-    assert!(!env.path("home/resolver-runs").exists());
-    let out = env
-        .brg_cmd(&["up"])
-        .env_remove("PAGER_TOKEN")
-        .output()
-        .unwrap();
+    let add_line = format!("brg secret add {inst} CLOCK_TOKEN");
+    assert!(
+        String::from_utf8_lossy(&out.stderr)
+            .lines()
+            .any(|line| line == add_line)
+    );
+    assert_eq!(incarnations(&env, &inst), before);
+    env.register("CLOCK_TOKEN", "fixture-token");
+    let out = env.brg(&["up"]);
     assert!(out.status.success(), "{out:?}");
     env.wait_for("new plugin process", |e| {
         e.status()
@@ -1084,45 +1064,10 @@ fn up_registers_new_plugins_without_restarting_members_or_resolving_known_values
     });
     assert_eq!(incarnations(&env, &inst), before);
     assert!(env.brg(&["up"]).status.success());
-    assert_eq!(
-        fs::read_to_string(env.path("home/resolver-runs")).unwrap(),
-        "run\n"
-    );
     let settings = env.path(&format!("state/{inst}/secrets/clock.json"));
     assert!(settings.is_file());
     assert!(env.brg(&["stop"]).status.success());
     assert!(!settings.exists());
-}
-
-#[test]
-fn stop_during_plugin_resolution_refuses_a_restart_with_incomplete_values() {
-    let env = Env::new();
-    env.up();
-    let template = fs::read_to_string(env.path("team/template.yaml")).unwrap();
-    env.write(
-        "team/template.yaml",
-        &template.replace(
-            "roles:\n",
-            "  clock:\n    path: plugins/clock\n    process: [./watch.sh]\n    env: {CLOCK_TOKEN: {from: 'fake://clock'}}\nroles:\n",
-        ),
-    );
-    env.script("team/plugins/clock/watch.sh", "#!/bin/sh\nexec sleep 60\n");
-    env.script(
-        "bin/resolver",
-        "#!/bin/sh\ntouch \"$HOME/resolving\"\nwhile [ ! -e \"$HOME/go\" ]; do sleep 0.05; done\nshift\nexport BORGCHART_SECRET_0=fixture-token\nexec \"$@\"\n",
-    );
-    env.config("secrets: {resolver: [resolver, '{file}']}\n");
-    let start = env
-        .brg_cmd(&["up"])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    env.wait_for("resolver running", |e| e.path("home/resolving").exists());
-    assert!(env.brg(&["stop"]).status.success());
-    fs::write(env.path("home/go"), "").unwrap();
-    let out = start.wait_with_output().unwrap();
-    assert!(!out.status.success(), "{out:?}");
 }
 
 #[test]
@@ -1510,20 +1455,9 @@ fn shim_refuses_wrong_member_identity_and_corrupt_settings_without_leaking() {
     assert!(err.contains(&restart), "{err}");
     assert!(!err.contains(SECRET));
     let out = env.brg(&["up"]);
-    assert!(!out.status.success(), "{out:?}");
-    assert!(
-        String::from_utf8_lossy(&out.stderr).contains(&restart),
-        "{out:?}"
-    );
-    let calls = walk(&env.path("state"))
-        .into_iter()
-        .find(|p| p.ends_with("plugins/pager/calls.log"))
-        .map(|p| fs::read_to_string(p).unwrap())
-        .unwrap();
-    assert!(
-        calls.contains(&format!("pager read 5 member={}", env.m("alpha"))),
-        "{calls}"
-    );
+    assert!(out.status.success(), "{out:?}");
+    assert!(stdout(&out).contains("restarted: settings missing or corrupt"));
+    assert!(action.output().unwrap().status.success());
 }
 
 fn plugin_sender(vendor: &str, restricted_access: bool) -> Env {
@@ -2005,12 +1939,12 @@ fn secrets_stay_out_of_argv_logs_agents_and_tmux() {
     assert!(!server_env.contains("PAGER_TOKEN"));
     let logs = stdout(&env.brg(&["logs", "pager"]));
     assert!(!logs.contains(SECRET));
-    // Only the plugin's own private settings file may hold it.
+    // Only the store and plugin's private settings file may hold it.
     for path in walk(&env.path("state")) {
         let text = fs::read_to_string(&path).unwrap_or_default();
         if text.contains(SECRET) {
             assert!(
-                path.ends_with("secrets/pager.json"),
+                path.ends_with("secrets/pager.json") || path.ends_with("secrets/team-demo.json"),
                 "secret found in {}",
                 path.display()
             );
@@ -2510,6 +2444,8 @@ fn wrapped_folder_trust_is_accepted_without_including_dialog_prose() {
         "create",
         env.path("team").to_str().unwrap(),
         folder.to_str().unwrap(),
+        "--name",
+        "demo",
     ]);
     assert!(out.status.success(), "{}", stdout(&out));
     assert!(
