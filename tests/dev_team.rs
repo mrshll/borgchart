@@ -254,9 +254,9 @@ fn includes_of(file: &Path) -> Vec<String> {
         })
         .collect()
 }
-/// Includes resolve, don't nest, and are used by at least two member files here.
-/// The `solo` include is exempt because other catalogs reuse it.
-/// Every dev-team member, the lead included, gets the common rules.
+/// Includes resolve, don't nest, and each is shared: text used by one
+/// member file belongs in that file. Every dev-team member, the lead
+/// included, gets the common rules.
 #[test]
 fn includes_resolve_and_are_shared() {
     let mut files = member_files("dev-team");
@@ -288,10 +288,7 @@ fn includes_resolve_and_are_shared() {
         "{uses:?}"
     );
     for (stem, n) in &uses {
-        assert!(
-            *n >= 2 || stem == "solo",
-            "includes/{stem}.md is used by {n} member file"
-        );
+        assert!(*n >= 2, "includes/{stem}.md is used by {n} member file");
     }
     // The design panel's one member file stands alone.
     for file in member_files("dev-design-team") {
