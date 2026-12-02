@@ -2,3 +2,8 @@
 - name: nightly
   run: [gh, run, list, --event, schedule, --status, completed, --limit, "1", --json, "workflowName,conclusion", --jq, '.[] | "\(.workflowName) \(.conclusion)"']
   every_minutes: 60
+
+# Save each available vendor's subscription usage once an hour.
+- name: seat-history
+  run: [brg-seat, record]
+  every_minutes: 60

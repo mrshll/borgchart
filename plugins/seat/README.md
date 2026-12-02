@@ -56,6 +56,16 @@ Readings are cached in `$XDG_CACHE_HOME/borgchart/seat-v2` (or `~/.cache/borgcha
 - The cache holds normalized quota figures and the newest visible Codex slug for each recognized tier.
 - The cache is disposable. Clear it when no check is running.
 
+## History
+
+The engineering timer runs `brg-seat record` hourly. Each successful reading appends one JSON line with a UTC timestamp, the vendor, and each window's key, scope, percent used and reset time. Unavailable vendors are skipped. With both vendors available, history grows by about two lines an hour per running engineering timer.
+
+The file is private (0600) under brg's state directory at `seat/history.jsonl`. To read percent used over time, with the vendor and window on each row:
+
+```sh
+jq -r '. as $r | .windows[] | [$r.timestamp, $r.vendor, .key, .used_percent] | @tsv' "${BORGCHART_STATE_HOME:-${XDG_STATE_HOME:-$HOME/.local/state}/borgchart}/seat/history.jsonl"
+```
+
 ## Limits
 
 - **Account switches.** A reading is tied to the CLI's identity and the metadata of its credential and settings files. If those change during a check (a token refresh does this), the answer is wait, and the next check starts fresh. A switch that changes only a keychain entry isn't visible, so the previous account's reading can be reused for up to 120 seconds.

@@ -38,9 +38,9 @@ fn checked(file: &File, directory: bool) -> io::Result<()> {
     }
     Ok(())
 }
-struct Directory(File);
+pub(super) struct Directory(File);
 impl Directory {
-    fn open(path: &Path) -> io::Result<Self> {
+    pub(super) fn open(path: &Path) -> io::Result<Self> {
         if !path.is_absolute()
             || path
                 .components()
@@ -88,7 +88,7 @@ impl Directory {
         }
         Ok(Self(parent))
     }
-    fn file(&self, name: &str, flags: OFlags) -> io::Result<File> {
+    pub(super) fn file(&self, name: &str, flags: OFlags) -> io::Result<File> {
         if name.is_empty() || name.contains('/') || matches!(name, "." | "..") {
             return Err(unsafe_path());
         }
