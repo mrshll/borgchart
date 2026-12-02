@@ -1,10 +1,11 @@
-.PHONY: help build check test fmt lint clean install upgrade
+.PHONY: help build check test fmt lint clean install up upgrade
 PREFIX ?= $(HOME)/.local/share
 BINDIR ?= $(HOME)/.local/bin
 
 help:
 	@echo 'build: release binaries; install: build, copy binaries, link into BINDIR'
-	@echo 'upgrade: build, hold secrets, collect handovers, stop trees, install, start fresh (TIMEOUT=1800; FORCE=1 skips handover and working check; DRY_RUN=1 previews)'
+	@echo 'up: install this checkout as it is (no pull or CI check), bring running trees in line without stopping members (DRY_RUN=1 previews)'
+	@echo 'upgrade: build, hold secrets, collect handovers, stop every running tree, install and start fresh for changed role text (TIMEOUT=1800; FORCE=1 skips handover and working check; DRY_RUN=1 previews)'
 	@echo 'check: quick checks; test: full checks; lint: clippy'
 	@echo 'fmt: format Rust; clean: remove build artifacts'
 
@@ -25,6 +26,9 @@ lint:
 
 clean:
 	cargo clean
+
+up:
+	+@MAKE="$(MAKE_COMMAND)" BRG="$(or $(BRG),brg)" PREFIX="$(PREFIX)" DRY_RUN="$(DRY_RUN)" "$(abspath $(dir $(lastword $(MAKEFILE_LIST))))/tools/upgrade" up
 
 upgrade:
 	@MAKE="$(MAKE_COMMAND)" BRG="$(or $(BRG),brg)" TIMEOUT="$(TIMEOUT)" FORCE="$(FORCE)" DRY_RUN="$(DRY_RUN)" "$(abspath $(dir $(lastword $(MAKEFILE_LIST))))/tools/upgrade"
