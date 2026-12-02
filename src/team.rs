@@ -901,7 +901,7 @@ fn load_plugin(
                 None => report.error(
                     Some(team_file),
                     at(format!(
-                        "env `{name}`: give a plain value, leave it empty, or use {{secret: REGISTERED_NAME}} with a valid env name"
+                        "env `{name}`: give a plain value, leave it empty, or use {{secret: REGISTERED_NAME}}. The alias allows only the `secret` key, and REGISTERED_NAME must match `[A-Z_][A-Z0-9_]*`"
                     )),
                 ),
             },

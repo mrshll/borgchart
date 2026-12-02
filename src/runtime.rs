@@ -712,7 +712,7 @@ fn start_members(
                 env.extend(
                     plugin
                         .secrets()
-                        .map(|(env, name)| (env.clone(), values[name].clone())),
+                        .map(|(var, registered)| (var.clone(), values[registered].clone())),
                 );
                 let body = serde_json::to_vec(&PluginEnv { env }).unwrap();
                 settings.insert(name.clone(), body);
@@ -1589,7 +1589,9 @@ fn plugin_settings_change(
     let settings = plugin_settings(state, name);
     v.team.plugins[name]
         .secrets()
-        .any(|(env, name)| settings.as_ref().and_then(|s| s.env.get(env)) != values.get(name))
+        .any(|(var, registered)| {
+            settings.as_ref().and_then(|s| s.env.get(var)) != values.get(registered)
+        })
         .then_some(settings.map_or("settings missing or corrupt", |_| "secret values changed"))
 }
 

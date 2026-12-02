@@ -434,6 +434,39 @@ fn member_can_start_approved_child_but_cannot_change_secret_recipient() {
 }
 
 #[test]
+fn member_cannot_reuse_another_templates_secret_approval() {
+    let env = setup();
+    let template = |token| {
+        format!(
+            "{TEAM}\nplugins:\n  pager:\n    process: [sleep, '60']\n    env: {{PAGER_TOKEN: {{secret: {token}}}}}\n"
+        )
+    };
+    env.write(TEMPLATE, &template("ROOT_TOKEN"));
+    declare_child(&env, "dev");
+    let file = "templates/dev/template.yaml";
+    env.write(file, &template("DEV_TOKEN"));
+    env.checkout("work/a");
+    add(&env, "ROOT_TOKEN", b"fake-root-token");
+    add(&env, "DEV_TOKEN", b"fake-dev-token");
+    start(&env);
+    let first = child(&env, "dev", "first");
+    env.ok(&["up", &first]);
+    assert!(!pid(&env, ROOT, "_pager").is_empty());
+    assert!(!pid(&env, &first, "_pager").is_empty());
+    env.ok(&["stop", &first]);
+
+    env.write(file, &template("ROOT_TOKEN"));
+    let out = as_lead(&env, &["up", &first]).output().unwrap();
+    assert!(
+        !out.status.success()
+            && both(&out).contains(&format!("ask the owner to run brg up {first}")),
+        "{}",
+        both(&out)
+    );
+    assert!(pid(&env, &first, "_pager").is_empty());
+}
+
+#[test]
 fn rotation_restarts_only_the_plugin_whose_value_changed() {
     let env = setup();
     // Launch once per value without putting the value in the declaration.

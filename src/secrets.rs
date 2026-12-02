@@ -28,7 +28,13 @@ fn digests(v: &Validated) -> impl Iterator<Item = String> {
         .plugins
         .values()
         .filter(|p| p.secrets().next().is_some())
-        .map(|p| fingerprint::plugin(v, &p.name))
+        .map(|p| {
+            format!(
+                "{} {}",
+                v.team.dir.display(),
+                fingerprint::plugin(v, &p.name)
+            )
+        })
 }
 
 pub(crate) fn remove(id: &str, _lock: &Lock) -> Result<bool, String> {
