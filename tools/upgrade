@@ -57,16 +57,6 @@ def live(row: dict[str, Any]) -> bool:
     )
 
 
-def secret_teams(rows: list[dict[str, Any]], trees: list[str]) -> list[str]:
-    teams = dict.fromkeys(trees)
-    for row in rows:
-        if row["team"].split("/")[0] in trees and (
-            live(row) or (row["kind"] == "plugin" and row["state"] == "alive")
-        ):
-            teams[row["team"]] = None
-    return list(teams)
-
-
 def check_secrets(trees: list[str]) -> bool:
     found_missing = False
     for tree in trees:
@@ -243,7 +233,6 @@ def upgrade(dry_run: bool) -> int:
     rows = data(run("status", "--json"))
     members, leads = running_members(rows)
     trees = list(members)
-    teams = secret_teams(rows, trees)
     if not force:
         missing = [tree for tree in trees if tree not in leads]
         for tree in missing:
@@ -303,10 +292,7 @@ def upgrade(dry_run: bool) -> int:
             say("summary: nothing stopped or installed")
             return 1
         time.sleep(min(2, remaining))
-    new_live_roots = {
-        team.split("/")[0] for team in secret_teams(rows, trees) if team not in teams
-    }
-    if not check_secrets([tree for tree in trees if tree in new_live_roots]):
+    if not check_secrets(trees):
         return 1
     stopped = []
     for tree in trees:

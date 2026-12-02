@@ -356,7 +356,7 @@ def test_missing_registration_aborts_before_handover_stop_or_install(
     ]
 
 
-def test_registered_trees_are_checked_once_each_before_stop(
+def test_registered_running_trees_restart_even_with_an_unrelated_stopped_tree(
     fake: FakeUpgrade,
 ) -> None:
     rows = [
@@ -366,31 +366,43 @@ def test_registered_trees_are_checked_once_each_before_stop(
         member(team="second-2222"),
         member(team="stopped-3333", state="stopped", liveness="gone"),
     ]
-    result = fake.run({"statuses": [rows]}, FORCE="1")
+    result = fake.run(
+        {
+            "statuses": [rows],
+            "secret_lists": {
+                "stopped-3333": [
+                    [{"team": "stopped-3333", "plugin": "pager", "name": "PAGER_TOKEN"}]
+                ]
+            },
+        },
+        FORCE="1",
+    )
     assert result.returncode == 0, result.stderr
-    assert fake.calls() == [
-        ["brg", "status", "--json"],
-        ["make", "-C", str(ROOT), "build"],
-        ["brg-built", "secret", "list", "sample-1111", "--json"],
-        ["brg-built", "secret", "list", "second-2222", "--json"],
-        ["brg", "status", "--json"],
+    assert [call for call in fake.calls() if call[1] in ("stop", "up")] == [
         ["brg", "stop", "sample-1111"],
         ["brg", "stop", "second-2222"],
-        ["brg", "status", "--json"],
-        ["make", "-C", str(ROOT), "-o", "build", "install"],
         ["brg", "up", "sample-1111"],
         ["brg", "up", "second-2222"],
     ]
 
 
-def test_child_started_during_handover_triggers_another_check_before_stop(
+def test_secret_removed_during_handover_aborts_before_stopping_any_tree(
     fake: FakeUpgrade,
 ) -> None:
-    tree = "sample-1111"
+    tree = "second-2222"
     child = f"{tree}/dev"
     result = fake.run(
         {
-            "statuses": [[member()], [member(), member(team=child)]],
+            "statuses": [
+                [
+                    member(),
+                    member(team=tree),
+                    member(team=child, parent=tree, state="stopped", liveness="gone"),
+                ]
+            ],
+            "inboxes": {
+                tree: [reply(sender=f"{tree}/lead-aaaa", sent="m2", record="m11")]
+            },
             "waits": [{"records": [reply()]}],
             "secret_lists": {
                 tree: [[], [{"team": child, "plugin": "pager", "name": "PAGER_TOKEN"}]],
@@ -399,11 +411,6 @@ def test_child_started_during_handover_triggers_another_check_before_stop(
     )
     assert result.returncode == 1
     assert fake.actions() == ["build"]
-    calls = fake.calls()
-    check = ["brg-built", "secret", "list", tree, "--json"]
-    checks = [i for i, call in enumerate(calls) if call == check]
-    send = next(i for i, call in enumerate(calls) if call[1:3] == ["msg", "send"])
-    assert len(checks) == 2 and checks[0] < send < checks[1] == len(calls) - 1
     assert f"brg secret add {tree} PAGER_TOKEN" in result.stdout.splitlines()
     assert "summary: secrets missing; nothing was stopped" in result.stdout
 

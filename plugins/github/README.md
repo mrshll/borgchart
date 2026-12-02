@@ -36,8 +36,8 @@ or newlines. User wildcards are refused. The poller reads from its working
 directory, the template folder, so run `brg-github` from PATH, as shipped. A
 non-empty template list overrides `github.repositories`; health says so. The
 lists are never combined. An absent entry or key, or a blank string (`""`),
-uses the section's list. `GITHUB_REPOSITORIES:` without a value is an
-error: brg reads the start environment, which the poller ignores. Invalid
+uses the section's list. `GITHUB_REPOSITORIES:` without a value declares a
+registered secret. Give the repository list as a value. Invalid
 lists stop discovery, even an ignored one. With neither list, health is ok
 `no repositories listed` and no GitHub call is made. Engineering ships a
 commented example. Move any list from `github-repositories.yaml` here and
