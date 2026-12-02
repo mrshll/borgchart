@@ -599,8 +599,6 @@ pub fn parse_model(value: &str) -> Result<Model, String> {
     }
 }
 
-/// Load and check a template directory. Problems go into `report`; a template is
-/// returned only when there were no errors.
 pub(crate) fn plugin_secret_names(dir: &Path) -> Result<Vec<(String, String)>, String> {
     let file = dir.join(TEAM_FILE);
     let raw: TeamFileRaw = read_text(&file)
@@ -618,6 +616,8 @@ pub(crate) fn plugin_secret_names(dir: &Path) -> Result<Vec<(String, String)>, S
         .collect())
 }
 
+/// Load and check a template directory. Problems go into `report`; a template is
+/// returned only when there were no errors.
 pub fn load(dir: &Path, report: &mut Report) -> Option<Team> {
     let config = crate::config::load(report)?;
     load_with(dir, &config.teams, None, report)

@@ -74,7 +74,7 @@ fn top_level_help_groups_one_line_summaries_and_leaves_details_to_commands() {
             1,
             "{text}"
         );
-        for name in ["templates", "secrets", "destroy"] {
+        for name in ["templates", "secret", "destroy"] {
             assert!(commands.contains(&name), "missing {name}: {text}");
         }
         let long: Vec<_> = text.lines().filter(|l| l.chars().count() > 80).collect();

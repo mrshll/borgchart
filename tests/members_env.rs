@@ -1,5 +1,5 @@
 //! What members are started with and who may act on a team: writable
-//! folders by posture, API keys and secrets, `brg secrets`, the notes
+//! folders by posture, API keys and plugin secrets, the notes
 //! `create` prints about a folder's project settings, and team
 //! selection for bus commands.
 //!
@@ -272,13 +272,16 @@ fn with_pager(env: &Env) {
     fs::write(&script, "#!/bin/sh\necho ok\n").unwrap();
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    common::register_secret(
+        env.cmd(&["secret", "add", "oncall-demo", "PAGER_TOKEN"]),
+        PAGER,
+    );
 }
 
 fn keyed(env: &Env, args: &[&str]) -> Output {
     env.cmd(args)
         .env("ANTHROPIC_API_KEY", ANTHROPIC)
         .env("OPENAI_API_KEY", OPENAI)
-        .env("PAGER_TOKEN", PAGER)
         .output()
         .unwrap()
 }
@@ -314,7 +317,10 @@ fn login_passes_no_key_and_api_key_only_the_members_own() {
         let env = Env::new();
         with_pager(&env);
         env.config(&format!("auth: {auth}\n"));
-        let out = keyed(&env, &["create", "oncall", &env.folder("work/a")]);
+        let out = keyed(
+            &env,
+            &["create", "oncall", &env.folder("work/a"), "--name", "demo"],
+        );
         assert!(out.status.success(), "{}", both(&out));
         for v in [ANTHROPIC, OPENAI, PAGER] {
             assert!(!both(&out).contains(v), "create printed a value");
@@ -342,8 +348,7 @@ fn login_passes_no_key_and_api_key_only_the_members_own() {
         for e in [lead, helper] {
             assert!(!e.to_string().contains(PAGER), "{e}");
         }
-        // Nothing prints a value, and only the plugin's 0600 file holds its
-        // secret while the team runs.
+        // Only the private store and plugin settings hold the secret.
         assert!(!both(&out).contains(ANTHROPIC) && !both(&out).contains(OPENAI));
         let status = both(&env.ok(&["status", &a, "--json"]));
         for v in [ANTHROPIC, OPENAI, PAGER] {
@@ -356,39 +361,23 @@ fn login_passes_no_key_and_api_key_only_the_members_own() {
                 path.display()
             );
             if text.contains(PAGER) {
-                assert!(path.ends_with("secrets/pager.json"), "{}", path.display());
+                assert!(
+                    path.ends_with("secrets/pager.json")
+                        || path.ends_with("secrets/oncall-demo.json"),
+                    "{}",
+                    path.display()
+                );
             }
         }
         env.ok(&["stop", &a]);
         for (path, text) in every_file(&env) {
-            assert!(!text.contains(PAGER), "{} kept the secret", path.display());
+            assert!(
+                !text.contains(PAGER) || path.ends_with("secrets/oncall-demo.json"),
+                "{} kept the secret",
+                path.display()
+            );
         }
     }
-}
-
-#[test]
-fn brg_secrets_lists_the_names_and_whether_each_is_set() {
-    let env = Env::new();
-    with_pager(&env);
-    let before = every_file(&env).len();
-    let out = env.ok(&["secrets", "oncall"]);
-    let text = stdout(&out);
-    assert!(text.contains("pager: PAGER_TOKEN"), "{text}");
-    assert!(text.contains("not set"), "{text}");
-    assert!(
-        !text.contains("PAGER_ROOM"),
-        "plain values aren't secrets: {text}"
-    );
-    let out = keyed(&env, &["secrets", "oncall", "--json"]);
-    assert!(out.status.success(), "{}", both(&out));
-    assert!(!both(&out).contains(PAGER), "{}", both(&out));
-    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(
-        v["secrets"],
-        json!([{"plugin": "pager", "name": "PAGER_TOKEN", "source": "environment", "set": true}])
-    );
-    assert_eq!(every_file(&env).len(), before, "nothing written");
-    assert!(!env.path("state").exists());
 }
 
 // --- Project settings in the folder ---
@@ -584,7 +573,10 @@ fn plugin_actions_preserve_and_fence_the_launch_incarnation() {
     with_pager(&env);
     fs::write(env.path("templates/oncall/plugins/pager/pager"),
         "#!/bin/sh\nif [ \"${1-}\" = send ]; then exec \"$BORGCHART_BIN\" msg send external:ops hello --json; fi\nprintf '%s\\n' \"$BORGCHART_TEAM\" \"$BORGCHART_MEMBER\" \"$BORGCHART_INCARNATION\"\n").unwrap();
-    let out = keyed(&env, &["create", "oncall", &env.folder("work/a")]);
+    let out = keyed(
+        &env,
+        &["create", "oncall", &env.folder("work/a"), "--name", "demo"],
+    );
     assert!(out.status.success(), "{}", both(&out));
     let instance = first_word(&stdout(&out));
     let lead = env.member(&instance, "lead");

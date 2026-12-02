@@ -78,7 +78,15 @@ impl Env {
         }
         fs::create_dir_all(env.path("work")).unwrap();
         env.write("config.yaml", "schema: 1\n");
+        env.register();
         env
+    }
+
+    fn register(&self) {
+        common::register_secret(
+            self.brg_cmd(&["secret", "add", "oncall-demo", "PAGER_TOKEN"]),
+            SECRET,
+        );
     }
 
     fn path(&self, rel: &str) -> PathBuf {
@@ -119,7 +127,6 @@ impl Env {
             .env("LANG", "C.UTF-8")
             .env("BORGCHART_STATE_HOME", self.path("state"))
             .env("BORGCHART_CONFIG", self.path("config.yaml"))
-            .env("PAGER_TOKEN", SECRET)
             .current_dir(self.path("oncall"))
             .args(self.translate(args));
         self.tmux.brg_env(&mut cmd, &self.socket);
@@ -199,6 +206,8 @@ impl Env {
                         "create".to_string(),
                         self.path("oncall").display().to_string(),
                         self.path("work").display().to_string(),
+                        "--name".to_string(),
+                        "demo".to_string(),
                     ];
                     v.extend(own(rest));
                     v
@@ -426,31 +435,26 @@ fn assert_unchanged(before: &BTreeMap<PathBuf, Vec<u8>>, after: &BTreeMap<PathBu
 }
 
 #[test]
-fn missing_values_write_nothing() {
+fn missing_values_do_not_register_a_team_or_modify_an_existing_start() {
     for bus in [false, true] {
         let env = Env::new(bus);
-        let out = env
-            .brg_cmd(&["up"])
-            .env_remove("PAGER_TOKEN")
-            .output()
-            .unwrap();
+        env.ok(&["secret", "rm", "oncall-demo", "PAGER_TOKEN"]);
+        let before = env.snapshot();
+        let out = env.brg(&["up"]);
         assert_eq!(out.status.code(), Some(1), "{}", both(&out));
-        assert!(both(&out).contains("pager: PAGER_TOKEN"), "{}", both(&out));
         assert!(
-            env.snapshot().is_empty() && !env.path("state").exists(),
-            "a refused first start wrote {:?}",
-            env.snapshot().keys().collect::<Vec<_>>()
+            both(&out)
+                .lines()
+                .any(|line| line == "brg secret add oncall-demo PAGER_TOKEN")
         );
+        assert_unchanged(&before, &env.snapshot());
 
-        // A later fresh start, refused the same way, changes nothing either.
+        env.register();
         env.up();
         env.ok(&["stop"]);
+        env.ok(&["secret", "rm", "oncall-demo", "PAGER_TOKEN"]);
         let before = env.snapshot();
-        let out = env
-            .brg_cmd(&["up"])
-            .env_remove("PAGER_TOKEN")
-            .output()
-            .unwrap();
+        let out = env.brg(&["up"]);
         assert_eq!(out.status.code(), Some(1), "{}", both(&out));
         assert_unchanged(&before, &env.snapshot());
         assert_eq!(env.tmux(&["list-sessions"]), "");
@@ -1930,6 +1934,7 @@ fn a_running_team_is_reached_by_its_recorded_server() {
 #[test]
 fn up_refuses_a_relative_tmux_directory() {
     let env = Env::new(true);
+    let before = env.snapshot();
     let out = env
         .brg_cmd(&["up"])
         .env("BORGCHART_TMUX_TMPDIR", "tmux")
@@ -1941,7 +1946,7 @@ fn up_refuses_a_relative_tmux_directory() {
         "{}",
         both(&out)
     );
-    assert!(env.snapshot().is_empty(), "{:?}", env.snapshot().keys());
+    assert_unchanged(&before, &env.snapshot());
     assert!(sockets(&env).is_empty());
 }
 

@@ -470,7 +470,9 @@ pub fn create(
     } else {
         let suffix = new_suffix(|s| {
             let id = format!("{team}-{s}");
-            registry.issued_team_id(&id) || registry.instances.contains_key(&id)
+            registry.issued_team_id(&id)
+                || registry.instances.contains_key(&id)
+                || registry.issued.values().any(|names| names.contains(s))
         })?;
         (format!("{team}-{suffix}"), suffix)
     };

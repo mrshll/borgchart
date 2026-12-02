@@ -4,7 +4,6 @@ mod common;
 mod team_env;
 
 use std::fs;
-use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
@@ -31,19 +30,8 @@ fn edit(env: &Env, file: &str, change: impl FnOnce(String) -> String) {
     env.write(file, &change(fs::read_to_string(env.path(file)).unwrap()));
 }
 
-fn pipe(mut command: Command, value: &[u8]) -> Output {
-    let mut child = command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let _ = child.stdin.take().unwrap().write_all(value);
-    child.wait_with_output().unwrap()
-}
-
 fn add(env: &Env, name: &str, value: &[u8]) -> Output {
-    let out = pipe(env.cmd(&["secret", "add", ROOT, name]), value);
+    let out = common::pipe_input(env.cmd(&["secret", "add", ROOT, name]), value);
     assert!(out.status.success(), "{}", both(&out));
     private(&out);
     out
@@ -165,14 +153,11 @@ fn registered_value_reaches_plugin_after_create_and_restart() {
 #[test]
 fn add_refuses_terminal_empty_oversized_and_invalid_input() {
     let env = setup();
-    let terminal = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open("/dev/ptmx")
-        .unwrap();
+    use rustix::fs::{Mode, OFlags, open};
+    let terminal = open("/dev/ptmx", OFlags::RDWR | OFlags::NONBLOCK, Mode::empty()).unwrap();
     let out = env
         .cmd(&["secret", "add", ROOT, NAME])
-        .stdin(Stdio::from(terminal))
+        .stdin(Stdio::from(fs::File::from(terminal)))
         .output()
         .unwrap();
     assert!(!out.status.success(), "{}", both(&out));
@@ -184,7 +169,7 @@ fn add_refuses_terminal_empty_oversized_and_invalid_input() {
         (ROOT, "lowercase", VALUE.as_bytes()),
         ("parent/child", NAME, VALUE.as_bytes()),
     ] {
-        let out = pipe(env.cmd(&["secret", "add", tree, name]), input);
+        let out = common::pipe_input(env.cmd(&["secret", "add", tree, name]), input);
         assert!(!out.status.success(), "{}", both(&out));
         private(&out);
         assert!(!both(&out).contains("65537"));
@@ -205,24 +190,84 @@ fn missing_names_refuse_create_and_up_before_any_windows_start() {
         s.replace("PAGER_TOKEN: ,", "PAGER_TOKEN: , BACKUP_TOKEN: ,")
     });
     refuses_missing(&env.brg(&["up", ROOT]), &["BACKUP_TOKEN"]);
+    let lead = env.member(ROOT, "lead");
+    refuses_missing(
+        &env.brg(&["start", &format!("{ROOT}/{lead}")]),
+        &["BACKUP_TOKEN"],
+    );
+    refuses_missing(
+        &env.brg(&["create", &format!("{ROOT}/helper")]),
+        &["BACKUP_TOKEN"],
+    );
+    assert_eq!(env.state_of(ROOT, "helper"), "not created (start: false)");
     assert!(pid(&env, ROOT, "_pager").is_empty());
-    assert!(pid(&env, ROOT, &env.member(ROOT, "lead")).is_empty());
+    assert!(pid(&env, ROOT, lead.rsplit('/').next().unwrap()).is_empty());
+}
+
+#[test]
+fn an_unnamed_create_prints_a_retry_that_uses_the_id_from_its_add_line() {
+    let env = setup();
+    let folder = env.path("work/a");
+    let refused = || {
+        let out = env
+            .cmd(&["create", "oncall", folder.to_str().unwrap()])
+            .env("BORGCHART_SUFFIX_SEED", "7")
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{}", both(&out));
+        both(&out)
+    };
+    let proposed_id = |output: &str| {
+        output
+            .lines()
+            .find_map(|line| {
+                line.strip_prefix("brg secret add ")?
+                    .strip_suffix(" PAGER_TOKEN")
+            })
+            .unwrap()
+            .to_owned()
+    };
+    let first = proposed_id(&refused());
+    env.team("templates/other");
+    env.ok(&[
+        "create",
+        "other",
+        env.path("work/b").to_str().unwrap(),
+        "--name",
+        first.strip_prefix("oncall-").unwrap(),
+    ]);
+    let output = refused();
+    let tree = proposed_id(&output);
+    let suffix = tree.strip_prefix("oncall-").unwrap();
+    let retry = format!("brg create oncall {} --name {suffix}", folder.display());
+    assert!(output.lines().any(|line| line == retry), "{output}");
+    common::register_secret(env.cmd(&["secret", "add", &tree, NAME]), VALUE);
+    let out = env.ok(&[
+        "create",
+        "oncall",
+        folder.to_str().unwrap(),
+        "--name",
+        suffix,
+    ]);
+    assert!(stdout(&out).starts_with(&tree), "{}", both(&out));
 }
 
 #[test]
 fn a_failed_create_preserves_the_registration() {
     let env = setup();
     add(&env, NAME, VALUE.as_bytes());
-    edit(&env, TEMPLATE, |s| {
-        s.replace("PAGER_TOKEN: ,", "PAGER_TOKEN: , BACKUP_TOKEN: ,")
-    });
-    refuses_missing(&create(&env).output().unwrap(), &["BACKUP_TOKEN"]);
-    add(&env, "BACKUP_TOKEN", b"fake-backup");
-    start(&env);
-    env.wait_for(
-        "plugin received the registration made before failure",
-        || env.path("home/pager-ready").exists(),
-    );
+    let long = env.path(&"x".repeat(120));
+    fs::create_dir(&long).unwrap();
+    let out = create(&env)
+        .env("BORGCHART_TMUX_TMPDIR", long)
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{}", both(&out));
+    assert_eq!(env.registry()["teams"], json!({}));
+    assert!(!env.path(&format!("state/{ROOT}")).exists());
+    let listed = env.ok(&["secret", "list", ROOT]);
+    assert!(stdout(&listed).lines().any(|line| line == NAME));
+    env.tmux.clear_refused();
 }
 
 #[test]
@@ -259,7 +304,7 @@ fn member_cannot_add_or_remove_tree_secrets() {
     let env = setup();
     add(&env, NAME, VALUE.as_bytes());
     start(&env);
-    let out = pipe(
+    let out = common::pipe_input(
         as_lead(&env, &["secret", "add", ROOT, NAME]),
         ROTATED.as_bytes(),
     );
@@ -303,6 +348,9 @@ fn member_can_start_approved_child_but_cannot_change_secret_recipient() {
         assert!(pid(&env, &second, "_alternate").is_empty());
     }
     env.write(file, &approved);
+    env.ok(&["secret", "rm", ROOT, NAME]);
+    refuses_missing(&as_lead(&env, &["up", &second]).output().unwrap(), &[NAME]);
+    add(&env, NAME, VALUE.as_bytes());
     let out = as_lead(&env, &["up", &second]).output().unwrap();
     assert!(out.status.success(), "{}", both(&out));
     env.wait_for("second child received the secret", || {
@@ -379,6 +427,24 @@ fn corrupt_store_refuses_start_until_value_is_registered_again() {
     add(&env, NAME, VALUE.as_bytes());
     env.ok(&["up", ROOT]);
     assert!(!pid(&env, ROOT, "_pager").is_empty());
+}
+
+#[test]
+fn missing_child_secret_refuses_tree_restore_before_the_parent_starts() {
+    let env = setup();
+    declare_child(&env, "dev");
+    env.checkout("work/a");
+    add(&env, NAME, VALUE.as_bytes());
+    start(&env);
+    let child = child(&env, "dev", "first");
+    env.ok(&["up", &child]);
+    env.ok(&["stop", ROOT]);
+    edit(&env, "templates/dev/template.yaml", |s| {
+        s.replace("PAGER_TOKEN:", "NEW_TOKEN:")
+    });
+    refuses_missing(&env.brg(&["up", ROOT]), &["NEW_TOKEN"]);
+    assert!(pid(&env, ROOT, "_pager").is_empty());
+    assert!(pid(&env, &child, "_pager").is_empty());
 }
 
 #[test]

@@ -718,13 +718,12 @@ fn plugin_env_takes_plain_values_and_secrets() {
 }
 
 #[test]
-fn missing_secret_names_warn() {
+fn a_registered_secret_declaration_does_not_require_environment_at_validation() {
     let f = Fixture::new();
     let (report, validated) = f.run();
     assert!(validated.is_some(), "{}", errors(&report));
     let w = warnings(&report);
-    assert!(w.contains("SLACK_BOT_TOKEN"), "{w}");
-    assert!(!w.contains("SLACK_CHANNEL_ID"), "{w}");
+    assert!(!w.contains("SLACK_BOT_TOKEN"), "{w}");
 }
 
 #[test]

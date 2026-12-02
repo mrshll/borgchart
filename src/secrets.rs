@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::names::{is_valid_env_name, is_valid_member_id};
+use crate::registry::Lock;
 use crate::{address, fingerprint, registry, runtime, state, team, validate::Validated};
 
 #[derive(Default, Deserialize, Serialize)]
@@ -19,12 +20,18 @@ fn root(id: &str) -> &str {
 }
 
 fn path(id: &str) -> PathBuf {
-    state::state_home()
-        .join("secrets")
-        .join(format!("{}.json", root(id)))
+    state::state_home().join(format!("secrets/{}.json", root(id)))
 }
 
-pub(crate) fn remove(id: &str, _lock: &registry::Lock) -> Result<(), String> {
+fn digests(v: &Validated) -> impl Iterator<Item = String> {
+    v.team
+        .plugins
+        .values()
+        .filter(|p| p.secrets().next().is_some())
+        .map(|p| fingerprint::plugin(v, &p.name))
+}
+
+pub(crate) fn remove(id: &str, _lock: &Lock) -> Result<(), String> {
     state::remove_if_exists(&path(id)).map_err(|e| format!("cannot remove registered secrets: {e}"))
 }
 
@@ -40,18 +47,20 @@ impl Store {
             .unwrap_or_default()
     }
 
-    fn save(&self, id: &str, _lock: &registry::Lock) -> Result<(), String> {
+    fn save(&self, id: &str, _lock: &Lock) -> Result<(), String> {
         state::write_private(&path(id), &serde_json::to_vec(self).unwrap())
             .map_err(|e| format!("cannot write registered secrets: {e}"))
     }
 
-    pub(crate) fn check(&self, id: &str, v: &Validated) -> Result<(), String> {
+    pub(crate) fn checked(id: &str, v: &Validated, children: &[String]) -> Result<Self, String> {
+        let store = Self::load(id);
         let missing: BTreeSet<_> = v
             .team
             .plugins
             .values()
             .flat_map(team::Plugin::secrets)
-            .filter(|name| !self.values.contains_key(*name))
+            .chain(children)
+            .filter(|name| !store.values.contains_key(*name))
             .collect();
         if !missing.is_empty() {
             let mut error = "register missing plugin secrets; nothing was started".to_owned();
@@ -60,32 +69,16 @@ impl Store {
             }
             return Err(error);
         }
-        if !owner_shell()
-            && v.team.plugins.values().any(|p| {
-                p.secrets().next().is_some()
-                    && !self.approved.contains(&fingerprint::plugin(v, &p.name))
-            })
-        {
+        if !owner_shell() && digests(v).any(|digest| !store.approved.contains(&digest)) {
             return Err(format!("ask the owner to run brg up {id}"));
         }
-        Ok(())
+        Ok(store)
     }
 
-    pub(crate) fn approve(
-        mut self,
-        id: &str,
-        v: &Validated,
-        lock: &registry::Lock,
-    ) -> Result<(), String> {
+    pub(crate) fn approve(mut self, id: &str, v: &Validated, lock: &Lock) -> Result<(), String> {
         let before = self.approved.len();
         if owner_shell() {
-            self.approved.extend(
-                v.team
-                    .plugins
-                    .values()
-                    .filter(|p| p.secrets().next().is_some())
-                    .map(|p| fingerprint::plugin(v, &p.name)),
-            );
+            self.approved.extend(digests(v));
         }
         if self.approved.len() != before {
             self.save(id, lock)?;
@@ -97,22 +90,32 @@ impl Store {
 #[derive(clap::Subcommand)]
 pub(crate) enum Command {
     /// Register or replace a value from standard input (owner only).
-    Add { tree: String, name: String },
+    Add(Entry),
     /// List registered and missing names for the tree.
     List {
+        /// The root team ID.
         tree: String,
+        /// Print registered and missing names as JSON.
         #[arg(long)]
         json: bool,
     },
     /// Remove a registered value (owner only).
-    Rm { tree: String, name: String },
+    Rm(Entry),
+}
+
+#[derive(clap::Args)]
+pub(crate) struct Entry {
+    /// The root team ID.
+    tree: String,
+    /// The environment variable name.
+    name: String,
 }
 
 impl Command {
     pub(crate) fn run(self) -> Result<(), String> {
-        let (tree, name, add) = match self {
-            Self::Add { tree, name } => (tree, name, true),
-            Self::Rm { tree, name } => (tree, name, false),
+        let (Entry { tree, name }, add) = match self {
+            Self::Add(entry) => (entry, true),
+            Self::Rm(entry) => (entry, false),
             Self::List { tree, json } => return list(&tree, json),
         };
         if !owner_shell() {
@@ -131,10 +134,14 @@ impl Command {
         }
         store.save(&tree, &lock)?;
         if add {
-            let hint = if address::instance(&tree)
-                .as_ref()
-                .is_ok_and(runtime::is_running)
-            {
+            let running = lock
+                .load()
+                .into_iter()
+                .flat_map(|registry| registry.instances.into_keys())
+                .filter(|id| root(id) == tree)
+                .filter_map(|id| address::instance(&id).ok())
+                .any(|inst| runtime::is_running(&inst));
+            let hint = if running {
                 format!("; run brg up {tree} to restart the plugins that use it")
             } else {
                 String::new()
@@ -175,10 +182,8 @@ fn list(tree: &str, json: bool) -> Result<(), String> {
     }
     let store = Store::load(tree);
     let registered: Vec<_> = store.values.keys().collect();
-    if !json {
-        for name in &registered {
-            println!("{name}");
-        }
+    for name in registered.iter().filter(|_| !json) {
+        println!("{name}");
     }
     let mut missing = Vec::new();
     for id in registry::load()?

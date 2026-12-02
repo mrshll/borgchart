@@ -699,7 +699,9 @@ fn start_members(
     let mut plugin_changes = BTreeMap::new();
     let mut settings_changes = BTreeMap::new();
     // Plugins: their values (secrets included) go to private files for the shims.
-    if let Some(store) = &secrets {
+    if let Some(store) = &secrets
+        && (fresh || full)
+    {
         let mut settings = BTreeMap::new();
         for (name, plugin) in &v.team.plugins {
             let declaration = fingerprint::plugin(v, name);
@@ -1900,7 +1902,7 @@ pub fn create(team_arg: &str, folder: &str, name: Option<&str>) -> Result<UpOutc
         &utc_now(),
         name,
         |id, suffix| {
-            Store::load(id).check(id, &v).map_err(|error| {
+            Store::checked(id, &v, &[]).map(drop).map_err(|error| {
                 format!(
                     "{error}\nbrg create {} {} --name {suffix}",
                     shell_quote(team_arg),
@@ -2083,7 +2085,9 @@ pub fn create_member(
     crate::nesting::check_not_stopping(&inst)?;
     require_running_for_plugin(|| is_running(&inst))?;
     check_parent_authority(&inst, role, Some(&v), None)?;
-    let secrets = secrets_for_start(&inst, &v, !is_running(&inst))?;
+    let secrets = (!is_running(&inst))
+        .then(|| Store::checked(&inst.id, &v, &[]))
+        .transpose()?;
     let existing = inst.record.members_of(role);
     if existing.len() >= member.max {
         if member.max == 1 && existing.len() == 1 {
@@ -2595,19 +2599,6 @@ enum ChildTeams {
     Skip,
 }
 
-fn secrets_for_start(
-    inst: &Instance,
-    v: &Validated,
-    plugins: bool,
-) -> Result<Option<Store>, String> {
-    if !plugins {
-        return Ok(None);
-    }
-    let store = Store::load(&inst.id);
-    store.check(&inst.id, v)?;
-    Ok(Some(store))
-}
-
 fn start_instance(
     mut inst: Instance,
     member: Option<&str>,
@@ -2662,7 +2653,28 @@ fn start_instance(
     } else {
         check_instance_authority(&inst)?;
     }
-    let secrets = secrets_for_start(&inst, &v, member.is_none() || !is_running(&inst))?;
+    let mut names = Vec::new();
+    if children != ChildTeams::Skip {
+        for copy in crate::nesting::descendants(&inst)?
+            .into_iter()
+            .filter_map(|c| c.instance.ok())
+        {
+            let running = is_running(&copy);
+            let restore = inst
+                .record
+                .copies_running_at_stop
+                .as_ref()
+                .is_some_and(|ids| ids.contains(&copy.id[inst.id.len() + 1..]));
+            if ((!fresh && running) || (fresh && !running && restore))
+                && let Ok(declared) = crate::team::plugin_secret_names(&copy.record.team_dir)
+            {
+                names.extend(declared.into_iter().map(|(_, name)| name));
+            }
+        }
+    }
+    let secrets = (member.is_none() || !is_running(&inst))
+        .then(|| Store::checked(&inst.id, &v, &names))
+        .transpose()?;
     match member {
         Some(id) => start_members(
             lock,
@@ -2754,7 +2766,7 @@ fn start_instance(
                     }
                     Err(error) => {
                         outcome.notes.push(format!(
-                            "{full_id}: {}; bring it up with: brg up {full_id}",
+                            "{full_id}: {}\nbring it up with: brg up {full_id}",
                             error
                                 .replace(" and run the command again; nothing was started", "")
                                 .replace("; run the command again; nothing was started", "")
