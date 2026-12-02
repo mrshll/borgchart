@@ -63,18 +63,21 @@ filter mentions of another app's bot.
    auth: api_key
    ```
 
-5. Inject `SLACK_APP_TOKEN` and `SLACK_BOT_TOKEN` from your shell or secret manager's `run` command.
-   Alternatively, set `SLACK_APP_TOKEN` to `{from: "fake://app-token"}` and
-   `SLACK_BOT_TOKEN` to `{from: "fake://bot-token"}` and configure
-   [a secrets resolver](../../docs/format.md#configyaml). Never write the
-   value into a file. `brg secrets ./examples/slack-devops` shows its source.
+5. Leave `SLACK_APP_TOKEN:` and `SLACK_BOT_TOKEN:` empty in the template.
+   Choose a team suffix, such as `demo` for `slack-devops-demo`, and pipe both
+   values from your secret manager into brg before creating the team.
+
+   ```sh
+   example-secrets read fake://slack/app-token | brg secret add slack-devops-demo SLACK_APP_TOKEN
+   example-secrets read fake://slack/bot-token | brg secret add slack-devops-demo SLACK_BOT_TOKEN
+   ```
 6. Check and create a team in its own folder outside this checkout:
 
    ```sh
    brg validate ./examples/slack-devops
    mkdir -p ~/work/slack-demo
-   brg create ./examples/slack-devops ~/work/slack-demo
-   brg status slack-devops-k3f9
+   brg create ./examples/slack-devops ~/work/slack-demo --name demo
+   brg status slack-devops-demo
    ```
 
 ### First run
@@ -84,16 +87,16 @@ With `auto_trust: false`, attach and answer it yourself before expecting input.
 With API key auth, answer any first-use key prompt in a plain Claude session
 before starting the team, or use login auth.
 
-`brg attach slack-devops-k3f9/<member>` opens a session; detach with your tmux
-prefix then `d`. `brg stop slack-devops-k3f9` stops the team and removes the
-private token file; `brg up slack-devops-k3f9` starts it again.
+`brg attach slack-devops-demo/<member>` opens a session; detach with your tmux
+prefix then `d`. `brg stop slack-devops-demo` stops the team and removes the
+plugin settings file; `brg up slack-devops-demo` starts it again.
 
 ## Smoke test (real Slack)
 
 After the plugin reports healthy, post “deploys are failing on main.” The
 triager should promote it and the lead should reply in its thread. Post
 “lunch?”; it should stay with the triager. A new reply in the deployment thread
-should also reach the triager. `brg status slack-devops-k3f9` shows `[slack]` on the
+should also reach the triager. `brg status slack-devops-demo` shows `[slack]` on the
 triager’s row, with both members idle between notices.
 
 To let the lead use vendor settings and more tools, leave out

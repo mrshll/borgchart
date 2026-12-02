@@ -73,7 +73,7 @@ devteam-k3f9  template ~/.config/borgchart/templates/devteam · folder ~/work/pr
 
 - **`create`** makes a new team in that folder, with a suffixed ID; run it twice and you have two. Every team has durable messages.
 - **Per role** in `template.yaml`: `restricted_access`, extra vendor `args` and `worktree: true` for members that each need their own checkout. Standing rules go in the template's own files; context for one piece of work goes to the lead in a message.
-- **Secrets:** empty `env` values read your start environment; `NAME: {from: "<reference>"}` uses `secrets.resolver` instead. `brg secrets devteam` lists sources and which environment secrets are set, without values or references.
+- **Secrets** declared by empty `env` values must be registered before the team starts. `brg secret list <tree>` shows registered and missing names.
 
 ## Commands
 
@@ -118,7 +118,7 @@ By each brief's existing deadline, check ordinary records' ack/status. Start a s
 
 ## Secrets
 
-Plugin secrets come from the start environment or a [configured resolver](format.md#configyaml). At stop, brg removes the plugin's 0600 settings file. Sourced values are also held per root tree in a separate 0600 file that survives a stop. The owner approves missing references at start or with `brg secrets --hold <team>`. Members can use held values with owner-approved plugin declarations. After a rotation, run `brg secrets --refresh <root-team>` then `brg up <root-team>`. `brg secrets <template>` lists sources without values or references. An unrestricted member runs as your OS user and can read either file while it exists.
+Plugin secrets come from the root team's [registered store](format.md#registered-plugin-secrets). An owner-shell start approves the declarations for plugins that use secrets. Members can start those plugins with approved declarations. To rotate a value, pipe the replacement into `brg secret add <tree> <NAME>` and run `brg up <tree>`. The affected plugins restart. At stop, brg removes each plugin's 0600 settings file. The tree's separate 0600 store survives stops until the root is deleted. Unrestricted members run as your OS user and can read either file.
 
 ## Roles with several members
 

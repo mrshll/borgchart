@@ -36,8 +36,7 @@ Enable Socket Mode for the Slack app and create an app-level token with
 and `message.groups` for private channels. Give it `channels:history` and,
 for private channels, `groups:history`; install the app and invite its bot to
 the configured channel. Add `chat:write` and `reactions:write` for the write
-actions you grant. Inject `SLACK_APP_TOKEN` and `SLACK_BOT_TOKEN` through the
-launching environment or brg's configured secrets resolver.
+actions you grant. Register `SLACK_APP_TOKEN` and `SLACK_BOT_TOKEN` for the root tree.
 
 `watch [--once]` listens for message events in `SLACK_CHANNEL_ID` from its own
 workspace. Notices contain timestamps and fixed labels, never Slack text.
@@ -96,11 +95,16 @@ plugins:
       react: brg-slack react <request_id> <reaction>
 ```
 
-Inject both tokens through the launching shell or set each to `{from: "<reference>"}`
-with [a configured secrets resolver](../../docs/format.md#configyaml). brg holds
-resolved values per root tree across stops. After rotating a token, run
-`brg secrets --refresh <root-team>` then `brg up <root-team>`. brg supplies
-`BORGCHART_DELIVER_TO` and `BORGCHART_STATE_DIR`; direct runs must set them.
+Pipe each token from your secret manager into `brg secret add`.
+
+```sh
+example-secrets read fake://slack/app-token | brg secret add orchard-north SLACK_APP_TOKEN
+example-secrets read fake://slack/bot-token | brg secret add orchard-north SLACK_BOT_TOKEN
+```
+
+brg keeps the registered values across stops. To rotate a token, register the
+replacement and run `brg up orchard-north`. brg supplies
+`BORGCHART_DELIVER_TO` and `BORGCHART_STATE_DIR`, which direct runs must set.
 `mentions [--once]` accepts only `app_mention` events in the bot's workspace,
 from a listed human, with no bot ID or subtype, whose text contains
 `<@BOT_USER_ID>` or `<@BOT_USER_ID|` anywhere. Other events receive only a
@@ -196,7 +200,7 @@ stderr line. Quote multiword text as one argument. No page audit log is kept.
 
 | Environment | Meaning |
 | --- | --- |
-| `SLACK_BOT_TOKEN` | Required bot token; supply it through the launching environment or brg's configured secrets resolver. |
+| `SLACK_BOT_TOKEN` | Required bot token. Register it with `brg secret add`. |
 | `SLACK_CHANNEL_ID` | Required for watch, read, page and timestamp-based actions; not needed for mentions or request IDs. |
 | `SLACK_APP_TOKEN` | Required for watch and mentions; app-level token with `connections:write`. |
 | `SLACK_MENTION_USERS` | Required for mentions: non-empty comma-separated human user IDs (`U…` or `W…`), with no empty entries. |

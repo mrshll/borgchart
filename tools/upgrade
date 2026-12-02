@@ -67,25 +67,23 @@ def secret_teams(rows: list[dict[str, Any]], trees: list[str]) -> list[str]:
     return list(teams)
 
 
-def hold_secrets(teams: list[str], *, handover_sent: bool = False) -> bool:
-    for team in teams:
-        say(f"holding: secrets for {team}")
+def check_secrets(trees: list[str]) -> bool:
+    found_missing = False
+    for tree in trees:
         result = subprocess.run(
-            [BRG_BUILT, "secrets", "--hold", team],
-            stdout=subprocess.DEVNULL,
+            [BRG_BUILT, "secret", "list", tree, "--json"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
             check=False,
         )
-        if result.returncode:
-            say(f"failed: secrets for {team}")
-            sent = "handover messages were sent; " if handover_sent else ""
-            untouched = (
-                "stopped or installed"
-                if handover_sent
-                else "sent, stopped or installed"
-            )
-            say(f"summary: holding secrets failed; {sent}nothing {untouched}")
-            return False
-    return True
+        names = dict.fromkeys(item["name"] for item in data(result)["missing"])
+        for name in names:
+            say(f"brg secret add {tree} {name}")
+            found_missing = True
+    if found_missing:
+        say("summary: secrets missing; nothing was stopped")
+    return not found_missing
 
 
 def wait_for_replies(pending: list[tuple[str, str, str]], deadline: float) -> bool:
@@ -256,8 +254,8 @@ def upgrade(dry_run: bool) -> int:
             return 1
     if dry_run:
         say("dry-run: build with make build")
-        for team in teams:
-            say(f"dry-run: hold secrets for {team}")
+        for tree in trees:
+            say(f"dry-run: check secrets are registered for {tree}")
         for tree in trees:
             handover = (
                 "skip handover (FORCE=1)"
@@ -273,7 +271,7 @@ def upgrade(dry_run: bool) -> int:
     if not make("build"):
         say("summary: build failed; nothing sent, stopped or installed")
         return 1
-    if not hold_secrets(teams):
+    if not check_secrets(trees):
         return 1
     pending = []
     deadline = time.monotonic() + timeout
@@ -305,10 +303,10 @@ def upgrade(dry_run: bool) -> int:
             say("summary: nothing stopped or installed")
             return 1
         time.sleep(min(2, remaining))
-    if not hold_secrets(
-        [team for team in secret_teams(rows, trees) if team not in teams],
-        handover_sent=not force and bool(leads),
-    ):
+    new_live_roots = {
+        team.split("/")[0] for team in secret_teams(rows, trees) if team not in teams
+    }
+    if not check_secrets([tree for tree in trees if tree in new_live_roots]):
         return 1
     stopped = []
     for tree in trees:

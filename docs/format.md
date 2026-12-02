@@ -35,7 +35,7 @@ plugins:
     process: [./watch.py]       # optional: a long-running program brg starts and stops
     delivers_to: triager        # optional: a role in this file; brg gives its member's ID to the process
     env:                        # the only variables the plugin receives
-      SLACK_BOT_TOKEN:          # no value: a secret, from the environment brg runs in
+      SLACK_BOT_TOKEN:          # no value: a secret registered for the tree
       SLACK_CHANNEL_ID: C0000EXAMPLE   # a plain value
     actions:                    # optional: named command lines
       read: slackbot read <ts>
@@ -88,7 +88,7 @@ New child teams resolve template names through the current catalog. Each child t
 
 **Parents.** A `parent` must be another agent role with `max: 1`, and parent links can't form a cycle. A plugin's `delivers_to:` also requires a `max: 1` agent role. A member's parent is the member of its parent role. Messages a plugin routes "to the parent" go along this edge. A person may manage anything; a member at its latest running start may create, start, stop or delete anything in its subtree. With `brg cleanup <team>`, a member may clean its own team's direct leftovers or recursively clean a team in its subtree. Only a person may run cleanup across all teams. Authority follows recorded parent edges within teams and across child teams, at every depth, and is checked under the registry lock with the caller's start in its own team. Members cannot manage themselves, ancestors, siblings or independent teams. A child team's roots cannot manage their own child team or each other. Stopped, replaced and incomplete starts are refused. Creating a child requires its parent role to have a member.
 
-**`env`.** A map of names: `{A: , B: value, C: {from: "fake://token"}}`. A name without a value reads the start environment; `{from: "<reference>"}` uses the configured secrets resolver and never falls back to the environment. References must be non-empty with no control characters or single quote. `brg secrets <template>` lists each secret's source (`resolver` or `environment`) without values or references.
+**`env`.** A map such as `{A: , B: value}`. An empty value (`A:`) declares a [registered plugin secret](#registered-plugin-secrets). Strings, numbers and booleans in `env` are passed as plain text.
 
 **`worktree`.** Members work in the team's working folder (a restricted Codex member: in its temp folder). With `worktree: true`, each member, or each child team of a team role, gets its own git worktree from the team's folder instead: brg adds it when it issues the member (`create`, or `up` when it gives a `start: true` role a new member), detached at the folder's `HEAD`, or on a new branch with `create <team>/<role> --branch <name>`. The folder must be in a git repository with a commit. The worktree lives beside brg's state folder, at `<state>-worktrees/<address>` (`~/.local/state/borgchart-worktrees/` by default, with the address's `/` written as `.`); the command that adds it names it, and `status --json` gives it as `worktree`. Starting an existing member never adds one; if it is gone, the start is refused. `delete` removes it with `git worktree remove` when it is clean; it refuses while the worktree holds uncommitted or untracked changes or committed work not accounted for by remote-tracking refs, and `--force` deletes the member but leaves the worktree as it is. A child team of a team role without `worktree: true` works in its parent's folder.
 
@@ -220,6 +220,20 @@ roles:
 
 The start-time Codex listing receives brg's session trust override, but does not see the role's own `args`, such as `-c mcp_servers…` or `--profile`.
 
+## Registered plugin secrets
+
+Each root tree shares one secret store at `<state home>/secrets/<tree>.json`. From your own shell, use your secret manager to pipe each value into brg.
+
+```sh
+example-secrets read fake://orchard/pager-token | brg secret add orchard-north PAGER_TOKEN
+```
+
+Use the root team's full ID in `secret add`. For a new tree, choose its suffix with `brg create orchard --name north` and register the values before creating it. If a start needs a missing name, brg prints the corresponding `brg secret add` command and refuses the start. Starts read the store without prompting or consulting the launch environment. A missing or corrupt store counts as empty. The next `secret add` writes a fresh store.
+
+An owner-shell start approves the declarations for plugins that receive registered secrets. A member or plugin can start a plugin that uses secrets only if that declaration is already approved for the tree. Approval covers declaration and folder, not program files. If the declaration changes, ask the owner to run `brg up <team>`. To rotate a value, pipe the replacement into `secret add` and run `brg up <tree>`. The affected plugin processes restart and members keep their sessions. `brg secret rm <tree> <NAME>` removes the registered value while leaving running plugins and existing declaration approvals alone.
+
+The store uses mode 0600 in a 0700 directory and survives stops until the root team is deleted. A plugin receives only the secrets declared in its `env` through its own 0600 settings file, which brg removes at stop. These permissions keep out other OS users. Unrestricted members run as your OS user and can read either file.
+
 ## `config.yaml`
 
 brg's configuration is `~/.config/borgchart/config.yaml`, or the file `$BORGCHART_CONFIG` names. It is optional: a missing file means the defaults. Relative paths in it are relative to its folder, and `~/` is your home.
@@ -232,7 +246,6 @@ templates:                    # where template names are looked up, each a folde
   - ~/.config/borgchart/templates # the default
 plugins_dir: ~/borgchart-plugins   # where shared:<name> plugins live
 tmux: {user_config: true}     # load your own tmux config on brg's server (default: false)
-secrets: {resolver: [example-secrets, run, "--env-file={file}", "--"]}
 github:
   owner: example-owner
   gh_config_dir: ~/.config/gh-example-bot
@@ -240,12 +253,6 @@ github:
 ```
 
 - **`github`:** optional; without it GitHub intake is off. `owner` and `gh_config_dir` must be non-empty, and the profile path follows the path rules above. `repositories` is an optional list of strings, used when the template's `template.yaml` lists none in the plugin's `env.GITHUB_REPOSITORIES`; `-owner/name` excludes one repository from an `org/*` entry in the same list. The plugin rereads both files every poll, so edits need no restart; an invalid file stops discovery. See the [GitHub plugin](../plugins/github/README.md).
-- **`secrets.resolver`:** optional argv, with `{file}` exactly once. brg appends its own helper command; the resolver must run that command with the references resolved into its environment. No shell is used. The resolver inherits brg's environment, has no stdin, and has 120 seconds for approval. Its stdout and stderr are captured; failures show only fixed brg diagnostics. To diagnose a failure, check the resolver separately.
-  - The temporary 0600 env-file contains `BORGCHART_SECRET_<n>='<reference>'` lines and is removed when resolution returns. An interrupted start may leave it until the next resolving start. Values return over a pipe and go to the tree's held file and the 0600 plugin settings files.
-  - Each root tree shares a 0600 `secrets/_held.json` across its teams. Starts reuse held values and resolve missing references before taking the registry lock. A missing or corrupt held file or changed resolver argv makes references count as missing. The next owner start rebuilds the held file as needed. The hold survives stop and is removed when the root team is deleted.
-  - If a plugin without resolver sources has missing or corrupt settings, run `brg stop <team>` then `brg up <team>` with its environment set.
-  - Members and plugins can start a sourced plugin only when all of its references are held and the owner has used the same plugin declaration in that tree. Approval covers the plugin's declaration and folder. A changed program in an approved folder still receives the held values. Ask the owner to run `brg secrets --hold <team>` to prepare a team without starting it.
-  - After rotating a secret, run `brg secrets --refresh <root-team>` to resolve the current sources across the tree in one call and drop undeclared sources. Refresh replaces the held file with what it resolved for the teams registered when it started, so a start during refresh may need owner approval again. Then run `brg up <root-team>` to apply the values and restart affected plugin processes. Vendor API keys follow `auth` below.
 - **Settings:** members that start use current `auth`, `auto_trust` and template files. Run `brg up` to apply edits to plugin declarations. A team retains its recorded template folder.
 - **`auth: login`:** brg passes no API-key variables, so a stray key in your shell can't replace your login.
 - **`auth: api_key`:** brg passes each member its own vendor's key by name: `ANTHROPIC_API_KEY` to Claude members, `OPENAI_API_KEY` to Codex members, from the environment that runs `create`, `up` or `start`. Nothing stores the key.
