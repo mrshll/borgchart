@@ -165,6 +165,43 @@ pub fn root_folder(address: &str) -> Result<PathBuf, String> {
     Ok(crate::address::instance(root)?.record.folder)
 }
 
+/// A repository-wide grant must name the team's main checkout, and a member
+/// with its own checkout must be registered in that same repository.
+pub(crate) fn trust_repository(team: &str, folder: &Path, cwd: &Path) -> Option<PathBuf> {
+    // Find a managed team's repository through the owner's worktree records,
+    // never through a .git file that a member could have changed.
+    let repository = if in_home(folder) {
+        admin_dir(&root_folder(team).ok()?, folder).ok()?.0
+    } else {
+        folder.to_path_buf()
+    };
+    let hardened = HARDENED.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let listing = git_with(
+        &repository,
+        &hardened,
+        &["worktree", "list", "--porcelain", "-z"],
+    )
+    .ok()?;
+    let mut records = listing.split("\0\0");
+    let first = records.next()?;
+    let main = first.split('\0').next()?.strip_prefix("worktree ")?;
+    if first.split('\0').any(|field| field == "bare") {
+        return None;
+    }
+    if cwd != folder
+        && !records.any(|r| {
+            r.split('\0')
+                .next()
+                .and_then(|p| p.strip_prefix("worktree "))
+                .map(Path::new)
+                == Some(cwd)
+        })
+    {
+        return None;
+    }
+    Path::new(main).canonicalize().ok()
+}
+
 /// Where the worktree of the member or child team at `address` lives.
 pub fn path(address: &str) -> PathBuf {
     home().join(address.replace('/', "."))

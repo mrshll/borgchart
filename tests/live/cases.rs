@@ -392,6 +392,84 @@ fn fresh_repo(w: &World, what: &str) -> PathBuf {
     d
 }
 
+#[test]
+#[ignore = "real Claude repository consent; requires a throwaway live home"]
+fn claude_accepts_repository_trust_in_a_narrow_linked_worktree() {
+    if std::env::var("BORGCHART_LIVE").as_deref() != Ok("1")
+        || std::env::var("BORGCHART_LIVE_DRY").as_deref() == Ok("1")
+        || !super::rules::select(std::env::var("BORGCHART_LIVE_VENDORS").ok().as_deref())
+            .unwrap()
+            .0
+            .contains(&Who::Claude)
+        || !super::rules::throwaway(
+            std::env::var("BORGCHART_LIVE_THROWAWAY").ok().as_deref(),
+            &["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME"]
+                .map(|k| std::env::var_os(k).map(PathBuf::from)),
+            &std::env::temp_dir().canonicalize().unwrap(),
+        )
+        .unwrap()
+    {
+        return;
+    }
+    let mut w = World::live();
+    // Outside the pre-trusted source checkout. The long state basename also
+    // makes the generated member worktree wrap on the 80-column pane.
+    let state = w
+        .scratch
+        .join("state-for-a-fresh-repository-with-a-long-linked-worktree-path");
+    w.env
+        .insert("BORGCHART_STATE_HOME".into(), state.display().to_string());
+    let repo = fresh_repo(&w, "repository");
+    let team = Team::new(
+        &w,
+        "worktree",
+        &Spec {
+            who: Who::Claude,
+            member: "truster",
+            locked: false,
+            worktree: true,
+            cwd: &repo,
+            auto_trust: true,
+            args: &[],
+            instruction: READY,
+            bus: false,
+        },
+    );
+    let config = team.dir.join("tmux.conf");
+    std::fs::write(
+        &config,
+        "set-hook -g after-new-session 'resize-window -x 80'\n",
+    )
+    .unwrap();
+    let mut yaml = std::fs::read_to_string(&team.config).unwrap();
+    yaml.push_str(&format!(
+        "tmux: {{user_config: {}}}\n",
+        serde_json::to_string(&config).unwrap()
+    ));
+    std::fs::write(&team.config, yaml).unwrap();
+    let (ok, out) = team.up().unwrap();
+    std::fs::create_dir_all(w.evidence.join("screens")).unwrap();
+    team.save("repository-trust");
+    assert!(ok, "{out}");
+    assert_eq!(
+        w.tmux(&[
+            "display-message",
+            "-p",
+            "-t",
+            &team.session(),
+            "#{pane_width}"
+        ])
+        .trim(),
+        "80"
+    );
+    assert_eq!(
+        team.row()["trust_accepted"],
+        repo.to_str().unwrap(),
+        "{out}"
+    );
+    assert_eq!(team.settle().0, "idle", "{out}");
+}
+
 fn codex_trust_screen(screen: &str) -> bool {
     let s = screen.to_lowercase();
     [
