@@ -92,7 +92,7 @@ A red delivery row means brg couldn't deliver to that member (its reason is show
 This section applies when `BORGCHART_PARENT` is set; that member is your parent.
 
 - **Briefs arrive by message** naming a file. Read it and ack when taken on. If outside your team's topic, reply without acking or starting; the parent reroutes or confirms.
-- **Update your parent** when a pull request opens, immediately when blocked, and when ready for review.
+- Log when a pull request opens. Message your parent immediately when blocked and when ready for review.
 - **Report by message:** done, blocked, handed off, or usage limit. Write in your own `$BORGCHART_NOTES` at the brief's path. Reply once to its message in plain text: a line `Report: <report path>`, then the report's `action-needed:` line.
 - **Operational questions go up:** decisions outside the plan, blockers, peers holding what you need.
 - **Pull-request matters stay on GitHub:** questions and handoff.
