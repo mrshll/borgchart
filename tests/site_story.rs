@@ -112,8 +112,18 @@ fn story_excerpt_lines_match_the_fixture_in_order() {
     let files = fixture_files();
     for (file, html) in excerpts(&page).filter(|(file, _)| files.contains(*file)) {
         let source = read(&repo_path(FIXTURE).join(file));
+        let excerpt = excerpt_text(html);
+        let shown = excerpt.lines().map(str::trim_end);
         let mut remaining = source.lines().map(str::trim_end);
-        for line in excerpt_text(html).lines().map(str::trim_end) {
+        if file.ends_with(".md") {
+            assert_eq!(
+                shown.collect::<Vec<_>>(),
+                remaining.collect::<Vec<_>>(),
+                "{PAGE}: show the complete role file from {FIXTURE}/{file}"
+            );
+            continue;
+        }
+        for line in shown {
             if line.trim() == "…" {
                 continue;
             }

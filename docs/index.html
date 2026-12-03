@@ -33,7 +33,13 @@
 </div>
 <div class="frame role-frame">
 <figure class="role-folder">
-<figcaption class="key"><b>+</b> new in this step · <b>~</b> changed in this step</figcaption>
+<figcaption class="change-key">
+<b>Key</b>
+<dl>
+<dt>+</dt><dd>new in this step</dd>
+<dt>~</dt><dd>changed in this step</dd>
+</dl>
+</figcaption>
 <pre class="tree" tabindex="0" role="img" aria-label="The template folder example-dev-team holds three new role files.">  <b>example-dev-team/</b>
 <span class="g">+</span> <span class="f">├─</span> implementer.md
 <span class="g">+</span> <span class="f">├─</span> lead.md
@@ -110,6 +116,7 @@ or concrete requirement.</pre>
   <span class="f">├─</span> lead.md
   <span class="f">├─</span> reviewer.md
 <span class="g">+</span> <span class="f">└─</span> template.yaml</pre>
+<figcaption>Four files define the team that runs in the next step.</figcaption>
 </figure>
 </section>
 
@@ -137,6 +144,7 @@ example-dev-team-6vjw  folder ~/src/shop
 
   <b>example-dev-team-6vjw</b>  <span class="f">folder ~/src/shop</span>
 <span class="g">+</span> <span class="f">└─</span> · lead-me4d  idle   § opus high</pre>
+<figcaption>The folder is now a team. The lead is up and waiting for you. The implementer and reviewer roles have no member until the lead makes one.</figcaption>
 <p class="key"><b>●</b> working · <b>·</b> idle · <b>§</b> Claude · <b>Λ</b> Codex</p>
 </figure>
 </section>
@@ -145,7 +153,7 @@ example-dev-team-6vjw  folder ~/src/shop
 <div class="head">
 <p class="eyebrow">Step 4</p>
 <h2 id="message-h">Message the lead</h2>
-<p>You, agents, and plugins can send messages through the team’s message bus. The bus records each message before delivery.</p>
+<p>You, agents, and plugins can send messages through the team's message bus. The bus records each message before delivery.</p>
 </div>
 <div class="do">
 <div class="frame">
@@ -167,7 +175,7 @@ committed: m1 (to lead-me4d): typed (submitted)
 <div class="head">
 <p class="eyebrow">Step 5</p>
 <h2 id="slack-h">Add a Slack plugin</h2>
-<p>A plugin is a plain program the template lists. The Slack plugin listens for mentions of its bot and hands each one to the lead as a message. Tokens go into brg's secret store.</p>
+<p>A plugin is a plain program the template lists. The Slack plugin listens for mentions of its bot and hands each one to the lead as a message. Tokens go into brg's secret store, never into the template or an agent's environment.</p>
 </div>
 <div class="slack-setup">
 <div class="frame">
@@ -197,13 +205,14 @@ committed: m1 (to lead-me4d): typed (submitted)
     | <b>brg secret add example-dev-team-6vjw SLACK_BOT_TOKEN</b>
 <span class="dim">$</span> <b>brg up example-dev-team-6vjw</b>     <span class="note">← starts the listener</span>
 <span class="dim">$</span> <b>brg stop example-dev-team-6vjw/lead-me4d</b>
-<span class="dim">$</span> <b>brg start example-dev-team-6vjw/lead-me4d</b>     <span class="note">← loads the new grant</span></pre>
+<span class="dim">$</span> <b>brg start example-dev-team-6vjw/lead-me4d</b></pre>
 <p class="status">Pipe both tokens from your secret manager, then restart the lead to load its Slack commands</p>
 </div>
 <p><a href="https://github.com/mrshll/borgchart/blob/main/plugins/slack/README.md#mention-requests">Set up the Slack app and its tokens →</a></p>
 <p class="muted"><code>brg validate</code> warns that the unrestricted lead receives Slack requests and can use the listener's actions. The <code>restricted_access</code> setting limits what the lead can access.</p>
 </div>
 <div class="do">
+<p>Mention the bot in a channel it has joined. The lead gets the request, makes an implementer for it, and answers in the thread when there is a pull request to look at.</p>
 <div class="thread" role="group" aria-label="Example Slack request">
 <p class="where">Example Slack thread · #shop-eng</p>
 <p class="who"><b>Dana</b> <span>14:02</span></p>
@@ -220,9 +229,9 @@ committed: m1 (to lead-me4d): typed (submitted)
 <pre class="tree cli" tabindex="0" role="img" aria-label="Team example-dev-team-6vjw has two working members. lead-me4d is running Claude opus high with the Slack listener, and implementer-discount is running Codex gpt-6.2-sol high.">  <b>borgchart</b>    <span class="on">● 2 working</span>
 
   <b>example-dev-team-6vjw</b>  <span class="f">folder ~/src/shop</span>
-<span class="g">~</span> <span class="f">└─</span> <span class="on">● lead-me4d</span>              <span class="on">  working</span>   § opus high         <span class="f">[slack]</span>
-<span class="g">+</span> <span class="f">   └─</span> <span class="on">● implementer-discount</span><span class="on">  working</span>   Λ gpt-6.2-sol high</pre>
-<figcaption><b>implementer-discount</b> runs Codex in its own git worktree on <code>fix-cart-discount</code>. Use <code>brg attach</code> to open either member's session.</figcaption>
+<span class="g">~</span> <span class="f">└─</span> <span class="on">● lead-me4d</span>              <span class="on">  working</span><span class="member-details">   § opus high         <span class="f">[slack]</span></span>
+<span class="g">+</span> <span class="f">   └─</span> <span class="on">● implementer-discount</span><span class="on">  working</span><span class="member-details">   Λ gpt-6.2-sol high</span></pre>
+<figcaption><b>[slack]</b> on the lead's row is the listener: a process brg runs beside the members and reports on here. <b>implementer-discount</b> runs Codex in its own git worktree on <code>fix-cart-discount</code>. Use <code>brg attach</code> to open either member's session.</figcaption>
 </figure>
 <div class="frame post">
 <p class="name">lead-me4d <span class="dir">· replying to Dana</span></p>
