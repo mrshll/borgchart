@@ -8,7 +8,8 @@
 //! selects a clone directly in the tree's folder and fetches origin's default
 //! branch before taking the registry lock. Worktree ownership is found afresh
 //! in the root repository and those clones' own records, never through a
-//! member-writable `.git` file. No repository selection is stored.
+//! member-writable `.git` file. Repository consent also checks the source
+//! checkout recorded when brg issued a managed team folder.
 //! Use one child team per repository; the root lead sequences them.
 
 use std::path::{Path, PathBuf};
@@ -17,7 +18,7 @@ use crate::cleanup::{HARDENED, clean_worktree, git_network, git_with};
 
 /// A selected clone and its fetched commit, used only during creation.
 pub struct Start {
-    repository: PathBuf,
+    pub(crate) repository: PathBuf,
     commit: String,
 }
 
@@ -167,17 +168,21 @@ pub fn root_folder(address: &str) -> Result<PathBuf, String> {
 
 /// A repository-wide grant must name the team's main checkout, and a member
 /// with its own checkout must be registered in that same repository.
-pub(crate) fn trust_repository(team: &str, folder: &Path, cwd: &Path) -> Option<PathBuf> {
-    // Find a managed team's repository through the owner's worktree records,
-    // never through a .git file that a member could have changed.
-    let repository = if in_home(folder) {
-        admin_dir(&root_folder(team).ok()?, folder).ok()?.0
-    } else {
-        folder.to_path_buf()
-    };
+pub(crate) fn trust_repository(
+    record: &crate::registry::InstanceRecord,
+    cwd: &Path,
+) -> Option<PathBuf> {
+    let folder = &record.folder;
+    let repository = expected_repository(record)?;
+    if !clone(repository) || repository.canonicalize().ok()? != repository {
+        return None;
+    }
+    if in_home(folder) && admin_dir(&root_folder(&record.id).ok()?, folder).ok()?.0 != repository {
+        return None;
+    }
     let hardened = HARDENED.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let listing = git_with(
-        &repository,
+        repository,
         &hardened,
         &["worktree", "list", "--porcelain", "-z"],
     )
@@ -185,7 +190,7 @@ pub(crate) fn trust_repository(team: &str, folder: &Path, cwd: &Path) -> Option<
     let mut records = listing.split("\0\0");
     let first = records.next()?;
     let main = first.split('\0').next()?.strip_prefix("worktree ")?;
-    if first.split('\0').any(|field| field == "bare") {
+    if Path::new(main) != repository || first.split('\0').any(|field| field == "bare") {
         return None;
     }
     if cwd != folder
@@ -199,7 +204,16 @@ pub(crate) fn trust_repository(team: &str, folder: &Path, cwd: &Path) -> Option<
     {
         return None;
     }
-    Path::new(main).canonicalize().ok()
+    Some(repository.to_path_buf())
+}
+
+/// A managed folder needs an issuance record before brg can grant consent.
+pub(crate) fn expected_repository(record: &crate::registry::InstanceRecord) -> Option<&Path> {
+    if in_home(&record.folder) {
+        record.worktree_repository.as_deref()
+    } else {
+        Some(&record.folder)
+    }
 }
 
 /// Where the worktree of the member or child team at `address` lives.

@@ -883,7 +883,7 @@ fn start_members(
             && auto_trust.unwrap_or(posture == Posture::Locked))
         .then(|| cwd.clone());
         let trust_repository = if trust_dir.is_some() && auto_trust == Some(true) {
-            crate::worktree::trust_repository(&inst.id, &record.folder, &cwd)
+            crate::worktree::trust_repository(record, &cwd)
         } else {
             None
         };

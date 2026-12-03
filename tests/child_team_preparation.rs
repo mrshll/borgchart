@@ -726,3 +726,86 @@ fn worktrees_in_a_child_team_never_follow_the_child_teams_rewritten_git_file() {
     assert!(!ran.exists(), "brg ran the hostile repository's command");
     env.ok(&["stop", &dept]);
 }
+
+fn show_repository_prompt(env: &Env, repository: &std::path::Path) {
+    env.config("auto_trust: true\n");
+    env.write("home/fake-agent/trust", "");
+    env.write(
+        "home/fake-agent/repository-trust",
+        repository.to_str().unwrap(),
+    );
+}
+
+fn assert_repository_prompt_waits(env: &Env, team: &str) {
+    let row = env.row(team, "lead");
+    assert_eq!(row["state"], "blocked", "{row}");
+    assert_eq!(row["rule"], "repository-trust-dialog", "{row}");
+    assert!(row["trust_accepted"].is_null(), "{row}");
+    let events = fs::read_to_string(env.path(&format!(
+        "home/fake-agent/{}.jsonl",
+        row["member"].as_str().unwrap()
+    )))
+    .unwrap();
+    assert!(!events.contains("repository-trust-key"));
+}
+
+#[test]
+fn a_user_created_linked_checkout_leaves_repository_consent_to_a_person() {
+    let env = Env::new();
+    let repo = env.checkout("source");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "--detach",
+            env.path("linked").to_str().unwrap(),
+        ],
+    );
+    let team = env.create("oncall", "linked");
+    env.ok(&["stop", &team]);
+    show_repository_prompt(&env, &repo);
+    env.ok(&["up", &team]);
+    assert_repository_prompt_waits(&env, &team);
+}
+
+fn team_in_selected_clone() -> (Env, String, std::path::PathBuf) {
+    let env = department();
+    let source = env.checkout("work/a/widgets");
+    let root = env.create("oncall", "work/a");
+    env.ok(&[
+        "create",
+        &format!("{root}/dev"),
+        "--repo",
+        "widgets",
+        "--name",
+        "sample",
+    ]);
+    let child = format!("{root}/dev-sample");
+    (env, child, source)
+}
+
+#[test]
+fn a_managed_team_can_grant_repository_consent_for_its_selected_clone() {
+    let (env, child, source) = team_in_selected_clone();
+    show_repository_prompt(&env, &source);
+    env.ok(&["up", &child]);
+    assert_eq!(
+        env.row(&child, "lead")["trust_accepted"],
+        source.to_str().unwrap()
+    );
+}
+
+#[test]
+fn repository_consent_waits_when_a_selected_clone_has_moved() {
+    let (env, child, source) = team_in_selected_clone();
+    let moved = env.path("work/a/renamed");
+    fs::rename(source, &moved).unwrap();
+    git(
+        &moved,
+        &["worktree", "repair", env.worktree(&child).to_str().unwrap()],
+    );
+    show_repository_prompt(&env, &moved);
+    env.ok(&["up", &child]);
+    assert_repository_prompt_waits(&env, &child);
+}

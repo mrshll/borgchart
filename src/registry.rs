@@ -180,6 +180,9 @@ pub struct InstanceRecord {
     #[serde(rename = "template_dir")]
     pub team_dir: PathBuf,
     pub folder: PathBuf,
+    /// Expected source checkout for repository consent in a managed team folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_repository: Option<PathBuf>,
     pub created_at: String,
     /// Every member issued in this team, by ID, with its role. A
     /// member's ID is never issued again in the team.
@@ -488,6 +491,7 @@ pub fn create<T>(
         team: team.to_string(),
         team_dir: team_dir.to_path_buf(),
         folder: folder.to_path_buf(),
+        worktree_repository: None,
         created_at: created_at.to_string(),
         members: BTreeMap::new(),
         overrides: BTreeMap::new(),
@@ -506,6 +510,7 @@ pub fn create_copy(
     id: &str,
     team_dir: &Path,
     folder: &Path,
+    worktree_repository: Option<PathBuf>,
     parent: Option<String>,
     overrides: BTreeMap<String, crate::overrides::Overrides>,
 ) -> Result<(StateDir, InstanceRecord), String> {
@@ -518,6 +523,7 @@ pub fn create_copy(
             team: crate::team::team_name(team_dir),
             team_dir: team_dir.to_path_buf(),
             folder: folder.to_path_buf(),
+            worktree_repository,
             created_at: crate::bus::time::utc_now(),
             members: BTreeMap::new(),
             overrides,
@@ -594,6 +600,7 @@ mod tests {
             team: "sample".into(),
             team_dir: "/team".into(),
             folder: "/work".into(),
+            worktree_repository: None,
             created_at: "2026-11-08T00:00:00Z".into(),
             members: BTreeMap::new(),
             overrides: BTreeMap::new(),
@@ -630,6 +637,7 @@ mod tests {
             team: "t".into(),
             team_dir: "/x".into(),
             folder: "/y".into(),
+            worktree_repository: None,
             created_at: "now".into(),
             members: BTreeMap::new(),
             overrides: BTreeMap::new(),
@@ -682,6 +690,7 @@ mod tests {
             team: "t".into(),
             team_dir: "/x".into(),
             folder: "/y".into(),
+            worktree_repository: None,
             created_at: "now".into(),
             members: BTreeMap::new(),
             overrides: BTreeMap::new(),
