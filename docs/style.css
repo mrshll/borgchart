@@ -341,20 +341,10 @@ nav li:first-child a { color: var(--fg); text-decoration: none; }
 }
 
 /* The request, team activity and reply follow the thread's timeline. */
-.step--thread {
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.32fr);
-  grid-template-areas: "head ." "setup setup" "do tree" "post reply";
-}
-.slack-setup {
-  grid-area: setup;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: var(--space-3) var(--space-12);
-  align-items: start;
-}
-.slack-setup > p { grid-column: 1 / -1; margin: 0; }
-.step > .post { grid-area: post; }
-.step > .reply { grid-area: reply; }
+.step--thread { display: block; }
+.slack-beat { max-width: var(--content-max); margin-top: var(--space-6); }
+.slack-beat .picture { margin: 0; }
+.slack-setup-link { margin: var(--space-2) 0 0; font-size: var(--fs-sm); }
 .thread { border: var(--hairline-strong); padding: var(--space-4) var(--space-5); }
 .thread .where { font-weight: 700; color: var(--muted); margin-bottom: var(--space-3); }
 .thread .who { margin: 0; }
@@ -413,9 +403,8 @@ footer p { margin: 0; }
   .wrap { padding: 0 var(--space-4); }
   .opening { padding: var(--space-12) 0 var(--space-8); }
   .step { grid-template-columns: minmax(0, 1fr); grid-template-areas: "head" "do" "tree"; padding: var(--space-8) 0; }
-  .role-frame, .slack-setup { grid-template-columns: minmax(0, 1fr); }
+  .role-frame { grid-template-columns: minmax(0, 1fr); }
   .role-viewer { border-inline-start: 0; border-top: 1px solid var(--frame-border); }
-  .step--thread { grid-template-areas: "head" "setup" "do" "tree" "post" "reply"; }
   .index-list a { grid-template-columns: 1fr; gap: 0; }
   .commands tbody th { width: 10ch; }
 }

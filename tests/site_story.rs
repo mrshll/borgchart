@@ -67,7 +67,7 @@ fn excerpt_text(mut html: &str) -> String {
 }
 
 #[test]
-fn story_template_has_only_the_documented_slack_warnings() {
+fn story_template_validates_without_warnings() {
     let dir = tempfile::tempdir().unwrap();
     let catalog = dir.path().canonicalize().unwrap().join("templates");
     let team = catalog.join("example-dev-team");
@@ -86,17 +86,9 @@ fn story_template_has_only_the_documented_slack_warnings() {
     let config = config::load_file(&config_file, &mut report).expect("the test's config loads");
     let (validation, validated) = validate_with(&team, config);
     report.diags.extend(validation.diags);
-    let expected = BTreeSet::from([
-        "role `lead`: receives work from a plugin process but is unrestricted. Text it reads can steer it, and it can message any unrestricted member of its tree",
-        "role `lead`: is granted `slack`, which runs a background process, but is unrestricted",
-    ]);
-    let warnings: BTreeSet<_> = report
-        .warnings()
-        .map(|diag| diag.message.as_str())
-        .collect();
     assert!(
-        validated.is_some() && report.diags.len() == expected.len() && warnings == expected,
-        "{FIXTURE}/example-dev-team: fix the template or update the story's Slack warning:\n{}",
+        validated.is_some() && report.diags.is_empty(),
+        "{FIXTURE}/example-dev-team: fix the template's validation diagnostics:\n{}",
         report
             .diags
             .iter()

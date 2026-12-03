@@ -174,74 +174,35 @@ committed: m1 (to lead-me4d): typed (submitted)
 <section class="step step--thread" id="slack" aria-labelledby="slack-h">
 <div class="head">
 <p class="eyebrow">Step 5</p>
-<h2 id="slack-h">Add a Slack plugin</h2>
-<p>A plugin is a plain program the template lists. The Slack plugin listens for mentions of its bot and hands each one to the lead as a message. Tokens go into brg's secret store, never into the template or an agent's environment.</p>
+<h2 id="slack-h">Ask from Slack</h2>
 </div>
-<div class="slack-setup">
-<div class="frame">
-<p class="name"><span class="dir">example-dev-team/</span>template.yaml</p>
-<pre data-file="example-dev-team/template.yaml" tabindex="0"><b>plugins</b>:
-  <b>slack</b>:
-    <b>process</b>: [brg-slack, mentions]
-    <b>delivers_to</b>: lead         <span class="note">← requests go to the lead</span>
-    <b>env</b>:
-      <b>SLACK_APP_TOKEN</b>:        <span class="note">← empty: a registered secret</span>
-      <b>SLACK_BOT_TOKEN</b>:
-      <b>SLACK_MENTION_USERS</b>: U0000DANA   <span class="note">← who may ask</span>
-    <b>actions</b>:
-      <b>reply</b>: brg-slack reply &lt;request_id&gt; &lt;text&gt;
-      <span class="dim">…</span>
-<b>roles</b>:
-  <b>lead</b>:
-    <b>prompt</b>: lead.md
-    <b>plugins</b>: {slack: [thread, reply]}</pre>
-<p class="status">Added to the template · an excerpt</p>
-</div>
-<div class="frame">
-<p class="name">terminal</p>
-<pre tabindex="0"><span class="dim">$</span> example-secrets read fake://slack/app-token \
-    | <b>brg secret add example-dev-team-6vjw SLACK_APP_TOKEN</b>
-<span class="dim">$</span> example-secrets read fake://slack/bot-token \
-    | <b>brg secret add example-dev-team-6vjw SLACK_BOT_TOKEN</b>
-<span class="dim">$</span> <b>brg up example-dev-team-6vjw</b>     <span class="note">← starts the listener</span>
-<span class="dim">$</span> <b>brg stop example-dev-team-6vjw/lead-me4d</b>
-<span class="dim">$</span> <b>brg start example-dev-team-6vjw/lead-me4d</b></pre>
-<p class="status">Pipe both tokens from your secret manager, then restart the lead to load its Slack commands</p>
-</div>
-<p><a href="https://github.com/mrshll/borgchart/blob/main/plugins/slack/README.md#mention-requests">Set up the Slack app and its tokens →</a></p>
-<p class="muted"><code>brg validate</code> warns that the unrestricted lead receives Slack requests and can use the listener's actions. The <code>restricted_access</code> setting limits what the lead can access.</p>
-</div>
-<div class="do">
-<p>Mention the bot in a channel it has joined. The lead gets the request, makes an implementer for it, and answers in the thread when there is a pull request to look at.</p>
+<div class="slack-beat">
+<h3 class="eyebrow">Dana mentions @brg</h3>
 <div class="thread" role="group" aria-label="Example Slack request">
 <p class="where">Example Slack thread · #shop-eng</p>
 <p class="who"><b>Dana</b> <span>14:02</span></p>
 <p class="said"><b>@brg</b> the cart total ignores a discount code when the quantity is over 9. Can you fix it?</p>
 <p class="react">reaction: eyes · the lead has the request</p>
 </div>
-<div class="frame">
-<p class="name">lead-me4d</p>
-<pre class="shell" tabindex="0"><span class="dim">$</span> <b>brg create example-dev-team-6vjw/implementer --name discount --branch fix-cart-discount</b>
-<span class="dim">$</span> <b>brg status example-dev-team-6vjw</b></pre>
 </div>
-</div>
+<div class="slack-beat">
+<h3 class="eyebrow">The team gets to work</h3>
 <figure class="picture">
 <pre class="tree cli" tabindex="0" role="img" aria-label="Team example-dev-team-6vjw has two working members. lead-me4d is running Claude opus high with the Slack listener, and implementer-discount is running Codex gpt-6.2-sol high.">  <b>borgchart</b>    <span class="on">● 2 working</span>
 
   <b>example-dev-team-6vjw</b>  <span class="f">folder ~/src/shop</span>
 <span class="g">~</span> <span class="f">└─</span> <span class="on">● lead-me4d</span>              <span class="on">  working</span><span class="member-details">   § opus high         <span class="f">[slack]</span></span>
 <span class="g">+</span> <span class="f">   └─</span> <span class="on">● implementer-discount</span><span class="on">  working</span><span class="member-details">   Λ gpt-6.2-sol high</span></pre>
-<figcaption><b>[slack]</b> on the lead's row is the listener: a process brg runs beside the members and reports on here. <b>implementer-discount</b> runs Codex in its own git worktree on <code>fix-cart-discount</code>. Use <code>brg attach</code> to open either member's session.</figcaption>
 </figure>
-<div class="frame post">
-<p class="name">lead-me4d <span class="dir">· replying to Dana</span></p>
-<pre class="shell" tabindex="0"><span class="dim">$</span> <b>brg-slack reply</b> C0000EXAMPLE-1700000000.000100 \
-    "Fixed. The discount was applied before the quantity cap. The change and a test are in https://example.com/example-org/shop/pull/212, ready for your review."</pre>
 </div>
+<div class="slack-beat">
+<h3 class="eyebrow">brg replies in the thread</h3>
 <div class="thread reply" role="group" aria-label="Example Slack reply">
 <p class="who"><b>brg</b> <span>app · 14:31</span></p>
 <p class="said">Fixed. The discount was applied before the quantity cap. The change and a test are in https://example.com/example-org/shop/pull/212, ready for your review.</p>
 </div>
+</div>
+<p class="slack-setup-link"><a href="https://github.com/mrshll/borgchart/blob/main/plugins/slack/README.md#mention-requests">Set up the Slack app and its tokens →</a></p>
 </section>
 
 <section class="close" id="install" aria-labelledby="install-h">
