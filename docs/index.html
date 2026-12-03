@@ -22,7 +22,7 @@
 <header class="opening" id="top">
 <h1>Teams of coding agents, defined in plain text files.</h1>
 <p class="sub">A folder of YAML and Markdown is the team. brg runs it in tmux, with the <code>claude</code> and <code>codex</code> you already use.</p>
-<p class="install"><span class="muted">$</span> <code>curl -fsSL https://borgchart.ai/install.sh | sh</code></p>
+<p class="install" tabindex="0"><span class="muted">$</span> <code>curl -fsSL https://borgchart.ai/install.sh | sh</code></p>
 </header>
 
 <main>
@@ -35,7 +35,7 @@
 <div class="do">
 <div class="frame">
 <p class="name"><span class="dir">shop/</span>lead.md</p>
-<pre data-file="shop/lead.md"><span class="dim">---</span>
+<pre data-file="shop/lead.md" tabindex="0"><span class="dim">---</span>
 <b>models</b>: {claude: opus high}     <span class="note">← model and effort</span>
 <span class="dim">---</span>
 You lead a small team working on the
@@ -48,7 +48,7 @@ and hand each to an implementer.
 </div>
 <figure class="picture">
 <p class="eyebrow label">The folder after step 1</p>
-<pre class="tree" role="img" aria-label="The template folder shop holds one new file, lead.md.">  <b>shop/</b>
+<pre class="tree" tabindex="0" role="img" aria-label="The template folder shop holds one new file, lead.md.">  <b>shop/</b>
 <span class="g">+</span> <span class="f">└─</span> lead.md</pre>
 <figcaption>One file in a folder. Nothing runs yet.</figcaption>
 <p class="key"><b>+</b> new in this step · <b>~</b> changed in this step</p>
@@ -64,7 +64,7 @@ and hand each to an implementer.
 <div class="do">
 <div class="frame">
 <p class="name"><span class="dir">shop/</span>template.yaml</p>
-<pre data-file="shop/template.yaml"><b>default</b>: claude
+<pre data-file="shop/template.yaml" tabindex="0"><b>default</b>: claude
 <b>roles</b>:
   <b>lead</b>:
     <b>prompt</b>: lead.md
@@ -78,7 +78,7 @@ and hand each to an implementer.
 </div>
 <div class="frame">
 <p class="name"><span class="dir">shop/</span>implementer.md</p>
-<pre data-file="shop/implementer.md"><span class="dim">---</span>
+<pre data-file="shop/implementer.md" tabindex="0"><span class="dim">---</span>
 models: {codex: sol high}
 <span class="dim">---</span>
 Reproduce the bug, make the fix, and
@@ -88,7 +88,7 @@ report the result to your lead.</pre>
 </div>
 <figure class="picture">
 <p class="eyebrow label">The folder after step 2</p>
-<pre class="tree" role="img" aria-label="The template folder shop now holds template.yaml and implementer.md, both new, beside lead.md.">  <b>shop/</b>
+<pre class="tree" tabindex="0" role="img" aria-label="The template folder shop now holds template.yaml and implementer.md, both new, beside lead.md.">  <b>shop/</b>
 <span class="g">+</span> <span class="f">├─</span> template.yaml
 <span class="g">+</span> <span class="f">├─</span> implementer.md
   <span class="f">└─ lead.md</span></pre>
@@ -105,7 +105,7 @@ report the result to your lead.</pre>
 <div class="do">
 <div class="frame">
 <p class="name">terminal</p>
-<pre><span class="dim">$</span> cd ~/src/shop
+<pre tabindex="0"><span class="dim">$</span> cd ~/src/shop
 <span class="dim">$</span> <b>brg create shop</b>
 shop-u2j6  folder ~/src/shop
 <span class="dim">…</span>
@@ -115,7 +115,7 @@ shop-u2j6  folder ~/src/shop
 </div>
 <figure class="picture">
 <p class="eyebrow label">The tree after step 3</p>
-<pre class="tree cli" role="img" aria-label="Team shop-u2j6 has one new member, lead-5y9q, idle and running Claude opus high.">  <b>borgchart</b>    <span class="f">· 1 idle</span>
+<pre class="tree cli" tabindex="0" role="img" aria-label="Team shop-u2j6 has one new member, lead-5y9q, idle and running Claude opus high.">  <b>borgchart</b>    <span class="f">· 1 idle</span>
 
   <b>shop-u2j6</b>  <span class="f">folder ~/src/shop</span>
 <span class="g">+</span> <span class="f">└─</span> · lead-5y9q  idle   § opus high</pre>
@@ -133,7 +133,7 @@ shop-u2j6  folder ~/src/shop
 <div class="do">
 <div class="frame">
 <p class="name"><span class="dir">shop/</span>template.yaml</p>
-<pre data-file="shop/template.yaml"><b>plugins</b>:
+<pre data-file="shop/template.yaml" tabindex="0"><b>plugins</b>:
   <b>slack</b>:
     <b>process</b>: [brg-slack, mentions]
     <b>delivers_to</b>: lead         <span class="note">← requests go to the lead</span>
@@ -152,7 +152,7 @@ shop-u2j6  folder ~/src/shop
 </div>
 <div class="frame">
 <p class="name">terminal</p>
-<pre><span class="dim">$</span> example-secrets read fake://slack/app-token \
+<pre tabindex="0"><span class="dim">$</span> example-secrets read fake://slack/app-token \
     | <b>brg secret add shop-u2j6 SLACK_APP_TOKEN</b>
 <span class="dim">$</span> example-secrets read fake://slack/bot-token \
     | <b>brg secret add shop-u2j6 SLACK_BOT_TOKEN</b>
@@ -167,7 +167,7 @@ shop-u2j6  folder ~/src/shop
 </div>
 <figure class="picture">
 <p class="eyebrow label">The tree after step 4</p>
-<pre class="tree cli" role="img" aria-label="Team shop-u2j6 still has one idle lead. The lead's row now includes the Slack listener in brackets.">  <b>borgchart</b>    <span class="f">· 1 idle</span>
+<pre class="tree cli" tabindex="0" role="img" aria-label="Team shop-u2j6 still has one idle lead. The lead's row now includes the Slack listener in brackets.">  <b>borgchart</b>    <span class="f">· 1 idle</span>
 
   <b>shop-u2j6</b>  <span class="f">folder ~/src/shop</span>
 <span class="g">~</span> <span class="f">└─</span> · lead-5y9q  idle   § opus high  <span class="f">[slack]</span></pre>
@@ -190,7 +190,7 @@ shop-u2j6  folder ~/src/shop
 </div>
 <div class="frame">
 <p class="name">lead-5y9q</p>
-<pre class="shell"><span class="dim">$</span> <b>brg create shop-u2j6/implementer --name discount --branch fix-cart-discount</b></pre>
+<pre class="shell" tabindex="0"><span class="dim">$</span> <b>brg create shop-u2j6/implementer --name discount --branch fix-cart-discount</b></pre>
 </div>
 </div>
 <figure class="picture">
@@ -204,7 +204,7 @@ shop-u2j6  folder ~/src/shop
 </figure>
 <div class="frame post">
 <p class="name">lead-5y9q <span class="dir">· replying to Dana</span></p>
-<pre class="shell"><span class="dim">$</span> <b>brg-slack reply</b> C0000EXAMPLE-1700000000.000100 \
+<pre class="shell" tabindex="0"><span class="dim">$</span> <b>brg-slack reply</b> C0000EXAMPLE-1700000000.000100 \
     "Fixed. The discount was applied before the quantity cap. The change and a test are in https://example.com/example-org/shop/pull/212, ready for your review."</pre>
 </div>
 <div class="thread reply" role="group" aria-label="Example Slack reply">
@@ -218,7 +218,7 @@ shop-u2j6  folder ~/src/shop
 <h2 id="install-h">Install</h2>
 <div class="frame">
 <p class="name">terminal</p>
-<pre><span class="dim">$</span> <b>curl -fsSL https://borgchart.ai/install.sh | sh</b>
+<pre tabindex="0"><span class="dim">$</span> <b>curl -fsSL https://borgchart.ai/install.sh | sh</b>
 <span class="dim">$</span> cd path/to/your/repository
 <span class="dim">$</span> <b>brg create engineering</b>     <span class="note">← ships with brg</span></pre>
 <p class="status">Linux x86_64 and aarch64 · macOS arm64 and x86_64</p>
@@ -267,6 +267,7 @@ shop-u2j6  folder ~/src/shop
 <ul class="index-list">
 <li><a href="https://github.com/mrshll/borgchart/blob/main/docs/concepts.md"><b>Concepts</b><span>templates, teams, roles and members</span></a></li>
 <li><a href="https://github.com/mrshll/borgchart/blob/main/docs/format.md"><b>Template format</b><span>every field of template.yaml and a role file</span></a></li>
+<li><a href="https://github.com/mrshll/borgchart/blob/main/docs/cli.md"><b>Commands</b><span>every brg command and its options</span></a></li>
 <li><a href="https://github.com/mrshll/borgchart/blob/main/docs/teams.md"><b>Defining a team</b><span>several members per role, teams inside teams</span></a></li>
 <li><a href="https://github.com/mrshll/borgchart/blob/main/docs/bus.md"><b>The message bus</b><span>how members talk, and what is kept</span></a></li>
 <li><a href="https://github.com/mrshll/borgchart/tree/main/templates"><b>Team templates</b><span>the templates this project is built with</span></a></li>
