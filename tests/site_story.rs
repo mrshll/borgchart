@@ -25,11 +25,11 @@ fn read(path: &Path) -> String {
 }
 
 fn fixture_files() -> BTreeSet<String> {
-    fs::read_dir(repo_path(FIXTURE).join("shop"))
-        .expect("restore the site story's shop template fixture")
+    fs::read_dir(repo_path(FIXTURE).join("example-dev-team"))
+        .expect("restore the site story's example-dev-team template fixture")
         .map(|entry| {
-            let entry = entry.expect("read the shop template fixture");
-            format!("shop/{}", entry.file_name().to_string_lossy())
+            let entry = entry.expect("read the example-dev-team template fixture");
+            format!("example-dev-team/{}", entry.file_name().to_string_lossy())
         })
         .collect()
 }
@@ -70,7 +70,7 @@ fn excerpt_text(mut html: &str) -> String {
 fn story_template_has_only_the_documented_slack_warnings() {
     let dir = tempfile::tempdir().unwrap();
     let catalog = dir.path().canonicalize().unwrap().join("templates");
-    let team = catalog.join("shop");
+    let team = catalog.join("example-dev-team");
     fs::create_dir_all(&team).unwrap();
     for file in fixture_files() {
         fs::copy(repo_path(FIXTURE).join(&file), catalog.join(&file)).unwrap();
@@ -96,7 +96,7 @@ fn story_template_has_only_the_documented_slack_warnings() {
         .collect();
     assert!(
         validated.is_some() && report.diags.len() == expected.len() && warnings == expected,
-        "{FIXTURE}/shop: fix the template or update the story's Slack warning:\n{}",
+        "{FIXTURE}/example-dev-team: fix the template or update the story's Slack warning:\n{}",
         report
             .diags
             .iter()
@@ -134,7 +134,7 @@ fn story_excerpts_cover_the_fixture_files() {
     for (file, _) in excerpts(&page) {
         assert!(
             files.contains(file) && repo_path(FIXTURE).join(file).is_file(),
-            "{PAGE}: data-file={file:?} has no fixture file; point it at a file in {FIXTURE}/shop"
+            "{PAGE}: data-file={file:?} has no fixture file; point it at a file in {FIXTURE}/example-dev-team"
         );
         shown.insert(file.to_owned());
         blocks += 1;

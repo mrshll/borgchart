@@ -235,8 +235,65 @@ nav li:first-child a { color: var(--fg); text-decoration: none; }
 
 .frame .status code { background: none; border: 0; padding: 0; color: var(--frame-code-text); }
 
+/* Native radios select a role file. Without CSS, the files follow their labels. */
+.role-frame {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+}
+.role-folder { min-width: 0; margin: 0; }
+.role-folder .key {
+  margin: 0;
+  padding: var(--space-2) var(--space-4);
+  color: var(--frame-code-text);
+}
+.role-folder .tree {
+  border: 0;
+  background: var(--frame-bg);
+}
+.role-folder .tree .g { color: var(--frame-text); }
+.role-folder .tree .f { color: var(--frame-muted-text); }
+.role-viewer {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-rows: auto 1fr;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-inline-start: 1px solid var(--frame-border);
+}
+.role-viewer input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+}
+.role-viewer label {
+  grid-row: 1;
+  padding: var(--space-2);
+  border-bottom: 1px solid var(--frame-border);
+  background: #000;
+  color: var(--frame-code-text);
+  font-size: var(--fs-code);
+  text-align: center;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.role-viewer input:checked + label {
+  border-bottom-color: currentColor;
+  background: var(--frame-code-bg);
+  color: var(--frame-text);
+  font-weight: 700;
+}
+.role-viewer input:focus-visible + label {
+  outline: 2px solid var(--frame-text);
+  outline-offset: -2px;
+}
+.role-viewer pre { display: none; grid-column: 1 / -1; grid-row: 2; }
+.role-viewer input:checked + label + pre { display: block; }
+
 /* ---- the tree picture: a flat card, hard border, square corners ---- */
-.picture .label { font-size: var(--fs-base); margin-bottom: var(--space-2); }
 .tree {
   margin: 0;
   padding: var(--space-4);
@@ -275,8 +332,16 @@ nav li:first-child a { color: var(--fg); text-decoration: none; }
 /* The request, team activity and reply follow the thread's timeline. */
 .step--thread {
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.32fr);
-  grid-template-areas: "head ." "do tree" "post reply";
+  grid-template-areas: "head ." "setup setup" "do tree" "post reply";
 }
+.slack-setup {
+  grid-area: setup;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--space-3) var(--space-12);
+  align-items: start;
+}
+.slack-setup > p { grid-column: 1 / -1; margin: 0; }
 .step > .post { grid-area: post; }
 .step > .reply { grid-area: reply; }
 .thread { border: var(--hairline-strong); padding: var(--space-4) var(--space-5); }
@@ -337,14 +402,9 @@ footer p { margin: 0; }
   .wrap { padding: 0 var(--space-4); }
   .opening { padding: var(--space-12) 0 var(--space-8); }
   .step { grid-template-columns: minmax(0, 1fr); grid-template-areas: "head" "do" "tree"; padding: var(--space-8) 0; }
-  .step--thread { grid-template-areas: "head" "do" "tree" "post" "reply"; }
+  .role-frame, .slack-setup { grid-template-columns: minmax(0, 1fr); }
+  .role-viewer { border-inline-start: 0; border-top: 1px solid var(--frame-border); }
+  .step--thread { grid-template-areas: "head" "setup" "do" "tree" "post" "reply"; }
   .index-list a { grid-template-columns: 1fr; gap: 0; }
   .commands tbody th { width: 10ch; }
-}
-
-@media (max-width: 480px) {
-  #slack .tree {
-    font-size: clamp(1rem, 3vw, var(--fs-code));
-    padding-inline: var(--space-2);
-  }
 }

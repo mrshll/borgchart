@@ -3,15 +3,15 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>borgchart: teams of coding agents, defined in plain text files</title>
-<meta name="description" content="Teams of coding agents, defined in plain text files. A folder of YAML and Markdown is the team; brg runs it in tmux.">
+<title>borgchart.ai | Plain text agent teams</title>
+<meta name="description" content="Define and run agent org charts with simple files.">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <div class="wrap">
 <nav aria-label="Site">
 <ul>
-<li><a href="#top">borgchart</a></li>
+<li><a href="#top">borgchart.ai</a></li>
 <li><a href="#install">install</a></li>
 <li><a href="#commands">commands</a></li>
 <li><a href="#docs">docs</a></li>
@@ -20,51 +20,73 @@
 </nav>
 
 <header class="opening" id="top">
-<h1>Teams of coding agents, defined in plain text files.</h1>
-<p class="sub">A folder of YAML and Markdown is the team. brg runs it in tmux, with the <code>claude</code> and <code>codex</code> you already use.</p>
+<h1>Plain text agent teams</h1>
+<p class="sub">Define and run agent org charts with simple files.</p>
 <p class="install" tabindex="0"><span class="muted">$</span> <code>curl -fsSL https://borgchart.ai/install.sh | sh</code></p>
 </header>
 
 <main>
-<section class="step" id="role" aria-labelledby="role-h">
+<section class="step step--roles" id="role" aria-labelledby="role-h">
 <div class="head">
 <p class="eyebrow">Step 1</p>
-<h2 id="role-h">Define a role</h2>
-<p>A role is one Markdown file. The lines at the top select a model and effort. The rest is the standing instruction the agent opens with. You can read every word it is given.</p>
+<h2 id="role-h">Define some roles</h2>
 </div>
-<div class="do">
-<div class="frame">
-<p class="name"><span class="dir">shop/</span>lead.md</p>
-<pre data-file="shop/lead.md" tabindex="0"><span class="dim">---</span>
-<b>models</b>: {claude: opus high}     <span class="note">← model and effort</span>
-<span class="dim">---</span>
-You lead a small team working on the
-shop repository. Split each request
-into tasks one person could finish,
-and hand each to an implementer.
-<span class="dim">…</span></pre>
-<p class="status">The role file · an excerpt</p>
-</div>
-</div>
-<figure class="picture">
-<p class="eyebrow label">The folder after step 1</p>
-<pre class="tree" tabindex="0" role="img" aria-label="The template folder shop holds one new file, lead.md.">  <b>shop/</b>
-<span class="g">+</span> <span class="f">└─</span> lead.md</pre>
-<figcaption>One file in a folder. Nothing runs yet.</figcaption>
-<p class="key"><b>+</b> new in this step · <b>~</b> changed in this step</p>
+<div class="frame role-frame">
+<figure class="role-folder">
+<figcaption class="key"><b>+</b> new in this step · <b>~</b> changed in this step</figcaption>
+<pre class="tree" tabindex="0" role="img" aria-label="The template folder example-dev-team holds three new role files.">  <b>example-dev-team/</b>
+<span class="g">+</span> <span class="f">├─</span> implementer.md
+<span class="g">+</span> <span class="f">├─</span> lead.md
+<span class="g">+</span> <span class="f">└─</span> reviewer.md</pre>
 </figure>
+<fieldset class="role-viewer" aria-label="Role files">
+<input type="radio" name="role-file" id="file-lead" checked>
+<label for="file-lead">lead.md</label>
+<pre data-file="example-dev-team/lead.md" tabindex="0" aria-label="lead.md"><span class="dim">---</span>
+<b>models</b>:
+  claude: opus high
+  codex: astra medium
+<span class="dim">---</span>
+You lead a development team, owning
+the task, branches, plan, integration
+and pull requests. Brief implementers
+one bounded change at a time.</pre>
+<input type="radio" name="role-file" id="file-implementer">
+<label for="file-implementer">implementer.md</label>
+<pre data-file="example-dev-team/implementer.md" tabindex="0" aria-label="implementer.md"><span class="dim">---</span>
+<b>models</b>:
+  claude: opus medium
+  codex: sol high
+<span class="dim">---</span>
+Follow the written brief and file scope.
+Test behavior through the public interface.
+Commit locally on the brief's branch.
+Report what you built and checked.</pre>
+<input type="radio" name="role-file" id="file-reviewer">
+<label for="file-reviewer">reviewer.md</label>
+<pre data-file="example-dev-team/reviewer.md" tabindex="0" aria-label="reviewer.md"><span class="dim">---</span>
+<b>models</b>:
+  claude: opus high
+  codex: astra high
+<span class="dim">---</span>
+Review directly in one pass.
+Keep the reviewed checkout read-only.
+Run checks in your own scratch clone.
+Tie each finding to an observed failure
+or concrete requirement.</pre>
+</fieldset>
+</div>
 </section>
 
 <section class="step" id="template" aria-labelledby="template-h">
 <div class="head">
 <p class="eyebrow">Step 2</p>
 <h2 id="template-h">Define the team template</h2>
-<p><code>template.yaml</code> says who is on the team. <code>parent</code> draws the org chart, and messages follow it. Keep <code>shop/</code> in your template catalog so brg can find it by name.</p>
 </div>
 <div class="do">
 <div class="frame">
-<p class="name"><span class="dir">shop/</span>template.yaml</p>
-<pre data-file="shop/template.yaml" tabindex="0"><b>default</b>: claude
+<p class="name"><span class="dir">example-dev-team/</span>template.yaml</p>
+<pre data-file="example-dev-team/template.yaml" tabindex="0"><b>default</b>: claude
 <b>roles</b>:
   <b>lead</b>:
     <b>prompt</b>: lead.md
@@ -74,25 +96,20 @@ and hand each to an implementer.
     <b>parent</b>: lead       <span class="note">← reports to the lead</span>
     <b>start</b>: false       <span class="note">← made when there is work</span>
     <b>max</b>: 3             <span class="note">← keep up to three members</span>
-    <b>worktree</b>: true     <span class="note">← each in its own git worktree</span></pre>
-</div>
-<div class="frame">
-<p class="name"><span class="dir">shop/</span>implementer.md</p>
-<pre data-file="shop/implementer.md" tabindex="0"><span class="dim">---</span>
-models: {codex: sol high}
-<span class="dim">---</span>
-Reproduce the bug, make the fix, and
-report the result to your lead.</pre>
-<p class="status">Check the template with <code>brg validate shop</code></p>
+    <b>worktree</b>: true     <span class="note">← each in its own git worktree</span>
+  <b>reviewer</b>:
+    <b>prompt</b>: reviewer.md
+    <b>vendor</b>: claude
+    <b>parent</b>: lead
+    <b>start</b>: false</pre>
 </div>
 </div>
 <figure class="picture">
-<p class="eyebrow label">The folder after step 2</p>
-<pre class="tree" tabindex="0" role="img" aria-label="The template folder shop now holds template.yaml and implementer.md, both new, beside lead.md.">  <b>shop/</b>
-<span class="g">+</span> <span class="f">├─</span> template.yaml
-<span class="g">+</span> <span class="f">├─</span> implementer.md
-  <span class="f">└─ lead.md</span></pre>
-<figcaption>Three files define the team that runs in the next step.</figcaption>
+<pre class="tree" tabindex="0" role="img" aria-label="The template folder example-dev-team now holds template.yaml beside the three role files.">  <b>example-dev-team/</b>
+  <span class="f">├─</span> implementer.md
+  <span class="f">├─</span> lead.md
+  <span class="f">├─</span> reviewer.md
+<span class="g">+</span> <span class="f">└─</span> template.yaml</pre>
 </figure>
 </section>
 
@@ -100,40 +117,62 @@ report the result to your lead.</pre>
 <div class="head">
 <p class="eyebrow">Step 3</p>
 <h2 id="start-h">Start the team</h2>
-<p><code>brg create</code> starts a team from the template in your current folder, usually a repository. Each member runs in its own tmux window, signed in as you on your existing plan.</p>
 </div>
 <div class="do">
 <div class="frame">
 <p class="name">terminal</p>
 <pre tabindex="0"><span class="dim">$</span> cd ~/src/shop
-<span class="dim">$</span> <b>brg create shop</b>
-shop-u2j6  folder ~/src/shop
+<span class="dim">$</span> <b>brg validate example-dev-team</b>
+ok: 3 role(s), 0 plugin(s)
 <span class="dim">…</span>
-<span class="dim">$</span> <b>brg status shop-u2j6</b></pre>
+<span class="dim">$</span> <b>brg create example-dev-team</b>
+example-dev-team-6vjw  folder ~/src/shop
+<span class="dim">…</span>
+<span class="dim">$</span> <b>brg status example-dev-team-6vjw</b></pre>
 <p class="status">Use the team ID from <code>brg create</code> to check its status</p>
 </div>
 </div>
 <figure class="picture">
-<p class="eyebrow label">The tree after step 3</p>
-<pre class="tree cli" tabindex="0" role="img" aria-label="Team shop-u2j6 has one new member, lead-5y9q, idle and running Claude opus high.">  <b>borgchart</b>    <span class="f">· 1 idle</span>
+<pre class="tree cli" tabindex="0" role="img" aria-label="Team example-dev-team-6vjw has one new member, lead-me4d, idle and running Claude opus high.">  <b>borgchart</b>    <span class="f">· 1 idle</span>
 
-  <b>shop-u2j6</b>  <span class="f">folder ~/src/shop</span>
-<span class="g">+</span> <span class="f">└─</span> · lead-5y9q  idle   § opus high</pre>
-<figcaption>The folder is now a team. The lead is up and waiting for you. The implementer role has no member until the lead makes one.</figcaption>
+  <b>example-dev-team-6vjw</b>  <span class="f">folder ~/src/shop</span>
+<span class="g">+</span> <span class="f">└─</span> · lead-me4d  idle   § opus high</pre>
 <p class="key"><b>●</b> working · <b>·</b> idle · <b>§</b> Claude · <b>Λ</b> Codex</p>
 </figure>
 </section>
 
-<section class="step" id="slack" aria-labelledby="slack-h">
+<section class="step" id="message" aria-labelledby="message-h">
 <div class="head">
 <p class="eyebrow">Step 4</p>
-<h2 id="slack-h">Add a Slack bridge</h2>
-<p>A plugin is a plain program the template lists. The Slack plugin listens for mentions of its bot and hands each one to the lead as a message. Tokens go into brg's secret store, never into the template or an agent's environment.</p>
+<h2 id="message-h">Message the lead</h2>
+<p>You, agents, and plugins can send messages through the team’s message bus. The bus records each message before delivery.</p>
 </div>
 <div class="do">
 <div class="frame">
-<p class="name"><span class="dir">shop/</span>template.yaml</p>
-<pre data-file="shop/template.yaml" tabindex="0"><b>plugins</b>:
+<p class="name">terminal</p>
+<pre class="shell" tabindex="0"><span class="dim">$</span> <b>brg msg send example-dev-team-6vjw/lead-me4d</b> "Please look into the cart discount when quantity exceeds 9."
+committed: m1 (to lead-me4d): typed (submitted)
+<span class="dim">$</span> <b>brg status example-dev-team-6vjw</b></pre>
+</div>
+</div>
+<figure class="picture">
+<pre class="tree cli" tabindex="0" role="img" aria-label="lead-me4d has one unacknowledged message in team example-dev-team-6vjw.">  <b>borgchart</b>    <span class="f">· 1 idle</span>  <span class="f">1 unacked</span>
+
+  <b>example-dev-team-6vjw</b>  <span class="f">folder ~/src/shop</span>
+<span class="g">~</span> <span class="f">└─</span> · lead-me4d  idle   § opus high<span class="f">  1 unacked</span></pre>
+</figure>
+</section>
+
+<section class="step step--thread" id="slack" aria-labelledby="slack-h">
+<div class="head">
+<p class="eyebrow">Step 5</p>
+<h2 id="slack-h">Add a Slack plugin</h2>
+<p>A plugin is a plain program the template lists. The Slack plugin listens for mentions of its bot and hands each one to the lead as a message. Tokens go into brg's secret store.</p>
+</div>
+<div class="slack-setup">
+<div class="frame">
+<p class="name"><span class="dir">example-dev-team/</span>template.yaml</p>
+<pre data-file="example-dev-team/template.yaml" tabindex="0"><b>plugins</b>:
   <b>slack</b>:
     <b>process</b>: [brg-slack, mentions]
     <b>delivers_to</b>: lead         <span class="note">← requests go to the lead</span>
@@ -153,33 +192,16 @@ shop-u2j6  folder ~/src/shop
 <div class="frame">
 <p class="name">terminal</p>
 <pre tabindex="0"><span class="dim">$</span> example-secrets read fake://slack/app-token \
-    | <b>brg secret add shop-u2j6 SLACK_APP_TOKEN</b>
+    | <b>brg secret add example-dev-team-6vjw SLACK_APP_TOKEN</b>
 <span class="dim">$</span> example-secrets read fake://slack/bot-token \
-    | <b>brg secret add shop-u2j6 SLACK_BOT_TOKEN</b>
-<span class="dim">$</span> <b>brg up shop-u2j6</b>     <span class="note">← starts the listener</span>
-<span class="dim">$</span> <b>brg stop shop-u2j6/lead-5y9q</b>
-<span class="dim">$</span> <b>brg start shop-u2j6/lead-5y9q</b>     <span class="note">← loads the new grant</span>
-<span class="dim">$</span> <b>brg status shop-u2j6</b></pre>
+    | <b>brg secret add example-dev-team-6vjw SLACK_BOT_TOKEN</b>
+<span class="dim">$</span> <b>brg up example-dev-team-6vjw</b>     <span class="note">← starts the listener</span>
+<span class="dim">$</span> <b>brg stop example-dev-team-6vjw/lead-me4d</b>
+<span class="dim">$</span> <b>brg start example-dev-team-6vjw/lead-me4d</b>     <span class="note">← loads the new grant</span></pre>
 <p class="status">Pipe both tokens from your secret manager, then restart the lead to load its Slack commands</p>
 </div>
 <p><a href="https://github.com/mrshll/borgchart/blob/main/plugins/slack/README.md#mention-requests">Set up the Slack app and its tokens →</a></p>
 <p class="muted"><code>brg validate</code> warns that the unrestricted lead receives Slack requests and can use the listener's actions. The <code>restricted_access</code> setting limits what the lead can access.</p>
-</div>
-<figure class="picture">
-<p class="eyebrow label">The tree after step 4</p>
-<pre class="tree cli" tabindex="0" role="img" aria-label="Team shop-u2j6 still has one idle lead. The lead's row now includes the Slack listener in brackets.">  <b>borgchart</b>    <span class="f">· 1 idle</span>
-
-  <b>shop-u2j6</b>  <span class="f">folder ~/src/shop</span>
-<span class="g">~</span> <span class="f">└─</span> · lead-5y9q  idle   § opus high  <span class="f">[slack]</span></pre>
-<figcaption>Same team, same lead. <b>[slack]</b> on the lead's row is the listener: a process brg runs beside the members and reports on here.</figcaption>
-</figure>
-</section>
-
-<section class="step step--thread" id="mention" aria-labelledby="mention-h">
-<div class="head">
-<p class="eyebrow">Step 5</p>
-<h2 id="mention-h">Message @brg from Slack</h2>
-<p>Mention the bot in a channel it has joined. The lead gets the request, makes an implementer for it, and answers in the thread when there is a pull request to look at.</p>
 </div>
 <div class="do">
 <div class="thread" role="group" aria-label="Example Slack request">
@@ -189,21 +211,21 @@ shop-u2j6  folder ~/src/shop
 <p class="react">reaction: eyes · the lead has the request</p>
 </div>
 <div class="frame">
-<p class="name">lead-5y9q</p>
-<pre class="shell" tabindex="0"><span class="dim">$</span> <b>brg create shop-u2j6/implementer --name discount --branch fix-cart-discount</b></pre>
+<p class="name">lead-me4d</p>
+<pre class="shell" tabindex="0"><span class="dim">$</span> <b>brg create example-dev-team-6vjw/implementer --name discount --branch fix-cart-discount</b>
+<span class="dim">$</span> <b>brg status example-dev-team-6vjw</b></pre>
 </div>
 </div>
 <figure class="picture">
-<p class="eyebrow label">The tree while they work <span class="muted">· 14:10</span></p>
-<pre class="tree cli" tabindex="0" role="img" aria-label="Team shop-u2j6 has two working members. Lead-5y9q is running Claude opus high with the Slack listener. Its new report, implementer-discount, is running Codex gpt-6.2-sol high.">  <b>borgchart</b>    <span class="on">● 2 working</span>
+<pre class="tree cli" tabindex="0" role="img" aria-label="Team example-dev-team-6vjw has two working members. lead-me4d is running Claude opus high with the Slack listener, and implementer-discount is running Codex gpt-6.2-sol high.">  <b>borgchart</b>    <span class="on">● 2 working</span>
 
-  <b>shop-u2j6</b>  <span class="f">folder ~/src/shop</span>
-<span class="g">~</span> <span class="f">└─</span> <span class="on">● lead-5y9q</span>                <span class="on">working</span>   § opus high         <span class="f">[slack]</span>
-<span class="g">+</span> <span class="f">   └─</span> <span class="on">● implementer-discount</span>  <span class="on">working</span>   Λ gpt-6.2-sol high</pre>
+  <b>example-dev-team-6vjw</b>  <span class="f">folder ~/src/shop</span>
+<span class="g">~</span> <span class="f">└─</span> <span class="on">● lead-me4d</span>              <span class="on">  working</span>   § opus high         <span class="f">[slack]</span>
+<span class="g">+</span> <span class="f">   └─</span> <span class="on">● implementer-discount</span><span class="on">  working</span>   Λ gpt-6.2-sol high</pre>
 <figcaption><b>implementer-discount</b> runs Codex in its own git worktree on <code>fix-cart-discount</code>. Use <code>brg attach</code> to open either member's session.</figcaption>
 </figure>
 <div class="frame post">
-<p class="name">lead-5y9q <span class="dir">· replying to Dana</span></p>
+<p class="name">lead-me4d <span class="dir">· replying to Dana</span></p>
 <pre class="shell" tabindex="0"><span class="dim">$</span> <b>brg-slack reply</b> C0000EXAMPLE-1700000000.000100 \
     "Fixed. The discount was applied before the quantity cap. The change and a test are in https://example.com/example-org/shop/pull/212, ready for your review."</pre>
 </div>
