@@ -1,0 +1,23 @@
+default: claude
+plugins:
+  slack:
+    process: [brg-slack, mentions]
+    delivers_to: lead
+    env:
+      SLACK_APP_TOKEN:
+      SLACK_BOT_TOKEN:
+      SLACK_MENTION_USERS: U0000DANA
+    actions:
+      reply: brg-slack reply <request_id> <text>
+      thread: brg-slack thread <request_id>
+roles:
+  lead:
+    prompt: lead.md
+    plugins: {slack: [thread, reply]}
+  implementer:
+    prompt: implementer.md
+    vendor: codex
+    parent: lead
+    start: false
+    max: 3
+    worktree: true
