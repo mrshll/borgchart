@@ -30,6 +30,7 @@ enum Mode {
     Mute,
     /// The folder-trust screen; `trust_choice` 0 = "No, exit", 1 = "Yes".
     Trust,
+    RepositoryTrust,
     AddDir,
     /// Codex's folder-trust screen (0.165.0), "Trust and continue" highlighted.
     CodexTrust,
@@ -137,6 +138,21 @@ fn hooks(vendor: Vendor, args: &[String]) -> (Vec<String>, Vec<String>) {
 impl Agent {
     fn draw(&self) {
         let (title, mut body) = match (self.vendor, self.mode) {
+            (_, Mode::RepositoryTrust) => {
+                let mut screen = include_str!("../fixtures/screens/claude-2.1.335-repository-trust-124.txt")
+                    .replace(
+                        "/tmp/brg-trust-probe-sample/state/worktrees/example-engineering-team.linked-member-with-a-long-folder-name",
+                        &std::env::current_dir().unwrap().display().to_string(),
+                    ).replace("/tmp/brg-trust-probe-sample/source", &fs::read_to_string(
+                        PathBuf::from(std::env::var_os("HOME").unwrap()).join("fake-agent/repository-trust")
+                    ).unwrap());
+                if self.trust_choice == 1 {
+                    screen = screen
+                        .replace(" ❯ No, exit", "   No, exit")
+                        .replace("   Yes, I trust", " ❯ Yes, I trust");
+                }
+                (String::new(), screen.lines().map(str::to_string).collect())
+            }
             (_, Mode::AddDir) => (
                 String::new(),
                 include_str!("../fixtures/screens/claude-2.1.326-add-dir.txt")
@@ -600,7 +616,11 @@ fn main() {
         mode: if add_dir {
             Mode::AddDir
         } else if trust_first {
-            Mode::Trust
+            if flag("repository-trust") {
+                Mode::RepositoryTrust
+            } else {
+                Mode::Trust
+            }
         } else if codex_trust_first {
             Mode::CodexTrust
         } else if dialog_first {
@@ -652,7 +672,15 @@ fn main() {
     let mut in_paste = false;
     loop {
         match rx.recv_timeout(Duration::from_millis(100)) {
-            Ok(b) => pending.push(b),
+            Ok(b) => {
+                if agent.mode == Mode::RepositoryTrust {
+                    log_event(
+                        &agent.log,
+                        serde_json::json!({"event": "repository-trust-key", "byte": b}),
+                    );
+                }
+                pending.push(b);
+            }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
@@ -713,7 +741,7 @@ fn main() {
                 pending.drain(..key.len());
                 if agent.mode == Mode::Trust && agent.trust_dropped_keys > 0 {
                     agent.trust_dropped_keys -= 1;
-                } else if agent.mode == Mode::Trust {
+                } else if matches!(agent.mode, Mode::Trust | Mode::RepositoryTrust) {
                     if let Ok(delay) = fs::read_to_string(
                         PathBuf::from(&home)
                             .join("fake-agent")
@@ -749,7 +777,7 @@ fn main() {
                     run_start_hooks(&agent.log, &agent.start_hooks);
                     agent.draw();
                 }
-                b'\r' | b'\n' if agent.mode == Mode::Trust => {
+                b'\r' | b'\n' if matches!(agent.mode, Mode::Trust | Mode::RepositoryTrust) => {
                     if flag("trust-drops-enter") {
                         log_event(
                             &agent.log,

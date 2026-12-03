@@ -36,6 +36,11 @@ rules:
     priority: 100
     bottom: 30
     all: ['^ +(❯ )?Yes, I trust this folder$', '^ Enter to confirm · Esc to cancel$']
+  - id: repository-trust-dialog
+    state: blocked
+    priority: 100
+    bottom: 30
+    all: ['^ This folder is part of the repository at:$', '^ +(❯ )?Yes, I trust this folder and its repository$', '^ Enter to confirm · Esc to cancel[ \t]*\z']
   - id: imports-dialog
     state: blocked
     priority: 100

@@ -171,6 +171,7 @@ struct Started {
     locked: bool,
     /// The declared cwd whose Claude folder-trust dialog a start may accept.
     trust_dir: Option<PathBuf>,
+    trust_repository: Option<PathBuf>,
     /// A Codex member started without session trust: the start watches for
     /// its trust screen, only to say so; it never answers it.
     watch_codex_trust: bool,
@@ -198,9 +199,11 @@ fn launched(tmux: &Tmux, session: &str, s: &Started) -> Launched {
 
 /// The id of the rules that recognize each vendor's folder-trust screen.
 const TRUST_RULE: &str = "trust-dialog";
+const REPOSITORY_TRUST_RULE: &str = "repository-trust-dialog";
 const ADD_DIR_RULE: &str = "add-dir-dialog";
 const TRUST_NO_SELECTED: &str = " ❯ No, exit";
 const TRUST_YES_SELECTED: &str = " ❯ Yes, I trust this folder";
+const REPOSITORY_YES_SELECTED: &str = " ❯ Yes, I trust this folder and its repository";
 
 fn has_line(screen: &str, line: &str) -> bool {
     screen.lines().any(|l| l.trim_end() == line)
@@ -215,6 +218,34 @@ pub fn trust_dialog_path(screen: &str) -> Option<PathBuf> {
         path.push_str(line.trim());
     }
     path.starts_with('/').then(|| PathBuf::from(path))
+}
+
+/// The grant the screen offers, only when both its workspace and its scope
+/// match this start. Claude ends a wrapped repository name with its warning.
+fn trust_target<'a>(
+    screen: &str,
+    rule: Option<&str>,
+    start: &'a Started,
+) -> Option<(&'a Path, &'static str)> {
+    let folder = start.trust_dir.as_deref()?;
+    if trust_dialog_path(screen).as_deref() != Some(folder) {
+        return None;
+    }
+    match rule? {
+        TRUST_RULE => Some((folder, TRUST_YES_SELECTED)),
+        REPOSITORY_TRUST_RULE => {
+            let repository = start.trust_repository.as_deref()?;
+            let (_, tail) = screen.split_once("\n This folder is part of the repository at:\n")?;
+            let (path, _) = tail.split_once("\n Saying yes trusts that whole repository,")?;
+            let displayed = path
+                .lines()
+                .map(|l| l.strip_prefix(' ').unwrap_or(l))
+                .collect::<String>();
+            (repository.to_str() == Some(&displayed))
+                .then_some((repository, REPOSITORY_YES_SELECTED))
+        }
+        _ => None,
+    }
 }
 
 /// What a start reports for a member another start replaced while this one
@@ -851,6 +882,11 @@ fn start_members(
             && member.vendor == Vendor::Claude
             && auto_trust.unwrap_or(posture == Posture::Locked))
         .then(|| cwd.clone());
+        let trust_repository = if trust_dir.is_some() && auto_trust == Some(true) {
+            crate::worktree::trust_repository(&inst.id, &record.folder, &cwd)
+        } else {
+            None
+        };
         // Codex: trust passed as session config, only with `auto_trust: true`
         // and only without restricted access. A trusted folder's `.codex/` loads, and a
         // restricted Codex member can write its folder, so it could configure its
@@ -1090,6 +1126,7 @@ fn start_members(
             vendor: member.vendor,
             locked: posture == Posture::Locked,
             trust_dir,
+            trust_repository,
             watch_codex_trust: member.vendor == Vendor::Codex && codex_trust.is_none(),
             pane,
         });
@@ -1272,7 +1309,7 @@ fn start_members(
         let id = &s.id;
         let deadline = Instant::now() + gate_wait();
         let mut trusted = false;
-        let mut selecting_trust = false;
+        let mut selecting_trust = None;
         let mut idle_since = None;
         loop {
             if s.locked && state.gate_marker(id).exists() {
@@ -1307,25 +1344,20 @@ fn start_members(
                 break;
             }
             let screen = tmux.capture(&session, id);
-            let reading = rules::load(s.vendor)
-                .map(|r| r.read(&w.title, &screen))
-                .ok();
-            let is_trust = reading.as_ref().and_then(|r| r.rule.as_deref()) == Some(TRUST_RULE);
+            let rules = rules::load(s.vendor).ok();
+            let reading = rules.as_ref().map(|r| r.read(&w.title, &screen));
+            let rule = reading.as_ref().and_then(|r| r.rule.as_deref());
+            let is_trust = rule == Some(TRUST_RULE);
+            let repository_trust = rule == Some(REPOSITORY_TRUST_RULE);
             if reading.as_ref().map(|r| r.state) != Some(State::Idle) {
                 idle_since = None;
             }
-            let accept = is_trust
-                && !trusted
-                && s.trust_dir.is_some()
-                && trust_dialog_path(&screen).as_deref() == s.trust_dir.as_deref()
+            if !trusted
+                && let Some(target @ (path, yes)) = trust_target(&screen, rule, s)
                 && (has_line(&screen, TRUST_NO_SELECTED)
-                    || (selecting_trust && has_line(&screen, TRUST_YES_SELECTED)));
-            if accept {
-                let dir = s
-                    .trust_dir
-                    .as_ref()
-                    .map(|d| d.display().to_string())
-                    .unwrap_or_default();
+                    || (selecting_trust == Some(target) && has_line(&screen, yes)))
+            {
+                let dir = path.display().to_string();
                 // Move to "Yes, I trust this folder", confirm it is now the
                 // highlighted choice on the same dialog, and only then press
                 // Enter. Nothing else is ever answered.
@@ -1380,18 +1412,20 @@ fn start_members(
                 // pressed: Down wraps back to "No".
                 tmux.ok(&["send-keys", "-t", t, "End"])?;
                 // Our previous End may take effect between the retry's reads.
-                selecting_trust = true;
+                selecting_trust = Some(target);
                 std::thread::sleep(Duration::from_millis(250));
                 let after = tmux.capture(&session, id);
+                let after_reading = rules.as_ref().map(|r| r.read(&w.title, &after));
                 let same = tmux.pane_in_mode(t) == Some(false)
-                    && trust_dialog_path(&after).as_deref() == s.trust_dir.as_deref();
+                    && after_reading == reading
+                    && trust_target(&after, rule, s) == Some(target);
                 // Claude draws the dialog before it reads keys and drops a
                 // key pressed that early: while "No" is still highlighted,
                 // press End again on the next round.
                 if same && has_line(&after, TRUST_NO_SELECTED) && Instant::now() < deadline {
                     continue;
                 }
-                if !(same && has_line(&after, TRUST_YES_SELECTED)) {
+                if !(same && has_line(&after, yes)) {
                     append(
                         &mut outcomes,
                         id,
@@ -1410,7 +1444,14 @@ fn start_members(
                 append(
                     &mut outcomes,
                     id,
-                    format!("accepted folder trust for {dir}"),
+                    format!(
+                        "accepted {} trust for {dir}",
+                        if repository_trust {
+                            "repository"
+                        } else {
+                            "folder"
+                        }
+                    ),
                 );
                 trusted = true;
                 std::thread::sleep(Duration::from_millis(300));
@@ -1418,10 +1459,11 @@ fn start_members(
             }
             match reading.map(|r| r.state) {
                 // Enter may still be queued behind slow selection keys.
-                Some(State::Blocked) if is_trust && trusted && Instant::now() < deadline => {}
+                Some(State::Blocked)
+                    if (is_trust || repository_trust) && trusted && Instant::now() < deadline => {}
                 // Left for a person, never answered here; a `locked` member's
                 // gate must still report in afterwards (`msg send` checks).
-                Some(State::Blocked) if is_trust => {
+                Some(State::Blocked) if is_trust || repository_trust => {
                     append(
                         &mut outcomes,
                         id,
@@ -4218,7 +4260,14 @@ pub fn not_started(start: bool) -> String {
 /// What `status` prints in a member's state column.
 pub fn state_label(row: &StatusRow) -> String {
     match row.state.as_str() {
-        "blocked" if row.rule.as_deref() == Some(TRUST_RULE) => "blocked (folder trust)".into(),
+        "blocked"
+            if matches!(
+                row.rule.as_deref(),
+                Some(TRUST_RULE | REPOSITORY_TRUST_RULE)
+            ) =>
+        {
+            "blocked (folder trust)".into()
+        }
         "blocked" if row.rule.as_deref() == Some(ADD_DIR_RULE) => "blocked (new folder)".into(),
         NOT_STARTED => not_started(row.start),
         STOPPED if row.expected_running => format!("{STOPPED} (should be running)"),
@@ -4586,6 +4635,7 @@ fn status_with_counts(
                 if row.state == "blocked" {
                     let prompt = match row.rule.as_deref() {
                         Some(TRUST_RULE) => "folder trust",
+                        Some(REPOSITORY_TRUST_RULE) => "folder trust for the whole repository",
                         Some(ADD_DIR_RULE) => "Claude's \"Adding a new directory\" prompt",
                         Some(rule) => rule,
                         None => "an unknown prompt",
@@ -6410,6 +6460,21 @@ mod tests {
             None
         );
         assert_eq!(trust_dialog_path("no dialog here\n"), None);
+    }
+
+    #[test]
+    fn wrapped_workspace_path_excludes_the_repository_named_below_it() {
+        for screen in [
+            include_str!("../tests/fixtures/screens/claude-2.1.335-repository-trust-80.txt"),
+            include_str!("../tests/fixtures/screens/claude-2.1.335-repository-trust-124.txt"),
+        ] {
+            assert_eq!(
+                trust_dialog_path(screen).as_deref(),
+                Some(Path::new(
+                    "/tmp/brg-trust-probe-sample/state/worktrees/example-engineering-team.linked-member-with-a-long-folder-name"
+                ))
+            );
+        }
     }
 
     #[test]

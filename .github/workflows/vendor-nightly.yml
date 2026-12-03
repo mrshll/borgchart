@@ -67,6 +67,12 @@ jobs:
           BORGCHART_LIVE_THROWAWAY: '1'
           BORGCHART_LIVE_STRICT: '1'
           BORGCHART_LIVE_CODEX_MODEL: gpt-6.1-terra low
+      - name: Claude repository consent in a narrow worktree
+        if: github.job == 'latest'
+        run: cargo test --locked --test live cases::claude_accepts_repository_trust_in_a_narrow_linked_worktree -- --exact --ignored --nocapture
+        env:
+          BORGCHART_LIVE: '1'
+          BORGCHART_LIVE_THROWAWAY: '1'
       - name: Scrub before uploading
         id: scrub
         if: always()

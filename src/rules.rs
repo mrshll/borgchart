@@ -294,6 +294,8 @@ mod tests {
             ("claude-2.1.326-add-dir-yes.txt", State::Blocked),
             ("claude-2.1.326-add-dir.txt", State::Blocked),
             ("claude-2.1.326-imports.txt", State::Blocked),
+            ("claude-2.1.335-repository-trust-80.txt", State::Blocked),
+            ("claude-2.1.335-repository-trust-124.txt", State::Blocked),
             ("claude-composer-draft-normal.ansi", State::Idle),
             ("claude-composer-draft.ansi", State::Idle),
             ("claude-composer-empty-normal.ansi", State::Idle),
@@ -392,6 +394,18 @@ mod tests {
         }
         let prose = include_str!("../tests/fixtures/screens/claude-selection-prose.txt");
         assert_ne!(claude().read("", prose).state, State::Blocked);
+    }
+
+    #[test]
+    fn repository_trust_is_reported_separately_from_plain_folder_consent() {
+        for screen in [
+            include_str!("../tests/fixtures/screens/claude-2.1.335-repository-trust-80.txt"),
+            include_str!("../tests/fixtures/screens/claude-2.1.335-repository-trust-124.txt"),
+        ] {
+            let reading = claude().read("", screen);
+            assert_eq!(reading.state, State::Blocked);
+            assert_eq!(reading.rule.as_deref(), Some("repository-trust-dialog"));
+        }
     }
 
     #[test]
