@@ -40,25 +40,25 @@
 <dt>~</dt><dd>changed in this step</dd>
 </dl>
 </figcaption>
-<pre class="tree" tabindex="0" role="img" aria-label="The template folder example-dev-team holds three new role files.">  <b>example-dev-team/</b>
-<span class="g">+</span> <span class="f">├─</span> implementer.md
-<span class="g">+</span> <span class="f">├─</span> lead.md
-<span class="g">+</span> <span class="f">└─</span> reviewer.md</pre>
-</figure>
-<fieldset class="role-viewer" aria-label="Role files">
-<input type="radio" name="role-file" id="file-lead" checked>
-<label for="file-lead">lead.md</label>
-<pre data-file="example-dev-team/lead.md" tabindex="0" aria-label="lead.md"><span class="dim">---</span>
-<b>models</b>:
-  claude: opus high
-  codex: astra medium
-<span class="dim">---</span>
-You lead a development team, owning
-the task, branches, plan, integration
-and pull requests. Brief implementers
-one bounded change at a time.</pre>
+<fieldset class="tree" aria-label="Role files">
+<div class="role-directory"><b>example-dev-team/</b></div>
+<div>
 <input type="radio" name="role-file" id="file-implementer">
-<label for="file-implementer">implementer.md</label>
+<label for="file-implementer"><span aria-hidden="true"><span class="g">+</span> <span class="f">├─</span></span> implementer.md</label>
+</div>
+<div>
+<input type="radio" name="role-file" id="file-lead" checked>
+<label for="file-lead"><span aria-hidden="true"><span class="g">+</span> <span class="f">├─</span></span> lead.md</label>
+</div>
+<div>
+<input type="radio" name="role-file" id="file-reviewer">
+<label for="file-reviewer"><span aria-hidden="true"><span class="g">+</span> <span class="f">└─</span></span> reviewer.md</label>
+</div>
+</fieldset>
+</figure>
+<div class="role-viewer">
+<div id="role-file-implementer">
+<p class="name"><span class="dir">example-dev-team/</span>implementer.md</p>
 <pre data-file="example-dev-team/implementer.md" tabindex="0" aria-label="implementer.md"><span class="dim">---</span>
 <b>models</b>:
   claude: opus medium
@@ -68,8 +68,21 @@ Follow the written brief and file scope.
 Test behavior through the public interface.
 Commit locally on the brief's branch.
 Report what you built and checked.</pre>
-<input type="radio" name="role-file" id="file-reviewer">
-<label for="file-reviewer">reviewer.md</label>
+</div>
+<div id="role-file-lead">
+<p class="name"><span class="dir">example-dev-team/</span>lead.md</p>
+<pre data-file="example-dev-team/lead.md" tabindex="0" aria-label="lead.md"><span class="dim">---</span>
+<b>models</b>:
+  claude: opus high
+  codex: astra medium
+<span class="dim">---</span>
+You lead a development team, owning
+the task, branches, plan, integration
+and pull requests. Brief implementers
+one bounded change at a time.</pre>
+</div>
+<div id="role-file-reviewer">
+<p class="name"><span class="dir">example-dev-team/</span>reviewer.md</p>
 <pre data-file="example-dev-team/reviewer.md" tabindex="0" aria-label="reviewer.md"><span class="dim">---</span>
 <b>models</b>:
   claude: opus high
@@ -80,7 +93,8 @@ Keep the reviewed checkout read-only.
 Run checks in your own scratch clone.
 Tie each finding to an observed failure
 or concrete requirement.</pre>
-</fieldset>
+</div>
+</div>
 </div>
 </section>
 

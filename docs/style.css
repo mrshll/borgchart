@@ -235,7 +235,7 @@ nav li:first-child a { color: var(--fg); text-decoration: none; }
 
 .frame .status code { background: none; border: 0; padding: 0; color: var(--frame-code-text); }
 
-/* Native radios select a role file. Without CSS, the files follow their labels. */
+/* Native radios in the tree select a role file. */
 .role-frame {
   grid-column: 1 / -1;
   display: grid;
@@ -259,50 +259,43 @@ nav li:first-child a { color: var(--fg); text-decoration: none; }
 .change-key dd { margin: 0; }
 .change-key b, .change-key dt { color: var(--frame-text); font-weight: 700; }
 .role-folder .tree {
+  min-width: 0;
   border: 0;
-  background: var(--frame-bg);
+  color: var(--frame-code-text);
+  white-space: normal;
 }
 .role-folder .tree .g { color: var(--frame-text); }
 .role-folder .tree .f { color: var(--frame-muted-text); }
-.role-viewer {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  grid-template-rows: auto 1fr;
-  min-width: 0;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  border-inline-start: 1px solid var(--frame-border);
-}
-.role-viewer input {
+.role-directory { padding-inline-start: 2ch; }
+.role-folder input {
   position: absolute;
   width: 1px;
   height: 1px;
   clip-path: inset(50%);
 }
-.role-viewer label {
-  grid-row: 1;
-  padding: var(--space-2);
-  border-bottom: 1px solid var(--frame-border);
-  background: #000;
-  color: var(--frame-code-text);
-  font-size: var(--fs-code);
-  text-align: center;
-  overflow-wrap: anywhere;
-  cursor: pointer;
-}
-.role-viewer input:checked + label {
-  border-bottom-color: currentColor;
-  background: var(--frame-code-bg);
+.role-folder label { display: block; cursor: pointer; }
+.role-folder input:checked + label {
+  background: var(--frame-border);
   color: var(--frame-text);
   font-weight: 700;
 }
-.role-viewer input:focus-visible + label {
+.role-folder input:focus-visible + label {
   outline: 2px solid var(--frame-text);
-  outline-offset: -2px;
+  outline-offset: 2px;
 }
-.role-viewer pre { display: none; grid-column: 1 / -1; grid-row: 2; }
-.role-viewer input:checked + label + pre { display: block; }
+.role-viewer {
+  display: grid;
+  min-width: 0;
+  border-inline-start: 1px solid var(--frame-border);
+}
+.role-viewer > div { display: none; }
+.role-frame:has(#file-implementer:checked) #role-file-implementer,
+.role-frame:has(#file-lead:checked) #role-file-lead,
+.role-frame:has(#file-reviewer:checked) #role-file-reviewer {
+  display: grid;
+  grid-template-rows: auto 1fr;
+}
+.role-viewer pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* ---- the tree picture: a flat card, hard border, square corners ---- */
 .tree {
