@@ -2435,6 +2435,70 @@ fn trust_env(config: &str) -> Env {
     env
 }
 
+fn repository_trust_env(config: &str, matching: bool) -> Env {
+    let env = trust_env(config);
+    let repo = env.path("work");
+    assert!(
+        Command::new("git")
+            .args(["init", "--quiet"])
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .current_dir(&repo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    env.write(
+        "home/fake-agent/repository-trust",
+        if matching {
+            repo.to_str().unwrap()
+        } else {
+            "/tmp/example/other-repository"
+        },
+    );
+    env
+}
+
+#[test]
+fn explicit_auto_trust_accepts_the_team_repository() {
+    let env = repository_trust_env("auto_trust: true\n", true);
+    let out = env.brg(&["up"]);
+    assert!(out.status.success(), "{}", stdout(&out));
+    let row = status_of(&env, "alpha");
+    assert_eq!(
+        row["trust_accepted"],
+        env.path("work").to_str().unwrap(),
+        "{row}"
+    );
+    env.wait_for("alpha idle after repository trust", |e| {
+        e.state_of("alpha") == "idle"
+    });
+}
+
+fn assert_repository_prompt_untouched(env: Env) {
+    let out = env.brg(&["up"]);
+    assert!(out.status.success(), "{}", stdout(&out));
+    let row = status_of(&env, "alpha");
+    assert_eq!(row["state"], "blocked", "{row}");
+    assert_eq!(row["rule"], "repository-trust-dialog", "{row}");
+    assert!(row["trust_accepted"].is_null(), "{row}");
+    assert!(
+        !env.events("alpha")
+            .iter()
+            .any(|e| e["event"] == "repository-trust-key")
+    );
+}
+
+#[test]
+fn folder_auto_trust_leaves_a_different_repository_to_a_person() {
+    assert_repository_prompt_untouched(repository_trust_env("auto_trust: true\n", false));
+}
+
+#[test]
+fn restricted_default_does_not_grant_repository_trust() {
+    assert_repository_prompt_untouched(repository_trust_env("", true));
+}
+
 #[test]
 fn wrapped_folder_trust_is_accepted_without_including_dialog_prose() {
     let env = trust_env("");

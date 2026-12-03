@@ -1,0 +1,24 @@
+
+────────────────────────────────────────────────────────────────────────────────
+ Accessing workspace:
+
+ /tmp/brg-trust-probe-sample/state/worktrees/example-engineering-team.linked-me
+ mber-with-a-long-folder-name
+
+ Quick safety check: Is this a project you created or one you trust? (Like your
+ own code, a well-known open source project, or work from your team). If not,
+ take a moment to review what's in this folder first.
+
+ Claude Code'll be able to read, edit, and execute files here.
+
+ Security guide
+
+ This folder is part of the repository at:
+ /tmp/brg-trust-probe-sample/source
+ Saying yes trusts that whole repository, including anything added there later,
+ and its settings can run commands.
+
+ ❯ No, exit
+   Yes, I trust this folder and its repository
+
+ Enter to confirm · Esc to cancel
