@@ -71,7 +71,7 @@ fn command() -> clap::Command {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Check a team template, timer schedules and brg's configuration without starting a team.
+    /// Check a team template, its timer schedules and brg's configuration.
     ///
     /// It also lists the files each agent role's instruction is read from.
     Validate {
