@@ -344,6 +344,7 @@ nav li:first-child a { color: var(--fg); text-decoration: none; }
 .thread .who span { color: var(--muted); font-size: var(--fs-sm); }
 .thread .said { margin: var(--space-1) 0 0; overflow-wrap: anywhere; }
 .thread .react { margin: var(--space-2) 0 0; color: var(--muted); font-size: var(--fs-sm); }
+.thread .reaction { display: inline-block; padding: 0 var(--space-1); border: var(--hairline); border-radius: var(--radius-lg); font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif; }
 .thread.reply { border-width: 0 0 0 1px; margin: 0; }
 
 /* ---- the close ---- */
