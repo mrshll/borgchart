@@ -1,128 +1,293 @@
 <!doctype html>
-<!-- borgchart.ai. GitHub Pages serves docs/ on main as it is (CNAME,
-     .nojekyll; no build step). The first screen is hero.js, which types the
-     team in hero-team.js (tests/site_hero.rs checks every stage of it
-     validates); the palette and layout are style.css; the command text is
-     the COMMANDS section below. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>borgchart: teams of coding agents, defined in plain text files</title>
-<meta name="description" content="Teams of coding agents, defined in plain text files. A folder of YAML and Markdown is the team; brg runs it in tmux.">
+<title>borgchart.ai | Plain text agent teams</title>
+<meta name="description" content="Define and run agent org charts with simple files.">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<header class="hero">
-<h1>Teams of coding agents, defined in plain text files.</h1>
-<p class="sub">A folder of YAML and Markdown is the team. brg runs it in tmux.</p>
+<div class="wrap">
+<nav aria-label="Site">
+<ul>
+<li><a href="#top">borgchart.ai</a></li>
+<li><a href="#install">install</a></li>
+<li><a href="#commands">commands</a></li>
+<li><a href="#docs">docs</a></li>
+<li><a href="https://github.com/mrshll/borgchart">github</a></li>
+</ul>
+</nav>
 
-<div id="hero-stage" class="stage" role="img" aria-label="A team template being edited, beside the team it makes. Typing a reviewer role and its Markdown prompt adds a reviewer; a qa role naming another template adds a whole child team under the lead; an on-call role and the Slack plugin add a member that wakes when an alert lands in #ops-high. Then it starts again.">
-<div class="pane editor" aria-hidden="true">
-<div class="tabs"><span class="faded dir">engineering/</span> <button type="button" class="tab" data-file="template.yaml" tabindex="-1">template.yaml</button> <button type="button" class="tab" data-file="reviewer.md" tabindex="-1">reviewer.md</button></div>
-<div class="body files"></div>
-<div class="body cmd"><span class="faded">$</span> <span class="cmd-text"></span></div>
-</div>
-<div class="pane crew" aria-hidden="true">
-<div class="body">
-<div class="band"></div>
-<div class="head"></div>
-<div class="rows">The team shows here; it needs JavaScript.</div>
-</div>
-</div>
-</div>
-
-<p class="install"><span class="faded">$</span> <code>curl -fsSL https://borgchart.ai/install.sh | sh</code></p>
+<header class="opening" id="top">
+<h1>Plain text agent teams</h1>
+<p class="sub">Define and run agent org charts with simple files.</p>
+<p class="install" tabindex="0"><span class="muted">$</span> <code>curl -fsSL https://borgchart.ai/install.sh | sh</code></p>
 </header>
 
 <main>
-<!-- What sets borgchart apart; each claim is checked against the code
-     (src/launch.rs opening_prompt) and docs (format.md, concepts.md). -->
-<section class="claims" aria-label="What makes borgchart different">
-<div><p class="claim">The team is a folder.</p><p>A <code>template.yaml</code> and one Markdown prompt per role. Keep it in git and review it like code.</p></div>
-<div><p class="claim">Every prompt is a file you can read.</p><p>A member opens with its role file. brg appends only the commands it may run and a one-line note; your <code>CLAUDE.md</code> and <code>AGENTS.md</code> load as they always do.</p></div>
-<div><p class="claim">Your own agents, in tmux.</p><p>Members are the <b>claude</b> and <b>codex</b> you already use, with your settings and connectors, signed in as you, on your plans. No API keys needed and no hosted service: each runs in a tmux window on your machine, and <code>brg attach</code> puts you in it.</p></div>
-</section>
-<hr>
-
-<p class="title"><span>BRG(1)</span><span>borgchart manual</span><span>BRG(1)</span></p>
-
-<h2>NAME</h2>
-<p>brg - run teams of coding agents from plain files</p>
-
-<h2>SYNOPSIS</h2>
-<p><b>brg</b> &lt;COMMAND&gt; [OPTIONS]</p>
-
-<h2>DESCRIPTION</h2>
-<p>Describe each role's model and standing task in a template folder, then <b>brg create</b> &lt;template&gt; &lt;folder&gt; starts a team from it, working in that folder. <b>brg status</b> shows member states, their plugin processes in brackets, and unacked message counts; <b>brg attach</b> drops you into a member's live session; <b>brg stop</b> stops it all, and <b>brg up</b> brings it back or applies plugin changes to a running team.</p>
-<p>Members are <b>claude</b> and <b>codex</b> sessions on a private tmux server. They talk over a message bus of durable plain messages and acknowledgements, and a team can be a member of another team.</p>
-
-<h2>COMMANDS</h2>
-<!-- The commands: the one place to edit when brg's commands change.
-     Grouped and worded as `brg --help` lists them (src/cli.rs GROUPS):
-     each line is the command's one-line summary. -->
-<p class="group">Team templates</p>
-<dl class="commands">
-<dt>templates</dt><dd>List available team templates and their teams</dd>
-<dt>validate</dt><dd>Check a team template and brg's configuration; starts nothing</dd>
-<dt>secret</dt><dd>Register, list or remove plugin secrets</dd>
+<section class="step step--roles" id="role" aria-labelledby="role-h">
+<div class="head">
+<p class="eyebrow">Step 1</p>
+<h2 id="role-h">Define some roles</h2>
+</div>
+<div class="frame role-frame">
+<figure class="role-folder">
+<figcaption class="change-key">
+<b>Key</b>
+<dl>
+<dt>+</dt><dd>new in this step</dd>
+<dt>~</dt><dd>changed in this step</dd>
 </dl>
-<p class="group">Teams and members</p>
-<dl class="commands">
-<dt>create</dt><dd>Make a team from a team template, or a member of a role</dd>
-<dt>start</dt><dd>Bring a team to what should be running, or start one member</dd>
-<dt>stop</dt><dd>Stop a team and all its child teams deepest first, or one member</dd>
-<dt>delete</dt><dd>Remove a stopped team, or a stopped member</dd>
-<dt>status</dt><dd>Show a team tree, or every top-level one, with nested child teams</dd>
-<dt>attach</dt><dd>Open a member's live session (detach with your tmux prefix, then d)</dd>
-<dt>logs</dt><dd>Show a member's or plugin's recent output</dd>
-</dl>
-<p class="group">Messages</p>
-<dl class="commands">
-<dt>msg</dt><dd>Send, list, read, acknowledge, wait for and check messages</dd>
-</dl>
-<p class="group">Cleanup</p>
-<dl class="commands">
-<dt>cleanup</dt><dd>Remove what brg left behind for deleted members and child teams</dd>
-<dt>destroy</dt><dd>Stop a whole tree and delete its records, notes and messages</dd>
-</dl>
-<p><code>brg help &lt;command&gt;</code> or <code>brg &lt;command&gt; --help</code> gives a command's details.</p>
-
-<h2>QUICK START</h2>
-<pre class="block"><span class="faded">$</span> curl -fsSL https://borgchart.ai/install.sh | sh
-<span class="faded">$</span> cd path/to/your/repository
-<span class="faded">$</span> brg create engineering</pre>
-<p>You need tmux, git, and the <b>claude</b> and <b>codex</b> CLIs, logged in.</p>
-<p><b>create</b> prints your team and its lead, for example <b>engineering-k3f9/lead-q8m3</b>. Talk to the lead, watch the team, and stop it:</p>
-<pre class="block"><span class="faded">$</span> brg attach engineering-k3f9/lead-q8m3
-<span class="faded">$</span> brg status
-<span class="faded">$</span> brg stop engineering-k3f9</pre>
-<p>See <a href="https://github.com/mrshll/borgchart/blob/main/README.md#install">Install</a> for supported systems, versions and building from source, and <a href="https://github.com/mrshll/borgchart/blob/main/docs/concepts.md">concepts</a>.</p>
-
-<h2>SEE ALSO</h2>
-<p><a href="https://github.com/mrshll/borgchart">github.com/mrshll/borgchart</a>, the source and issues</p>
-
-<hr>
-<!-- The template explorer: the repository's own team templates, from
-     teams.js (generated from templates/ by tests/site_teams.rs); explorer.js
-     draws it. -->
-<section aria-label="The files that define a team template">
-<div class="explorer">
+</figcaption>
+<fieldset class="tree" aria-label="Role files">
+<div class="role-directory"><b>example-dev-team/</b></div>
 <div>
-<p class="prompt"><span class="faded">$</span> tree templates</p>
-<pre id="team-tree" class="tree">The templates' files show here; they need JavaScript.</pre>
+<input type="radio" name="role-file" id="file-implementer">
+<label for="file-implementer"><span aria-hidden="true"><span class="g">+</span> <span class="f">├─</span></span> implementer.md</label>
 </div>
-<div hidden>
-<p id="team-cat" class="prompt"></p>
-<pre id="team-file" class="file" role="region" tabindex="0"></pre>
+<div>
+<input type="radio" name="role-file" id="file-lead" checked>
+<label for="file-lead"><span aria-hidden="true"><span class="g">+</span> <span class="f">├─</span></span> lead.md</label>
+</div>
+<div>
+<input type="radio" name="role-file" id="file-reviewer">
+<label for="file-reviewer"><span aria-hidden="true"><span class="g">+</span> <span class="f">└─</span></span> reviewer.md</label>
+</div>
+</fieldset>
+</figure>
+<div class="role-viewer">
+<div id="role-file-implementer">
+<p class="name"><span class="dir">example-dev-team/</span>implementer.md</p>
+<pre data-file="example-dev-team/implementer.md" tabindex="0" aria-label="implementer.md"><span class="dim">---</span>
+<b>models</b>:
+  claude: opus medium
+  codex: sol high
+<span class="dim">---</span>
+Follow the written brief and file scope.
+Test behavior through the public interface.
+Commit locally on the brief's branch.
+Report what you built and checked.</pre>
+</div>
+<div id="role-file-lead">
+<p class="name"><span class="dir">example-dev-team/</span>lead.md</p>
+<pre data-file="example-dev-team/lead.md" tabindex="0" aria-label="lead.md"><span class="dim">---</span>
+<b>models</b>:
+  claude: opus high
+  codex: astra medium
+<span class="dim">---</span>
+You lead a development team, owning
+the task, branches, plan, integration
+and pull requests. Brief implementers
+one bounded change at a time.</pre>
+</div>
+<div id="role-file-reviewer">
+<p class="name"><span class="dir">example-dev-team/</span>reviewer.md</p>
+<pre data-file="example-dev-team/reviewer.md" tabindex="0" aria-label="reviewer.md"><span class="dim">---</span>
+<b>models</b>:
+  claude: opus high
+  codex: astra high
+<span class="dim">---</span>
+Review directly in one pass.
+Keep the reviewed checkout read-only.
+Run checks in your own scratch clone.
+Tie each finding to an observed failure
+or concrete requirement.</pre>
+</div>
 </div>
 </div>
 </section>
 
+<section class="step" id="template" aria-labelledby="template-h">
+<div class="head">
+<p class="eyebrow">Step 2</p>
+<h2 id="template-h">Define the team template</h2>
+</div>
+<div class="do">
+<div class="frame">
+<p class="name"><span class="dir">example-dev-team/</span>template.yaml</p>
+<pre data-file="example-dev-team/template.yaml" tabindex="0"><b>default</b>: claude
+<b>roles</b>:
+  <b>lead</b>:
+    <b>prompt</b>: lead.md
+  <b>implementer</b>:
+    <b>prompt</b>: implementer.md
+    <b>vendor</b>: codex
+    <b>parent</b>: lead       <span class="note">← reports to the lead</span>
+    <b>start</b>: false       <span class="note">← made when there is work</span>
+    <b>max</b>: 3             <span class="note">← keep up to three members</span>
+    <b>worktree</b>: true     <span class="note">← each in its own git worktree</span>
+  <b>reviewer</b>:
+    <b>prompt</b>: reviewer.md
+    <b>vendor</b>: claude
+    <b>parent</b>: lead
+    <b>start</b>: false</pre>
+</div>
+</div>
+<figure class="picture">
+<pre class="tree" tabindex="0" role="img" aria-label="The template folder example-dev-team now holds template.yaml beside the three role files.">  <b>example-dev-team/</b>
+  <span class="f">├─</span> implementer.md
+  <span class="f">├─</span> lead.md
+  <span class="f">├─</span> reviewer.md
+<span class="g">+</span> <span class="f">└─</span> template.yaml</pre>
+<figcaption>Four files define the team that runs in the next step.</figcaption>
+</figure>
+</section>
+
+<section class="step" id="start" aria-labelledby="start-h">
+<div class="head">
+<p class="eyebrow">Step 3</p>
+<h2 id="start-h">Start the team</h2>
+</div>
+<div class="do">
+<div class="frame">
+<p class="name">terminal</p>
+<pre tabindex="0"><span class="dim">$</span> cd ~/src/borgchart
+<span class="dim">$</span> <b>brg validate example-dev-team</b>
+ok: 3 role(s), 0 plugin(s)
+<span class="dim">…</span>
+<span class="dim">$</span> <b>brg create example-dev-team</b>
+example-dev-team-mt55  folder ~/src/borgchart
+<span class="dim">…</span>
+<span class="dim">$</span> <b>brg status example-dev-team-mt55</b></pre>
+<p class="status">Use the team ID from <code>brg create</code> to check its status</p>
+</div>
+</div>
+<figure class="picture">
+<pre class="tree cli" tabindex="0" role="img" aria-label="Team example-dev-team-mt55 has one new member, lead-8btg, idle and running Claude opus high.">  <b>borgchart</b>    <span class="f">· 1 idle</span>
+
+  <b>example-dev-team-mt55</b>  <span class="f">folder ~/src/borgchart</span>
+<span class="g">+</span> <span class="f">└─</span> · lead-8btg  idle   § opus high</pre>
+<figcaption>The folder is now a team. The lead is up and waiting for you. The implementer and reviewer roles have no member until the lead makes one.</figcaption>
+<p class="key"><b>●</b> working · <b>·</b> idle · <b>§</b> Claude · <b>Λ</b> Codex</p>
+</figure>
+</section>
+
+<section class="step" id="message" aria-labelledby="message-h">
+<div class="head">
+<p class="eyebrow">Step 4</p>
+<h2 id="message-h">Message the lead</h2>
+<p>You, agents, and plugins can send messages through the team's message bus. The bus records each message before delivery.</p>
+</div>
+<div class="do">
+<div class="frame">
+<p class="name">terminal</p>
+<pre class="shell" tabindex="0"><span class="dim">$</span> <b>brg msg send example-dev-team-mt55/lead-8btg</b> "Please check the error when attaching to a stopped member."
+committed: m1 (to lead-8btg): typed (submitted)
+<span class="dim">$</span> <b>brg status example-dev-team-mt55</b></pre>
+</div>
+</div>
+<figure class="picture">
+<pre class="tree cli" tabindex="0" role="img" aria-label="lead-8btg has one unacknowledged message in team example-dev-team-mt55.">  <b>borgchart</b>    <span class="f">· 1 idle</span>  <span class="f">1 unacked</span>
+
+  <b>example-dev-team-mt55</b>  <span class="f">folder ~/src/borgchart</span>
+<span class="g">~</span> <span class="f">└─</span> · lead-8btg  idle   § opus high<span class="f">  1 unacked</span></pre>
+</figure>
+</section>
+
+<section class="step step--thread" id="slack" aria-labelledby="slack-h">
+<div class="head">
+<p class="eyebrow">Step 5</p>
+<h2 id="slack-h">Ask from Slack</h2>
+</div>
+<div class="slack-beat">
+<h3 class="eyebrow">Dana mentions @brg</h3>
+<div class="thread" role="group" aria-label="Example Slack request">
+<p class="where">Example Slack thread · #eng</p>
+<p class="who"><b>Dana</b> <span>14:02</span></p>
+<p class="said"><b>@brg</b> Can brg attach suggest how to start a stopped member?</p>
+<p class="react"><span class="reaction" role="img" aria-label="Reaction: eyes">👀</span> · the lead has the request</p>
+</div>
+</div>
+<div class="slack-beat">
+<h3 class="eyebrow">The team gets to work</h3>
+<figure class="picture">
+<pre class="tree cli" tabindex="0" role="img" aria-label="Team example-dev-team-mt55 has two working members. lead-8btg is running Claude opus high with the Slack listener, and implementer-attach is running Codex gpt-6.2-sol high.">  <b>borgchart</b>    <span class="on">● 2 working</span>
+
+  <b>example-dev-team-mt55</b>  <span class="f team-folder">folder ~/src/borgchart</span>
+<span class="g">~</span> <span class="f">└─</span> <span class="on">● lead-8btg</span>            <span class="on">  working</span><span class="member-details">   § opus high         <span class="f">[slack]</span></span>
+<span class="g">+</span> <span class="f">   └─</span> <span class="on">● implementer-attach</span><span class="on">  working</span><span class="member-details">   Λ gpt-6.2-sol high</span></pre>
+</figure>
+</div>
+<div class="slack-beat">
+<h3 class="eyebrow">brg replies in the thread</h3>
+<div class="thread reply" role="group" aria-label="Example Slack reply">
+<p class="who"><b>brg</b> <span>app · 14:31</span></p>
+<p class="said">Fixed. brg attach now suggests brg start for stopped members. The change and a test are in https://example.com/example-org/borgchart/pull/42, ready for your review.</p>
+</div>
+</div>
+<p class="slack-setup-link"><a href="https://github.com/mrshll/borgchart/blob/main/plugins/slack/README.md#mention-requests">Set up the Slack plugin →</a></p>
+</section>
+
+<section class="close" id="install" aria-labelledby="install-h">
+<p class="eyebrow">Try it</p>
+<h2 id="install-h">Install</h2>
+<div class="frame">
+<p class="name">terminal</p>
+<pre tabindex="0"><span class="dim">$</span> <b>curl -fsSL https://borgchart.ai/install.sh | sh</b>
+<span class="dim">$</span> cd path/to/your/repository
+<span class="dim">$</span> <b>brg create engineering</b>     <span class="note">← ships with brg</span></pre>
+<p class="status">Linux x86_64 and aarch64 · macOS arm64 and x86_64</p>
+</div>
+<p class="prose">You need tmux, git, and the <code>claude</code> and <code>codex</code> CLIs, logged in. Watch the team with <code>brg status</code> and stop it with <code>brg stop</code>.</p>
+</section>
+
+<section class="manual" id="commands" aria-labelledby="commands-h">
+<p class="eyebrow">brg(1)</p>
+<h2 id="commands-h">Commands</h2>
+<p class="prose"><b>brg</b> &lt;command&gt; [options]. Each line is the command's own summary from <code>brg --help</code>.</p>
+<table class="commands">
+<tbody>
+<tr class="group"><th colspan="2" scope="colgroup">Team templates</th></tr>
+<tr><th scope="row">templates</th><td>List available team templates and their teams</td></tr>
+<tr><th scope="row">validate</th><td>Check a team template and brg's configuration; starts nothing</td></tr>
+<tr><th scope="row">secret</th><td>Register, list or remove plugin secrets</td></tr>
+</tbody>
+<tbody>
+<tr class="group"><th colspan="2" scope="colgroup">Teams and members</th></tr>
+<tr><th scope="row">create</th><td>Make a team from a team template, or a member of a role</td></tr>
+<tr><th scope="row">up</th><td>Bring a team in line with its template</td></tr>
+<tr><th scope="row">start</th><td>Start one member</td></tr>
+<tr><th scope="row">stop</th><td>Stop a team and all its child teams deepest first, or one member</td></tr>
+<tr><th scope="row">delete</th><td>Remove a stopped team, or a stopped member</td></tr>
+<tr><th scope="row">status</th><td>Show a team tree, or every top-level one, with nested child teams</td></tr>
+<tr><th scope="row">attach</th><td>Open a member's live session (detach with your tmux prefix, then d)</td></tr>
+<tr><th scope="row">logs</th><td>Show a member's or plugin's recent output</td></tr>
+</tbody>
+<tbody>
+<tr class="group"><th colspan="2" scope="colgroup">Messages</th></tr>
+<tr><th scope="row">msg</th><td>Send, list, read, acknowledge, wait for and check messages</td></tr>
+</tbody>
+<tbody>
+<tr class="group"><th colspan="2" scope="colgroup">Cleanup</th></tr>
+<tr><th scope="row">cleanup</th><td>Remove what brg left behind for deleted members and child teams</td></tr>
+<tr><th scope="row">destroy</th><td>Stop a whole tree and delete its records, notes and messages</td></tr>
+</tbody>
+</table>
+<p class="prose"><code>brg help &lt;command&gt;</code> or <code>brg &lt;command&gt; --help</code> gives a command's details.</p>
+</section>
+
+<section class="manual" id="docs" aria-labelledby="docs-h">
+<p class="eyebrow">Read on</p>
+<h2 id="docs-h">Docs</h2>
+<ul class="index-list">
+<li><a href="https://github.com/mrshll/borgchart/blob/main/docs/concepts.md"><b>Concepts</b><span>templates, teams, roles and members</span></a></li>
+<li><a href="https://github.com/mrshll/borgchart/blob/main/docs/format.md"><b>Template format</b><span>every field of template.yaml and a role file</span></a></li>
+<li><a href="https://github.com/mrshll/borgchart/blob/main/docs/cli.md"><b>Commands</b><span>every brg command and its options</span></a></li>
+<li><a href="https://github.com/mrshll/borgchart/blob/main/docs/teams.md"><b>Defining a team</b><span>several members per role, teams inside teams</span></a></li>
+<li><a href="https://github.com/mrshll/borgchart/blob/main/docs/bus.md"><b>The message bus</b><span>how members talk, and what is kept</span></a></li>
+<li><a href="https://github.com/mrshll/borgchart/tree/main/templates"><b>Team templates</b><span>the templates this project is built with</span></a></li>
+<li><a href="https://github.com/mrshll/borgchart/blob/main/plugins/slack/README.md"><b>Slack plugin</b><span>channel watch and mention requests</span></a></li>
+<li><a href="https://github.com/mrshll/borgchart#install"><b>Install</b><span>supported systems, versions, building from source</span></a></li>
+</ul>
+</section>
 </main>
-<script src="hero-team.js"></script>
-<script src="hero.js"></script>
-<script src="teams.js"></script>
-<script src="explorer.js"></script>
+</div>
+
+<footer>
+<div class="wrap">
+<p><b>borgchart</b> <span class="muted">·</span> <a href="https://github.com/mrshll/borgchart">Source and issues</a></p>
+</div>
+</footer>
 </body>
 </html>

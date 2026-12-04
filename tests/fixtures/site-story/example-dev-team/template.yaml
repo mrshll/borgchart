@@ -1,0 +1,16 @@
+default: claude
+roles:
+  lead:
+    prompt: lead.md
+  implementer:
+    prompt: implementer.md
+    vendor: codex
+    parent: lead
+    start: false
+    max: 3
+    worktree: true
+  reviewer:
+    prompt: reviewer.md
+    vendor: claude
+    parent: lead
+    start: false
