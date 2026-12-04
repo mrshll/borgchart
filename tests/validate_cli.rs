@@ -216,3 +216,94 @@ fn cli_reports_json_and_exit_codes() {
         .unwrap();
     assert_eq!(usage.status.code(), Some(2));
 }
+
+#[test]
+fn validate_rejects_each_bad_timer_schedule_before_start() {
+    let f = Fixture::new();
+    f.write(
+        "template.yaml",
+        "plugins:\n  daily: {process: [brg-timer, run, daily.yaml]}\n  weekly: {path: weekly, process: [brg-timer, run, weekly.yaml]}\nroles: {lead: {prompt: lead.md}}\n",
+    );
+    f.exec("weekly/brg-timer");
+    let validate = || {
+        common::command(env!("CARGO_BIN_EXE_brg"))
+            .args(["validate", "--json"])
+            .arg(f.dir.path())
+            .env("BORGCHART_CONFIG", f.path("config.yaml"))
+            .output()
+            .unwrap()
+    };
+    let valid = "- {name: reminder, cron: '0 8 * * *'}\n";
+    for file in ["daily.yaml", "weekly/weekly.yaml"] {
+        f.write(
+            file,
+            &format!(
+                "- {{name: reminder, cron: '0 8 * * *', prompt: '{}'}}\n",
+                "x".repeat(301)
+            ),
+        );
+    }
+    let out = validate();
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    for file in ["daily.yaml", "weekly/weekly.yaml"] {
+        let timer = std::path::Path::new(env!("CARGO_BIN_EXE_brg")).with_file_name("brg-timer");
+        let refused = common::command(timer)
+            .arg("validate")
+            .arg(f.path(file))
+            .output()
+            .unwrap();
+        assert_eq!(refused.status.code(), Some(1));
+        let message = String::from_utf8(refused.stderr).unwrap();
+        assert!(
+            report["errors"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|error| error["file"] == f.path(file).to_str().unwrap()
+                    && error["message"] == message.trim_end()),
+            "{report}"
+        );
+        f.write(file, valid);
+    }
+    let fixed = validate();
+    assert!(
+        fixed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&fixed.stdout)
+    );
+}
+
+#[test]
+fn validate_reports_a_missing_bundled_timer() {
+    let f = Fixture::new();
+    f.write(
+        "template.yaml",
+        "plugins: {daily: {process: [brg-timer, run, daily.yaml]}}\nroles: {lead: {prompt: lead.md}}\n",
+    );
+    let bin = tempfile::tempdir().unwrap();
+    let brg = bin.path().join("brg");
+    std::fs::copy(env!("CARGO_BIN_EXE_brg"), &brg).unwrap();
+    let out = common::command(brg)
+        .arg("validate")
+        .arg(f.dir.path())
+        .env("HOME", f.path("home"))
+        .env("BORGCHART_CONFIG", f.path("config.yaml"))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let expected = format!(
+        "schedule not checked: brg-timer not found at {}",
+        bin.path()
+            .canonicalize()
+            .unwrap()
+            .join("brg-timer")
+            .display()
+    );
+    assert!(String::from_utf8_lossy(&out.stderr).contains(&expected));
+}
