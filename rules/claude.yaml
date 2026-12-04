@@ -1,6 +1,6 @@
 # State rules for Claude Code, written from screens recorded through tmux
 # (Claude Code 2.1.318; the named-session label on the input box's top rule,
-# `──── name ─`, seen in 2.1.322; added-directory dialog in 2.1.326).
+# `──── name ─`, seen in 2.1.322; added-directory dialog in 2.1.326 and 2.1.336).
 # Higher priority wins; no match means `unknown`.
 # Each rule needs positive evidence, anchored on the UI's own layout.
 vendor: claude
@@ -51,7 +51,7 @@ rules:
     priority: 100
     bottom: 30
     all: ['^ Adding a new directory:$', '^ +(❯ )?Yes, add it$']
-    any: ['^ Enter to confirm · Esc to cancel$', '^ Esc to exit · To add it, press ↓ to Yes, then Enter$']
+    any: ['^ Enter to confirm · Esc to (cancel|exit)$', '^ Esc to exit · To add it, press ↓ to Yes, then Enter$']
   - id: selection-dialog
     state: blocked
     priority: 75
