@@ -67,7 +67,7 @@
   --hairline-muted: 1px dotted var(--border-muted);
   --hairline-strong: 1px solid var(--border);
 
-  --content-max: 78rem;   /* prose, nav, footer */
+  --content-max: 78rem;   /* prose and single-column examples */
   --story-max: 112rem;    /* a step: what you write beside the tree */
 }
 @media (prefers-color-scheme: dark) {
@@ -135,7 +135,7 @@ p code, li code, td code, figcaption code {
 }
 
 .wrap { max-width: var(--story-max); margin: 0 auto; padding: 0 var(--space-5); }
-.prose { max-width: 62ch; }
+.prose { max-width: var(--content-max); }
 
 /* ---- nav: scrolls with the page, lowercase labels, no logo ---- */
 nav ul {
@@ -158,7 +158,7 @@ nav li:first-child a { color: var(--fg); text-decoration: none; }
   max-width: 24ch;
   margin: 0 0 var(--space-5);
 }
-.opening .sub { font-size: var(--fs-md); max-width: 46ch; margin-bottom: var(--space-6); }
+.opening .sub { font-size: var(--fs-md); margin-bottom: var(--space-6); }
 .install {
   display: inline-block;
   max-width: 100%;
@@ -175,13 +175,13 @@ nav li:first-child a { color: var(--fg); text-decoration: none; }
 .step {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  grid-template-areas: "head ." "do tree";
+  grid-template-areas: "head head" "do tree";
   column-gap: var(--space-12);
   row-gap: var(--space-5);
   padding: var(--space-12) 0;
   border-top: var(--hairline);
 }
-.step > .head { grid-area: head; max-width: 62ch; }
+.step > .head { grid-area: head; max-width: var(--content-max); }
 .step > .do { grid-area: do; min-width: 0; }
 .step > .picture { grid-area: tree; min-width: 0; margin: 0; }
 .step .head p:last-child { margin-bottom: 0; }
@@ -324,7 +324,7 @@ nav li:first-child a { color: var(--fg); text-decoration: none; }
   margin-top: var(--space-3);
   color: var(--muted);
   font-size: var(--fs-code);
-  max-width: 58ch;
+  max-width: var(--content-max);
 }
 .picture figcaption b { color: var(--fg); }
 .key {
@@ -337,6 +337,7 @@ nav li:first-child a { color: var(--fg); text-decoration: none; }
 .step--thread { display: block; }
 .slack-beat { max-width: var(--content-max); margin-top: var(--space-6); }
 .slack-beat .picture { margin: 0; }
+.slack-beat .index-list { --index-label-width: 8ch; }
 .slack-setup-link { margin: var(--space-2) 0 0; font-size: var(--fs-sm); }
 .thread { border: var(--hairline-strong); padding: var(--space-4) var(--space-5); }
 .thread .where { font-weight: 700; color: var(--muted); margin-bottom: var(--space-3); }
@@ -349,13 +350,13 @@ nav li:first-child a { color: var(--fg); text-decoration: none; }
 
 /* ---- the close ---- */
 .close { padding: var(--space-12) 0; border-top: var(--hairline-strong); }
-.close .frame { max-width: 62ch; margin: var(--space-4) 0; }
+.close .frame { max-width: var(--content-max); margin: var(--space-4) 0; }
 .index-list { list-style: none; margin: var(--space-4) 0 0; padding: 0; max-width: var(--content-max); }
 .index-list li { border-top: var(--hairline); }
 .index-list li:last-child { border-bottom: var(--hairline); }
 .index-list a {
   display: grid;
-  grid-template-columns: 22ch 1fr;
+  grid-template-columns: var(--index-label-width, 16ch) 1fr;
   gap: 2ch;
   padding: var(--space-2) 0;
   text-decoration: none;
