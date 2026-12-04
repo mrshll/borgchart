@@ -410,6 +410,7 @@ footer p { margin: 0; }
     width: 100%;
     padding-inline-start: var(--space-4);
   }
+  #slack .team-folder { display: inline-block; padding-inline-start: var(--space-4); }
 }
 
 @media (max-width: 480px) {
