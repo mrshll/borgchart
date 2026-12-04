@@ -1700,6 +1700,22 @@ fn a_stale_gate_waiter_leaves_a_replacement_alone() {
 }
 
 #[test]
+fn only_claude_members_disable_prompt_suggestions_and_background_shell_reaping() {
+    let env = Env::new(false);
+    env.up();
+    env.up_helper();
+    let claude = &env.starts("lead")[0]["env"];
+    let codex = &env.starts("helper")[0]["env"];
+    for (name, value) in [
+        ("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION", "false"),
+        ("CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP", "1"),
+    ] {
+        assert_eq!(claude[name], value, "{name}");
+        assert!(codex.get(name).is_none(), "{name}");
+    }
+}
+
+#[test]
 fn api_key_child_starts_take_the_key_from_the_caller() {
     let env = Env::new(true);
     env.write("config.yaml", "schema: 1\nauth: api_key\n");
