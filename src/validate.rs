@@ -48,7 +48,21 @@ impl Validated {
 /// starts. Returns the report and, when there were no errors, the resolved
 /// template and configuration.
 pub fn validate(team_dir: &Path) -> (Report, Option<Validated>) {
-    validate_against(team_dir, &[])
+    let mut report = Report::default();
+    let Some(config) = config::load(&mut report) else {
+        return (report, None);
+    };
+    let timer = match std::env::current_exe() {
+        Ok(brg) => brg.with_file_name("brg-timer"),
+        Err(e) => {
+            report.error(
+                None,
+                format!("cannot locate brg to check timer schedules: {e}"),
+            );
+            return (report, None);
+        }
+    };
+    validate_into(team_dir, config, report, &[], None, Some(&timer))
 }
 
 /// Validate a child team's current template files against its actual, recorded
@@ -58,7 +72,7 @@ pub fn validate_against(team_dir: &Path, ancestors: &[PathBuf]) -> (Report, Opti
     let Some(config) = config::load(&mut report) else {
         return (report, None);
     };
-    validate_into(team_dir, config, report, ancestors, None)
+    validate_into(team_dir, config, report, ancestors, None, None)
 }
 
 /// Validate only the declaring team's files. Referenced templates are
@@ -71,13 +85,13 @@ pub(crate) fn validate_own(
     let Some(config) = config::load(&mut report) else {
         return (report, None);
     };
-    validate_into(team_dir, config, report, &[], Some(frozen))
+    validate_into(team_dir, config, report, &[], Some(frozen), None)
 }
 
 /// [`validate`] with a configuration already loaded (tests, and callers
 /// that must not read the caller's configuration file).
 pub fn validate_with(team_dir: &Path, config: Config) -> (Report, Option<Validated>) {
-    validate_into(team_dir, config, Report::default(), &[], None)
+    validate_into(team_dir, config, Report::default(), &[], None, None)
 }
 
 fn validate_into(
@@ -86,6 +100,7 @@ fn validate_into(
     mut report: Report,
     ancestors: &[PathBuf],
     frozen: Option<&std::collections::BTreeMap<String, PathBuf>>,
+    timer: Option<&Path>,
 ) -> (Report, Option<Validated>) {
     let recursive = frozen.is_none();
     let loaded = team::load_with(team_dir, &config.teams, frozen, &mut report);
@@ -97,14 +112,20 @@ fn validate_into(
     if let Some(user) = &validated.config.tmux_user_config {
         check_user_tmux_config(user, validated.config.file.as_deref(), &mut report);
     }
-    check_team_tree(&validated, ancestors, recursive, &mut report);
+    check_team_tree(&validated, ancestors, recursive, timer, &mut report);
     if report.has_errors() {
         return (report, None);
     }
     (report, Some(validated))
 }
 
-fn check_team_tree(v: &Validated, ancestors: &[PathBuf], recursive: bool, report: &mut Report) {
+fn check_team_tree(
+    v: &Validated,
+    ancestors: &[PathBuf],
+    recursive: bool,
+    timer: Option<&Path>,
+    report: &mut Report,
+) {
     let mut pending = vec![(
         v.team.clone(),
         ancestors.to_vec(),
@@ -131,13 +152,52 @@ fn check_team_tree(v: &Validated, ancestors: &[PathBuf], recursive: bool, report
                 }
             }
         }
-        cross_check(
-            &Validated {
-                team,
-                config: v.config.clone(),
-            },
-            report,
-        );
+        let validated = Validated {
+            team,
+            config: v.config.clone(),
+        };
+        cross_check(&validated, report);
+        if let Some(timer) = timer {
+            check_timer_schedules(&validated, timer, report);
+        }
+    }
+}
+
+fn check_timer_schedules(v: &Validated, timer: &Path, report: &mut Report) {
+    for plugin in v.team.plugins.values() {
+        let Some([program, action, file]) = plugin.process.as_deref() else {
+            continue;
+        };
+        if program != "brg-timer" || action != "run" {
+            continue;
+        }
+        let cwd = v
+            .plugin_dir(&plugin.name)
+            .unwrap_or_else(|| v.team.dir.clone());
+        let path = cwd.join(file);
+        let output = std::process::Command::new(timer)
+            .current_dir(&cwd)
+            .args(["validate", "--", file])
+            .output();
+        let problem = match output {
+            Ok(out) if out.status.success() => continue,
+            Ok(out) if !out.stderr.is_empty() => String::from_utf8_lossy(&out.stderr)
+                .trim_end_matches(['\r', '\n'])
+                .to_owned(),
+            Ok(out) => format!("schedule not checked: brg-timer exited with {}", out.status),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !timer.exists() => {
+                format!(
+                    "schedule not checked: brg-timer not found at {}",
+                    timer.display()
+                )
+            }
+            Err(e) => format!(
+                "schedule not checked: cannot run {} in {}: {e}",
+                timer.display(),
+                cwd.display()
+            ),
+        };
+        report.error(Some(&path), problem);
     }
 }
 
