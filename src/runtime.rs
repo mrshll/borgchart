@@ -1985,7 +1985,7 @@ pub fn create(team_arg: &str, folder: &str, name: Option<&str>) -> Result<UpOutc
     })();
     if result.is_err() {
         unregister_if_never_started(&inst);
-        remove_unkept_worktrees(&inst, created_folders);
+        remove_unkept_worktrees(&inst, &folder, created_folders);
         return result;
     }
     result.map(|outcome| name_worktrees(&inst, &created_folders, outcome))
@@ -2303,7 +2303,7 @@ fn create_worktree(
     Ok(Some(dir))
 }
 
-fn remove_unkept_worktrees(inst: &Instance, created: Vec<(String, PathBuf)>) {
+fn remove_unkept_worktrees(inst: &Instance, root: &Path, created: Vec<(String, PathBuf)>) {
     // A failed start may already have saved members or launched them.
     let registered = match registry::load() {
         Ok(registry) => registry.instances.contains_key(&inst.id),
@@ -2325,9 +2325,7 @@ fn remove_unkept_worktrees(inst: &Instance, created: Vec<(String, PathBuf)>) {
         {
             continue;
         }
-        if let Ok(root) = crate::worktree::root_folder(&inst.id) {
-            let _ = crate::worktree::remove(&root, &dir);
-        }
+        let _ = crate::worktree::remove(root, &dir);
     }
 }
 
@@ -2777,7 +2775,9 @@ fn start_instance(
                 start_members(lock, &inst, &v, ids, StartScope::Up, resume, secrets)
             })();
             if result.is_err() {
-                remove_unkept_worktrees(&inst, created_folders);
+                if let Ok(root) = crate::worktree::root_folder(&inst.id) {
+                    remove_unkept_worktrees(&inst, &root, created_folders);
+                }
                 return result;
             }
             let mut outcome = name_worktrees(&inst, &created_folders, result?);
