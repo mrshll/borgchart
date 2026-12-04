@@ -924,6 +924,16 @@ fn start_members(
         let tmp = state.member_tmp(id);
         state::ensure_dir(&tmp).map_err(|e| e.to_string())?;
         env.insert("TMPDIR".into(), tmp.display().to_string());
+        if member.vendor == Vendor::Claude {
+            env.insert(
+                "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION".into(),
+                "false".into(),
+            );
+            env.insert(
+                "CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP".into(),
+                "1".into(),
+            );
+        }
         if let Some((key, value)) = keys.get(id) {
             env.insert(key.clone(), value.clone());
         }
