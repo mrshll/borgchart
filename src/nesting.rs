@@ -144,7 +144,23 @@ pub fn create(
             ));
         }
     }
-    registry::create_copy(&lock, &full_id, &role.dir, &folder, parent, overrides)?;
+    let worktree_repository = if role.worktree {
+        start
+            .map(|s| s.repository.as_path())
+            .or_else(|| crate::worktree::expected_repository(&inst.record))
+            .map(Path::to_path_buf)
+    } else {
+        inst.record.worktree_repository.clone()
+    };
+    registry::create_copy(
+        &lock,
+        &full_id,
+        &role.dir,
+        &folder,
+        worktree_repository,
+        parent,
+        overrides,
+    )?;
     let issued = inst.record.copies.get_mut(&id).expect("issued child team");
     issued.deleted = false;
     issued.cwd = Some(folder.clone());
