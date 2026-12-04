@@ -79,6 +79,23 @@ fn copies_env(max: usize) -> Env {
 }
 
 #[test]
+fn failed_root_create_removes_member_checkout_and_git_registration() {
+    let env = Env::new();
+    env.role_extra("lead", "    worktree: true\n");
+    let repo = env.checkout("work/a");
+    let registered = git(&repo, &["worktree", "list", "--porcelain"]);
+    let out = env
+        .cmd(&["create", "oncall", repo.to_str().unwrap()])
+        .env("BORGCHART_TMUX_SOCKET", "x".repeat(120))
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{}", both(&out));
+    let mut folders = fs::read_dir(env.path("state-worktrees")).unwrap();
+    assert!(folders.next().is_none(), "member checkout left behind");
+    assert_eq!(git(&repo, &["worktree", "list", "--porcelain"]), registered);
+}
+
+#[test]
 fn members_get_their_own_worktrees_and_keep_slots_without_filling_max() {
     let env = copies_env(2);
     let inst = env.create("oncall", "work/a");
