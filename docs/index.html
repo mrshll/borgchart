@@ -142,22 +142,22 @@ or concrete requirement.</pre>
 <div class="do">
 <div class="frame">
 <p class="name">terminal</p>
-<pre tabindex="0"><span class="dim">$</span> cd ~/src/shop
+<pre tabindex="0"><span class="dim">$</span> cd ~/src/borgchart
 <span class="dim">$</span> <b>brg validate example-dev-team</b>
 ok: 3 role(s), 0 plugin(s)
 <span class="dim">…</span>
 <span class="dim">$</span> <b>brg create example-dev-team</b>
-example-dev-team-6vjw  folder ~/src/shop
+example-dev-team-mt55  folder ~/src/borgchart
 <span class="dim">…</span>
-<span class="dim">$</span> <b>brg status example-dev-team-6vjw</b></pre>
+<span class="dim">$</span> <b>brg status example-dev-team-mt55</b></pre>
 <p class="status">Use the team ID from <code>brg create</code> to check its status</p>
 </div>
 </div>
 <figure class="picture">
-<pre class="tree cli" tabindex="0" role="img" aria-label="Team example-dev-team-6vjw has one new member, lead-me4d, idle and running Claude opus high.">  <b>borgchart</b>    <span class="f">· 1 idle</span>
+<pre class="tree cli" tabindex="0" role="img" aria-label="Team example-dev-team-mt55 has one new member, lead-8btg, idle and running Claude opus high.">  <b>borgchart</b>    <span class="f">· 1 idle</span>
 
-  <b>example-dev-team-6vjw</b>  <span class="f">folder ~/src/shop</span>
-<span class="g">+</span> <span class="f">└─</span> · lead-me4d  idle   § opus high</pre>
+  <b>example-dev-team-mt55</b>  <span class="f">folder ~/src/borgchart</span>
+<span class="g">+</span> <span class="f">└─</span> · lead-8btg  idle   § opus high</pre>
 <figcaption>The folder is now a team. The lead is up and waiting for you. The implementer and reviewer roles have no member until the lead makes one.</figcaption>
 <p class="key"><b>●</b> working · <b>·</b> idle · <b>§</b> Claude · <b>Λ</b> Codex</p>
 </figure>
@@ -172,16 +172,16 @@ example-dev-team-6vjw  folder ~/src/shop
 <div class="do">
 <div class="frame">
 <p class="name">terminal</p>
-<pre class="shell" tabindex="0"><span class="dim">$</span> <b>brg msg send example-dev-team-6vjw/lead-me4d</b> "Please look into the cart discount when quantity exceeds 9."
-committed: m1 (to lead-me4d): typed (submitted)
-<span class="dim">$</span> <b>brg status example-dev-team-6vjw</b></pre>
+<pre class="shell" tabindex="0"><span class="dim">$</span> <b>brg msg send example-dev-team-mt55/lead-8btg</b> "Please check the error when attaching to a stopped member."
+committed: m1 (to lead-8btg): typed (submitted)
+<span class="dim">$</span> <b>brg status example-dev-team-mt55</b></pre>
 </div>
 </div>
 <figure class="picture">
-<pre class="tree cli" tabindex="0" role="img" aria-label="lead-me4d has one unacknowledged message in team example-dev-team-6vjw.">  <b>borgchart</b>    <span class="f">· 1 idle</span>  <span class="f">1 unacked</span>
+<pre class="tree cli" tabindex="0" role="img" aria-label="lead-8btg has one unacknowledged message in team example-dev-team-mt55.">  <b>borgchart</b>    <span class="f">· 1 idle</span>  <span class="f">1 unacked</span>
 
-  <b>example-dev-team-6vjw</b>  <span class="f">folder ~/src/shop</span>
-<span class="g">~</span> <span class="f">└─</span> · lead-me4d  idle   § opus high<span class="f">  1 unacked</span></pre>
+  <b>example-dev-team-mt55</b>  <span class="f">folder ~/src/borgchart</span>
+<span class="g">~</span> <span class="f">└─</span> · lead-8btg  idle   § opus high<span class="f">  1 unacked</span></pre>
 </figure>
 </section>
 
@@ -193,27 +193,27 @@ committed: m1 (to lead-me4d): typed (submitted)
 <div class="slack-beat">
 <h3 class="eyebrow">Dana mentions @brg</h3>
 <div class="thread" role="group" aria-label="Example Slack request">
-<p class="where">Example Slack thread · #shop-eng</p>
+<p class="where">Example Slack thread · #eng</p>
 <p class="who"><b>Dana</b> <span>14:02</span></p>
-<p class="said"><b>@brg</b> the cart total ignores a discount code when the quantity is over 9. Can you fix it?</p>
+<p class="said"><b>@brg</b> Can brg attach suggest how to start a stopped member?</p>
 <p class="react"><span class="reaction" role="img" aria-label="Reaction: eyes">👀</span> · the lead has the request</p>
 </div>
 </div>
 <div class="slack-beat">
 <h3 class="eyebrow">The team gets to work</h3>
 <figure class="picture">
-<pre class="tree cli" tabindex="0" role="img" aria-label="Team example-dev-team-6vjw has two working members. lead-me4d is running Claude opus high with the Slack listener, and implementer-discount is running Codex gpt-6.2-sol high.">  <b>borgchart</b>    <span class="on">● 2 working</span>
+<pre class="tree cli" tabindex="0" role="img" aria-label="Team example-dev-team-mt55 has two working members. lead-8btg is running Claude opus high with the Slack listener, and implementer-attach is running Codex gpt-6.2-sol high.">  <b>borgchart</b>    <span class="on">● 2 working</span>
 
-  <b>example-dev-team-6vjw</b>  <span class="f">folder ~/src/shop</span>
-<span class="g">~</span> <span class="f">└─</span> <span class="on">● lead-me4d</span>              <span class="on">  working</span><span class="member-details">   § opus high         <span class="f">[slack]</span></span>
-<span class="g">+</span> <span class="f">   └─</span> <span class="on">● implementer-discount</span><span class="on">  working</span><span class="member-details">   Λ gpt-6.2-sol high</span></pre>
+  <b>example-dev-team-mt55</b>  <span class="f">folder ~/src/borgchart</span>
+<span class="g">~</span> <span class="f">└─</span> <span class="on">● lead-8btg</span>            <span class="on">  working</span><span class="member-details">   § opus high         <span class="f">[slack]</span></span>
+<span class="g">+</span> <span class="f">   └─</span> <span class="on">● implementer-attach</span><span class="on">  working</span><span class="member-details">   Λ gpt-6.2-sol high</span></pre>
 </figure>
 </div>
 <div class="slack-beat">
 <h3 class="eyebrow">brg replies in the thread</h3>
 <div class="thread reply" role="group" aria-label="Example Slack reply">
 <p class="who"><b>brg</b> <span>app · 14:31</span></p>
-<p class="said">Fixed. The discount was applied before the quantity cap. The change and a test are in https://example.com/example-org/shop/pull/212, ready for your review.</p>
+<p class="said">Fixed. brg attach now suggests brg start for stopped members. The change and a test are in https://example.com/example-org/borgchart/pull/42, ready for your review.</p>
 </div>
 </div>
 <p class="slack-setup-link"><a href="https://github.com/mrshll/borgchart/blob/main/plugins/slack/README.md#mention-requests">Set up the Slack plugin →</a></p>
