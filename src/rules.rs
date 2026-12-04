@@ -296,6 +296,8 @@ mod tests {
             ("claude-2.1.326-imports.txt", State::Blocked),
             ("claude-2.1.335-repository-trust-80.txt", State::Blocked),
             ("claude-2.1.335-repository-trust-124.txt", State::Blocked),
+            ("claude-2.1.336-add-dir-80.txt", State::Blocked),
+            ("claude-2.1.336-add-dir-124.txt", State::Blocked),
             ("claude-composer-draft-normal.ansi", State::Idle),
             ("claude-composer-draft.ansi", State::Idle),
             ("claude-composer-empty-normal.ansi", State::Idle),
@@ -808,6 +810,8 @@ mod tests {
             screen,
             include_str!("../tests/fixtures/screens/claude-2.1.326-add-dir-yes.txt"),
             include_str!("../tests/fixtures/screens/claude-2.1.326-add-dir-hint.txt"),
+            include_str!("../tests/fixtures/screens/claude-2.1.336-add-dir-80.txt"),
+            include_str!("../tests/fixtures/screens/claude-2.1.336-add-dir-124.txt"),
         ] {
             let reading = claude().read("", screen);
             assert_eq!(reading.state, State::Blocked, "{screen}");
@@ -893,10 +897,12 @@ mod tests {
     }
 
     #[test]
-    fn codex_0_169_trust_screen_is_blocked() {
+    fn codex_command_center_trust_screen_is_blocked() {
         for screen in [
             include_str!("../tests/fixtures/screens/codex-0.169-trust-120.txt"),
             include_str!("../tests/fixtures/screens/codex-0.169-trust-80.txt"),
+            include_str!("../tests/fixtures/screens/codex-0.174-trust-80.txt"),
+            include_str!("../tests/fixtures/screens/codex-0.174-trust-124.txt"),
         ] {
             let reading = codex().read("example-host", screen);
             assert_eq!(reading.state, State::Blocked);
