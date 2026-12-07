@@ -111,6 +111,18 @@ fn held(registry: &registry::Registry, counts: impl Fn(&str) -> bool) -> Vec<Pat
     held
 }
 
+/// Registered folders outside the tree whose worktrees may be removed.
+pub(crate) fn other_tree_folders(registry: &registry::Registry, team: &str) -> Vec<PathBuf> {
+    let root = team.split('/').next();
+    held(registry, |id| id.split('/').next() != root)
+}
+
+pub(crate) fn in_use(dir: &Path, held: &[PathBuf]) -> bool {
+    let real = resolve_existing_prefix(dir);
+    held.iter()
+        .any(|folder| resolve_existing_prefix(folder).starts_with(&real))
+}
+
 /// `destroy`'s folder pass over a tree about to be forgotten, deepest first:
 /// every member's and child team's worktree, kept or deleted, by the same rules as
 /// cleanup. Folders that teams outside the tree work in stay protected.
@@ -227,11 +239,7 @@ fn worktree(root: Option<&Path>, address: &str, held: &[PathBuf], what: &str, ou
             dir.display()
         ));
     };
-    let real = resolve_existing_prefix(&dir);
-    if held
-        .iter()
-        .any(|held| resolve_existing_prefix(held).starts_with(&real))
-    {
+    if in_use(&dir, held) {
         return out.kept(
             &dir,
             &format!("a team, kept member or child team works there ({what})"),

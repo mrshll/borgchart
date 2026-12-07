@@ -28,15 +28,13 @@ impl Env {
 // --- 6. Checkouts ---
 
 #[test]
-fn only_running_members_hold_their_folder() {
+fn stopped_members_do_not_trigger_overlap_warnings() {
     let env = Env::new();
     let a = env.create("oncall", "work/a");
-    let err = env.fails(&["create", "oncall", &env.folder("work/a")]);
-    assert!(err.contains(&a) && err.contains("running there"), "{err}");
     env.ok(&["stop", &a]);
-    let b = env.create("oncall", "work/a");
-    assert!(env.registry()["teams"].get(&a).is_some());
-    env.ok(&["stop", &b]);
+    let out = env.ok(&["create", "oncall", &env.folder("work/a")]);
+    assert!(!String::from_utf8_lossy(&out.stderr).contains(&a));
+    env.ok(&["stop", &first_word(&stdout(&out))]);
 }
 
 #[test]
@@ -55,7 +53,7 @@ fn stopped_members_with_unreadable_messages_hold_no_folder() {
 }
 
 #[test]
-fn two_concurrent_creates_on_one_folder_one_wins() {
+fn concurrent_creates_both_start_and_only_the_second_warns() {
     let env = Env::new();
     let folder = env.folder("work/a");
     let children: Vec<_> = (0..2)
@@ -71,27 +69,45 @@ fn two_concurrent_creates_on_one_folder_one_wins() {
         .into_iter()
         .map(|c| c.wait_with_output().unwrap())
         .collect();
-    let won: Vec<_> = outs.iter().filter(|o| o.status.success()).collect();
-    assert_eq!(
-        won.len(),
-        1,
-        "{:?}",
-        outs.iter().map(both).collect::<Vec<_>>()
-    );
-    let id = first_word(&stdout(won[0]));
-    env.ok(&["stop", &id]);
+    let mut warnings = Vec::new();
+    for out in &outs {
+        assert!(out.status.success(), "{}", both(out));
+        assert!(lead_window_up(&env, &first_word(&stdout(out))));
+        warnings.extend(
+            String::from_utf8_lossy(&out.stderr)
+                .lines()
+                .filter(|line| line.contains(&folder))
+                .map(str::to_owned),
+        );
+    }
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    for out in outs {
+        env.ok(&["stop", &first_word(&stdout(&out))]);
+    }
 }
 
 // --- 11. Bypasses ---
 
 #[test]
-fn a_stopped_team_cant_start_into_a_folder_another_holds() {
+fn up_and_member_start_warn_and_run_in_a_shared_folder() {
     let env = Env::new();
     let a = env.create("oncall", "work/a");
     env.ok(&["stop", &a]);
     let b = env.create("oncall", "work/a");
-    let err = env.fails(&["up", &a]);
-    assert!(err.contains(&b), "{err}");
+    let address = format!("{a}/{}", env.member(&a, "lead"));
+    let holder = env.member(&b, "lead");
+    for args in [["up", a.as_str()], ["start", &address]] {
+        let out = env.ok(&args);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr
+                .lines()
+                .any(|line| line.contains(&b) && line.contains(&holder)),
+            "{stderr}"
+        );
+        assert!(lead_window_up(&env, &a));
+        env.ok(&["stop", &a]);
+    }
     env.ok(&["stop", &b]);
 }
 
@@ -100,24 +116,31 @@ fn symlinks_and_ancestors_alias_a_held_folder() {
     let env = Env::new();
     let a = env.create("oncall", "work/a");
     std::os::unix::fs::symlink(env.path("work/a"), env.path("alias")).unwrap();
-    let err = env.fails(&["create", "oncall", &env.folder("alias")]);
-    assert!(err.contains(&a), "{err}");
-    let err = env.fails(&["create", "oncall", &env.folder("work")]);
-    assert!(err.contains(&a), "{err}");
     fs::create_dir_all(env.path("work/a/inner")).unwrap();
-    let err = env.fails(&["create", "oncall", &env.folder("work/a/inner")]);
-    assert!(err.contains(&a), "{err}");
+    for folder in ["alias", "work", "work/a/inner"] {
+        let out = env.ok(&["create", "oncall", &env.folder(folder)]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let resolved = env.path(folder).canonicalize().unwrap();
+        let warnings: Vec<_> = stderr.lines().filter(|line| line.contains(&a)).collect();
+        assert_eq!(warnings.len(), 1, "{stderr}");
+        assert!(
+            warnings[0].contains(&env.folder("work/a"))
+                && warnings[0].contains(resolved.to_str().unwrap())
+        );
+        env.ok(&["stop", &first_word(&stdout(&out))]);
+    }
     env.ok(&["stop", &a]);
 }
 
 #[test]
-fn killed_server_holds_checkout_until_full_stop_confirms_processes_gone() {
+fn unreachable_server_warns_on_create_and_still_blocks_delete() {
     let env = Env::new();
     let a = env.create("oncall", "work/a");
     // brg can no longer reach the server that ran A.
     env.kill_server();
-    let err = env.fails(&["create", "oncall", &env.folder("work/a")]);
-    assert!(err.contains(&a), "{err}");
+    let out = env.ok(&["create", "oncall", &env.folder("work/a")]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains(&a));
+    env.ok(&["stop", &first_word(&stdout(&out))]);
     let err = env.fails(&["delete", &a, "--force"]);
     assert!(err.contains("even with --force"), "{err}");
     assert!(env.path(&format!("state/{a}")).is_dir());
@@ -148,11 +171,11 @@ fn lead_window_up(env: &Env, a: &str) -> bool {
 }
 
 #[test]
-fn a_damaged_start_record_keeps_the_reservation() {
+fn a_damaged_start_record_warns_without_blocking_create() {
     let (env, a) = damaged_start_record();
-    let err = env.fails(&["create", "oncall", &env.folder("work/a")]);
-    assert!(err.contains("start.json"), "{err}");
-    assert_eq!(env.registry()["teams"].as_object().unwrap().len(), 1);
+    let out = env.ok(&["create", "oncall", &env.folder("work/a")]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains(&a));
+    assert!(lead_window_up(&env, &first_word(&stdout(&out))));
     assert!(lead_window_up(&env, &a));
 }
 

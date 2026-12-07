@@ -572,8 +572,14 @@ fn start_members(
             pre_notes.push(format!("note: {}: {note}", inst.at(id)));
         }
     }
-    let wanted: Vec<(String, PathBuf)> = cwds.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-    crate::checkouts::reserve(&lock, &inst.id, &wanted)?;
+    let mut wanted: Vec<_> = cwds
+        .iter()
+        .map(|(id, cwd)| (id.clone(), cwd.clone()))
+        .collect();
+    if scope == StartScope::Create && !wanted.iter().any(|(_, cwd)| cwd == &record.folder) {
+        wanted.push(("the team".into(), record.folder.clone()));
+    }
+    crate::checkouts::warn_overlaps(&lock, &inst.id, &wanted)?;
     let keys = api_keys(v, record, &member_ids)?;
     let probe = tmux_for(state);
     let looks_running = probe.has_session(&session) && state.meta_file().exists();
@@ -1946,7 +1952,6 @@ pub fn create(team_arg: &str, folder: &str, name: Option<&str>) -> Result<UpOutc
     check_state_overlap(&folder, &state::state_home())
         .map_err(|e| format!("the working {e}; nothing was created"))?;
     let lock = registry::lock()?;
-    crate::checkouts::check_folder(&lock, &folder)?;
     let (state, mut record, secrets) = registry::create(
         &lock,
         &v.team.name,
@@ -2305,11 +2310,16 @@ fn create_worktree(
 
 fn remove_unkept_worktrees(inst: &Instance, root: &Path, created: Vec<(String, PathBuf)>) {
     // A failed start may already have saved members or launched them.
-    let registered = match registry::load() {
-        Ok(registry) => registry.instances.contains_key(&inst.id),
+    if created.is_empty() {
+        return;
+    }
+    let Ok(lock) = registry::lock() else { return };
+    let registry = match lock.load() {
+        Ok(registry) => registry,
         Err(_) => return,
     };
-    let saved = if registered {
+    let held = crate::cleanup::other_tree_folders(&registry, &inst.id);
+    let saved = if registry.instances.contains_key(&inst.id) {
         match registry::read_instance(&inst.state) {
             Ok(record) => Some(record),
             Err(_) if matches!(inst.state.instance_file().try_exists(), Ok(false)) => None,
@@ -2319,9 +2329,10 @@ fn remove_unkept_worktrees(inst: &Instance, root: &Path, created: Vec<(String, P
         None
     };
     for (id, dir) in created {
-        if saved
-            .as_ref()
-            .is_some_and(|record| record.role_of(&id).is_some())
+        if crate::cleanup::in_use(&dir, &held)
+            || saved
+                .as_ref()
+                .is_some_and(|record| record.role_of(&id).is_some())
         {
             continue;
         }
@@ -3053,6 +3064,7 @@ pub fn delete_member(mut inst: Instance, name: &str, force: bool) -> Result<Vec<
     let mut lines = Vec::new();
     let worktrees = worktrees_to_remove(
         &[(crate::worktree::root_folder(&inst.id)?, inst.at(&id))],
+        &crate::cleanup::other_tree_folders(&lock.load()?, &inst.id),
         force,
         &mut lines,
     )?;
@@ -3096,6 +3108,7 @@ pub fn delete_member(mut inst: Instance, name: &str, force: bool) -> Result<Vec<
 /// the delete, or with `force` stays where it is, which `lines` says.
 fn worktrees_to_remove(
     targets: &[(PathBuf, String)],
+    held: &[PathBuf],
     force: bool,
     lines: &mut Vec<String>,
 ) -> Result<Vec<(PathBuf, PathBuf)>, String> {
@@ -3106,7 +3119,14 @@ fn worktrees_to_remove(
         let why = match crate::worktree::unsaved(from, &dir) {
             Ok(None) => {
                 if dir.symlink_metadata().is_ok() {
-                    remove.push((from.clone(), dir));
+                    if crate::cleanup::in_use(&dir, held) {
+                        lines.push(format!(
+                            "left worktree {}: another tree uses it",
+                            dir.display()
+                        ));
+                    } else {
+                        remove.push((from.clone(), dir));
+                    }
                 }
                 continue;
             }
@@ -3264,7 +3284,12 @@ pub fn delete(mut inst: Instance, force: bool) -> Result<Vec<String>, String> {
     if inst.id.contains('/') {
         targets.push((root, inst.id.clone()));
     }
-    let worktrees = worktrees_to_remove(&targets, force, &mut lines)?;
+    let worktrees = worktrees_to_remove(
+        &targets,
+        &crate::cleanup::other_tree_folders(&lock.load()?, &inst.id),
+        force,
+        &mut lines,
+    )?;
     #[cfg(feature = "test-support")]
     store::mutation_pause("BORGCHART_TEST_DELETE_PAUSE").map_err(|e| e.message)?;
     let mut registry = lock.load()?;
