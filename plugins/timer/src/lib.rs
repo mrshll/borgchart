@@ -5,4 +5,5 @@ pub mod cron;
 pub mod run;
 pub mod runs;
 pub mod schedule;
+pub mod signals;
 pub mod state;

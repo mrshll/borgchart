@@ -43,6 +43,15 @@ plugins:
     actions:
       last: brg-timer last <name>
       promote: brg-timer promote <name> <reason>
+      stats: brg-timer stats <options>
+roles:
+  lead:
+    prompt: lead.md
+    plugins: {timer: [stats]}
+  triager:
+    prompt: triager.md
+    parent: lead
+    plugins: {timer: [last, promote, stats]}
 ```
 
 The process waits 30 seconds between ticks. All checks run on the first
@@ -97,6 +106,14 @@ Actions run in the calling member's folder and use the same state directory:
   next wake; uncertain sends need inspection before
   retrying (see [bus delivery](../../docs/bus.md#attention)). Other failures
   print brg's error and exit 1; inspect any committed ID before retrying.
+- `brg-timer stats [--days N] [--json]` counts retained signals and promotions
+  by check without waiting for a running check's lock. The window defaults to
+  7 days. Use a whole number from 1 to 365 for `--days`. Invalid arguments exit
+  2. Rows are sorted by name and include current checks with zero counts and
+  removed checks with records in the window. `--json` prints the same counts
+  and the UTC `window_start`. Grant `stats` to the lead that edits the checks
+  file and the member named by `delivers_to`. On the action line, `<options>`
+  lets restricted members pass either optional flag.
 
 `brg-timer run checks.yaml --once` runs one tick, useful for testing. It exits nonzero for
 invalid startup configuration; check or delivery failures appear in health.
@@ -107,6 +124,30 @@ Checks run one after another, so slow commands delay the next check and tick.
 Each check captures at most 16 MiB of stdout and 1 MiB of stderr. Exceeding either
 cap kills the process group, discards its output and records `failing / output-limit`
 with a stderr hint to reduce the check's output.
+
+## Signal history
+
+`signals.jsonl` is created with mode 0600 in `BORGCHART_STATE_DIR`. Each JSON
+line has an `at` timestamp in UTC and a `check` name. Signal records have a
+`signal` of `changed`, `failing` or `recovered`. A successful `promote` adds
+one record with its `reason`, including when restricted Codex queues the send.
+The log contains only these fields.
+
+Appends and rotation use a dedicated `signals.lock`. Before the next append at
+or above 1 MiB, the timer renames the file to
+`signals.1.jsonl`, replacing the previous rotation. Stats reads both files and
+skips malformed lines, including a torn final line after a crash. Missing
+files count as empty. If the timer can't write a signal record, it reports
+the error in health and continues the tick, including notice delivery.
+The running timer reports the error until it successfully writes another signal
+record. It drops records it fails to write.
+A successful promotion still exits 0 and prints a warning if its record
+can't be written.
+
+```text
+check  signals promoted
+sample       1        1
+```
 
 ## Recurring schedules
 
@@ -177,10 +218,10 @@ files exit 1 with the same error as startup.
 At startup and on reload, the timer also checks `delivers_to` for delivery
 schedules, `BORGCHART_RUNS` for declared roles and `BORGCHART_RUN_ROLE` for ad-hoc roles.
 
-To deploy, edit the timer's process line and schedule files. Run
-`make up` from the checkout to install a changed binary and apply changes to all
-running trees. To apply changes just to one team, install the binary if needed
-and run `brg up <team>`.
+To deploy a changed timer binary to one team, reinstall it and run
+`brg up <team>` to restart the plugin. Running members keep their sessions.
+New action grants take effect at each member's next start. Run `make up` from
+the checkout to install a changed binary and apply changes to all running trees.
 Later valid file edits reload without another restart.
 
 ## Scheduled runs
@@ -334,4 +375,7 @@ single-line commands in the same shell (the sample uses a local file as input):
 demo=$(mktemp -d); printf 'first\n' > "$demo/value"; BORGCHART_BIN="$PWD/plugins/timer/tests/fake-brg" BORGCHART_STATE_DIR="$demo/state" BORGCHART_DELIVER_TO=triager-test CHECKS_SAMPLE_FILE="$demo/value" CHECKS_SAMPLE_NOTICE="$demo/notice" target/debug/brg-timer run plugins/timer/tests/sample.yaml --once
 printf 'second\n' > "$demo/value"; BORGCHART_BIN="$PWD/plugins/timer/tests/fake-brg" BORGCHART_STATE_DIR="$demo/state" BORGCHART_DELIVER_TO=triager-test CHECKS_SAMPLE_FILE="$demo/value" CHECKS_SAMPLE_NOTICE="$demo/notice" target/debug/brg-timer run plugins/timer/tests/sample.yaml --once && cat "$demo/notice"
 BORGCHART_STATE_DIR="$demo/state" target/debug/brg-timer last sample
+BORGCHART_BIN="$PWD/plugins/timer/tests/fake-brg" BORGCHART_STATE_DIR="$demo/state" BORGCHART_MEMBER=triager-test BORGCHART_PARENT=lead-test CHECKS_SAMPLE_NOTICE="$demo/promotion" target/debug/brg-timer promote sample question
+BORGCHART_STATE_DIR="$demo/state" target/debug/brg-timer stats
+BORGCHART_STATE_DIR="$demo/state" target/debug/brg-timer stats --days 1 --json
 ```
