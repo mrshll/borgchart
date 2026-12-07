@@ -437,6 +437,7 @@ fn member_cwd(inst: &Instance, role: &crate::team::Role, member: &str) -> Result
 /// The registry and lifecycle locks
 /// are held while files are written and windows started, and released before
 /// waiting for gates and folder trust.
+#[allow(clippy::too_many_arguments)]
 fn start_members(
     lock: registry::Lock,
     inst: &Instance,
@@ -445,6 +446,7 @@ fn start_members(
     scope: StartScope,
     resume: bool,
     secrets: Option<Store>,
+    warnings: &mut crate::checkouts::OverlapWarnings,
 ) -> Result<UpOutcome, String> {
     let full = scope != StartScope::Member;
     let only = !full;
@@ -579,7 +581,7 @@ fn start_members(
     if scope == StartScope::Create && !wanted.iter().any(|(_, cwd)| cwd == &record.folder) {
         wanted.push(("the team".into(), record.folder.clone()));
     }
-    crate::checkouts::warn_overlaps(&lock, &inst.id, &wanted)?;
+    warnings.warn_overlaps(&lock, &inst.id, &wanted)?;
     let keys = api_keys(v, record, &member_ids)?;
     let probe = tmux_for(state);
     let looks_running = probe.has_session(&session) && state.meta_file().exists();
@@ -1986,7 +1988,16 @@ pub fn create(team_arg: &str, folder: &str, name: Option<&str>) -> Result<UpOutc
                 created_folders.push((id.clone(), folder));
             }
         }
-        start_members(lock, &inst, &v, ids, StartScope::Create, false, secrets)
+        start_members(
+            lock,
+            &inst,
+            &v,
+            ids,
+            StartScope::Create,
+            false,
+            secrets,
+            &mut Default::default(),
+        )
     })();
     if result.is_err() {
         unregister_if_never_started(&inst);
@@ -2187,6 +2198,7 @@ pub fn create_member(
         StartScope::Member,
         false,
         secrets,
+        &mut Default::default(),
     )?;
     if let Some(start) = start {
         outcome.tree = outcome
@@ -2650,12 +2662,26 @@ fn recorded_session(state: &StateDir, member: &str) -> Option<String> {
 
 /// `brg start <team>/<member> [--resume]`.
 pub fn start(inst: Instance, member: &str, resume: bool) -> Result<UpOutcome, String> {
-    start_instance(inst, Some(member), None, ChildTeams::Skip, resume)
+    start_instance(
+        inst,
+        Some(member),
+        None,
+        ChildTeams::Skip,
+        resume,
+        &mut Default::default(),
+    )
 }
 
 /// `brg up <team> [--template <path>] [--resume]`.
 pub fn up(inst: Instance, template: Option<&Path>, resume: bool) -> Result<UpOutcome, String> {
-    let mut outcome = start_instance(inst, None, template, ChildTeams::Apply, resume)?;
+    let mut outcome = start_instance(
+        inst,
+        None,
+        template,
+        ChildTeams::Apply,
+        resume,
+        &mut Default::default(),
+    )?;
     if !outcome.changed && !outcome.failed {
         outcome.notes.push("nothing to change".into());
     }
@@ -2675,6 +2701,7 @@ fn start_instance(
     team: Option<&Path>,
     children: ChildTeams,
     resume: bool,
+    warnings: &mut crate::checkouts::OverlapWarnings,
 ) -> Result<UpOutcome, String> {
     if children == ChildTeams::RunningOnly && !is_running(&inst) {
         return Ok(UpOutcome::default());
@@ -2752,6 +2779,7 @@ fn start_instance(
             StartScope::Member,
             resume,
             secrets,
+            warnings,
         ),
         None => {
             // Check every role and kept member this full start brings back,
@@ -2783,7 +2811,16 @@ fn start_instance(
             let mut created_folders = Vec::new();
             let result = (|| {
                 let ids = full_start_members(&lock, &mut inst, &v, &mut created_folders)?;
-                start_members(lock, &inst, &v, ids, StartScope::Up, resume, secrets)
+                start_members(
+                    lock,
+                    &inst,
+                    &v,
+                    ids,
+                    StartScope::Up,
+                    resume,
+                    secrets,
+                    warnings,
+                )
             })();
             if result.is_err() {
                 if let Ok(root) = crate::worktree::root_folder(&inst.id) {
@@ -2827,7 +2864,8 @@ fn start_instance(
                 } else {
                     ChildTeams::RunningOnly
                 };
-                match copy.and_then(|copy| start_instance(copy, None, None, mode, resume)) {
+                match copy.and_then(|copy| start_instance(copy, None, None, mode, resume, warnings))
+                {
                     Ok(copy) => {
                         outcome.tree.push_str(&copy.tree);
                         outcome.notes.extend(copy.notes);
