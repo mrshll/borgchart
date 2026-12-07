@@ -7,9 +7,10 @@
 //! a child team without `worktree: true` shares its parent's; the check is across
 //! trees only. Folders are compared with symlinks resolved: the same,
 //! inside, or around counts. The caller holds the registry lock from the
-//! check until its members' windows run, so two starts can't both win.
+//! check until its members' windows run, so concurrent starts see the overlap.
+//! An overlap warns on stderr: members of both trees can change the same files.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::address;
 use crate::lifecycle::Liveness;
@@ -17,21 +18,20 @@ use crate::paths::overlaps;
 use crate::registry;
 
 /// One folder another team holds, and why.
-#[derive(Debug, Clone)]
-pub struct Held {
-    pub instance: String,
-    pub folder: PathBuf,
-    pub why: String,
+struct Held {
+    instance: String,
+    folder: PathBuf,
+    why: String,
 }
 
 /// Every folder held by a team outside `except`'s tree. Called with
 /// the registry lock held.
-pub fn held(_lock: &registry::Lock, except: &str) -> Result<Vec<Held>, String> {
-    let registry = registry::load()?;
+fn held(lock: &registry::Lock, except: &str) -> Result<Vec<Held>, String> {
+    let registry = lock.load()?;
     let root = |id: &str| id.split('/').next().unwrap_or_default().to_string();
     let mut out = Vec::new();
     for (id, entry) in &registry.instances {
-        if !except.is_empty() && root(id) == root(except) {
+        if root(id) == root(except) {
             continue;
         }
         let inst = match address::instance(id) {
@@ -87,43 +87,25 @@ pub fn held(_lock: &registry::Lock, except: &str) -> Result<Vec<Held>, String> {
     Ok(out)
 }
 
-/// The checkout reservation: refuse if any of `wanted` (member, folder) is
-/// the same as, inside or around a folder another team holds. Called
-/// with the registry lock held; the caller records the folders it starts
-/// in before releasing it.
-pub fn reserve(
+/// Warn once for each wanted folder and holder that overlap across trees.
+pub fn warn_overlaps(
     lock: &registry::Lock,
     instance: &str,
     wanted: &[(String, PathBuf)],
 ) -> Result<(), String> {
     let held = held(lock, instance)?;
-    let mut clashes = Vec::new();
     for (member, folder) in wanted {
         for h in &held {
             if overlaps(folder, &h.folder) {
-                clashes.push(format!(
-                    "{member}'s folder {} overlaps {} of team `{}` ({})",
+                eprintln!(
+                    "warning: {member}'s folder {} overlaps {} of team `{}` ({}); members of both teams can change the same working files",
                     folder.display(),
                     h.folder.display(),
                     h.instance,
                     h.why
-                ));
+                );
             }
         }
     }
-    clashes.dedup();
-    if clashes.is_empty() {
-        Ok(())
-    } else {
-        Err(format!(
-            "another team holds this folder, so nothing was started:\n  {}",
-            clashes.join("\n  ")
-        ))
-    }
-}
-
-/// Whether `folder` overlaps another team's held folder (for `create`,
-/// before anything is registered).
-pub fn check_folder(lock: &registry::Lock, folder: &Path) -> Result<(), String> {
-    reserve(lock, "", &[("the team".to_string(), folder.to_path_buf())])
+    Ok(())
 }

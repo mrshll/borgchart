@@ -145,7 +145,7 @@ fn stopping_parent_team_refuses_child_create_and_start() {
 }
 
 #[test]
-fn interrupted_cascade_holds_folders_and_resumes_before_start() {
+fn interrupted_cascade_warns_other_trees_and_resumes_before_start() {
     let env = department();
     let dept = env.create("oncall", "work/a");
     let (dev, folder) = prepared_copy(&env, &dept, "dev");
@@ -174,18 +174,17 @@ fn interrupted_cascade_holds_folders_and_resumes_before_start() {
         assert!(refused.contains(&format!("brg stop {dept}")), "{refused}");
     }
     fs::create_dir(folder.join("sub")).unwrap();
-    let refused = env.fails(&[
-        "create",
-        "oncall",
-        &folder.join("sub").display().to_string(),
-    ]);
-    assert!(refused.contains(&dept), "{refused}");
+    let out = env.ok(&["create", "oncall", folder.join("sub").to_str().unwrap()]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains(&dev));
+    let other = stdout(&out).split_whitespace().next().unwrap().to_owned();
     env.ok(&["stop", &dept]);
     start(&env, &dept);
     env.wait_for("child team restored after interrupted stop", || {
         env.state_of(&dev, "lead") == "idle"
     });
     env.ok(&["stop", &dept]);
+    assert_eq!(env.state_of(&other, "lead"), "idle");
+    env.ok(&["stop", &other]);
     env.tmux(&["kill-session", "-t", "=sentinel"]);
 }
 
@@ -206,12 +205,9 @@ fn unknown_liveness_keeps_cascade_stopping_until_stop_can_confirm_it() {
         assert!(refused.contains(&format!("brg stop {dept}")), "{refused}");
     }
     fs::create_dir(folder.join("sub")).unwrap();
-    let refused = env.fails(&[
-        "create",
-        "oncall",
-        &folder.join("sub").display().to_string(),
-    ]);
-    assert!(refused.contains(&dept), "{refused}");
+    let out = env.ok(&["create", "oncall", folder.join("sub").to_str().unwrap()]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains(&dev));
+    let other = stdout(&out).split_whitespace().next().unwrap().to_owned();
     env.fails(&["delete", &dev, "--force"]);
     fs::write(incarnation, original).unwrap();
     env.ok(&["stop", &dept]);
@@ -220,6 +216,8 @@ fn unknown_liveness_keeps_cascade_stopping_until_stop_can_confirm_it() {
         env.state_of(&dev, "lead") == "idle"
     });
     env.ok(&["stop", &dept]);
+    assert_eq!(env.state_of(&other, "lead"), "idle");
+    env.ok(&["stop", &other]);
     env.tmux(&["kill-session", "-t", "=sentinel"]);
 }
 

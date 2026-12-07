@@ -119,7 +119,7 @@ pub fn create(
     } else {
         inst.record.folder.clone()
     };
-    crate::checkouts::reserve(
+    crate::checkouts::warn_overlaps(
         &lock,
         &inst.id,
         &[("the child team".into(), folder.clone())],

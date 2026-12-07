@@ -6,7 +6,7 @@
 //!   keeps every suffix ever issued for a team's name, so an ID is never
 //!   issued twice, even after `delete`.
 //! - `<state home>/registry.lock` is the one lock over the registry, suffix
-//!   issue, checkout reservation, and the lifecycle steps that need them.
+//!   issue, checkout checks, and the lifecycle steps that need them.
 //! - `<state home>/<team>/team.json` is the team's record: its
 //!   template folder, working folder, issued members, and the members that were
 //!   running at the last stop.

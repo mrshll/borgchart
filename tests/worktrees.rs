@@ -218,6 +218,22 @@ fn branch_puts_a_new_worktree_on_a_new_branch() {
 }
 
 #[test]
+fn delete_preserves_a_worktree_used_by_another_tree() {
+    let env = copies_env(2);
+    let inst = env.create("oncall", "work/a");
+    let member = format!("{inst}/{}", env.copy(&inst));
+    let folder = env.worktree(&member);
+    env.ok(&["stop", &inst]);
+    let other = env.create("oncall", folder.to_str().unwrap());
+    env.ok(&["delete", &member]);
+    assert!(folder.join(".git").is_file());
+    env.ok(&["stop", &other]);
+    env.ok(&["delete", &other]);
+    env.ok(&["cleanup", &inst]);
+    assert!(!folder.exists());
+}
+
+#[test]
 fn delete_keeps_a_worktree_with_work_in_it() {
     let env = copies_env(2);
     let inst = env.create("oncall", "work/a");
