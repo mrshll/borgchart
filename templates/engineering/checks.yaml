@@ -1,4 +1,5 @@
-# The last finished scheduled (nightly) workflow run of the repository this folder is in; the lead hears when it changes.
+# The last finished scheduled (nightly) workflow run of this checkout. In a folder of clones, configure one check per watched
+# repository, e.g. name it nightly-widgets and add -R example-org/widgets to gh run list.
 - name: nightly
   run: [gh, run, list, --event, schedule, --status, completed, --limit, "1", --json, "workflowName,conclusion", --jq, '.[] | "\(.workflowName) \(.conclusion)"']
   every_minutes: 60
