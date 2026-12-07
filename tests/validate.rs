@@ -1254,6 +1254,27 @@ impl Catalogs {
         validate_with(&self.path("private/office"), config)
     }
 
+    fn add_role(&self, template: &str, body: &str) {
+        self.write(
+            &format!("shared/{template}/template.yaml"),
+            "roles: {lead: {prompt: lead.md}}\n",
+        );
+        self.write(
+            &format!("shared/{template}/lead.md"),
+            &format!("---\n---\n{body}"),
+        );
+    }
+
+    fn assert_chain_error(&self, reason: &str, files: &[&str]) {
+        let chain = files
+            .iter()
+            .map(|file| self.path(file).display().to_string())
+            .collect::<Vec<_>>()
+            .join(" -> ");
+        let err = self.error();
+        assert!(err.contains(reason) && err.contains(&chain), "{err}");
+    }
+
     fn error(&self) -> String {
         let (report, validated) = self.run();
         assert!(validated.is_none(), "expected failure, got ok");
@@ -1295,19 +1316,89 @@ fn a_role_file_includes_another_teams_role_body() {
 }
 
 #[test]
-fn a_role_file_reached_from_another_team_cannot_reach_further() {
+fn a_third_role_import_expands_with_its_own_includes() {
+    let c = Catalogs::new();
+    c.add_role("engineering", "{{templates/library/lead}}");
+    c.add_role("library", "{{templates/base/lead}}");
+    c.add_role("base", "{{includes/local}}");
+    c.write("shared/base/includes/local.md", "Base rules.");
+    let (report, validated) = c.run();
+    let v = validated.unwrap_or_else(|| panic!("{}", errors(&report)));
+    assert_eq!(
+        v.team.roles["lead"].instruction,
+        "Before.\nBase rules.\nAfter.\nLocal rules.\n"
+    );
+}
+
+#[test]
+fn a_fourth_role_import_reports_the_whole_chain() {
+    let c = Catalogs::new();
+    c.add_role("engineering", "{{templates/library/lead}}");
+    c.add_role("library", "{{templates/base/lead}}");
+    c.add_role("base", "{{templates/extra/lead}}");
+    c.add_role("extra", "Extra.");
+    c.assert_chain_error(
+        "three levels deep",
+        &[
+            "private/office/lead.md",
+            "shared/engineering/lead.md",
+            "shared/library/lead.md",
+            "shared/base/lead.md",
+            "shared/extra/lead.md",
+        ],
+    );
+}
+
+#[test]
+fn a_missing_fourth_import_still_reports_the_depth_limit() {
+    let c = Catalogs::new();
+    c.add_role("engineering", "{{templates/library/lead}}");
+    c.add_role("library", "{{templates/base/lead}}");
+    c.add_role("base", "{{templates/missing/lead}}");
+    c.assert_chain_error(
+        "three levels deep",
+        &[
+            "private/office/lead.md",
+            "shared/engineering/lead.md",
+            "shared/library/lead.md",
+            "shared/base/lead.md",
+        ],
+    );
+}
+
+#[test]
+fn a_role_importing_itself_reports_the_cycle() {
     let c = Catalogs::new();
     c.write(
-        "shared/engineering/lead.md",
-        "---\n---\nShared lead.\n{{templates/office/lead}}\n",
+        "private/office/lead.md",
+        "---\n---\n{{templates/office/lead}}",
     );
-    let err = c.error();
-    assert!(
-        err.contains(&c.path("shared/engineering/lead.md").display().to_string())
-            && err.contains(&c.path("private/office/lead.md").display().to_string()),
-        "{err}"
+    c.assert_chain_error(
+        "cycle",
+        &["private/office/lead.md", "private/office/lead.md"],
     );
-    // Nor can an include file use it, or a team reach back into itself.
+}
+
+#[test]
+fn an_indirect_role_import_cycle_at_the_limit_reports_the_cycle() {
+    let c = Catalogs::new();
+    c.add_role("engineering", "{{templates/library/lead}}");
+    c.add_role("library", "{{templates/base/lead}}");
+    c.add_role("base", "{{templates/office/lead}}");
+    c.assert_chain_error(
+        "cycle",
+        &[
+            "private/office/lead.md",
+            "shared/engineering/lead.md",
+            "shared/library/lead.md",
+            "shared/base/lead.md",
+            "private/office/lead.md",
+        ],
+    );
+}
+
+#[test]
+fn a_plain_include_cannot_import_a_role() {
     let c = Catalogs::new();
     c.write(
         "private/office/includes/local.md",
@@ -1322,16 +1413,6 @@ fn a_role_file_reached_from_another_team_cannot_reach_further() {
         ) && err.contains(&c.path("private/office/lead.md").display().to_string()),
         "{err}"
     );
-    let c = Catalogs::new();
-    c.write(
-        "private/office/template.yaml",
-        "roles: {lead: {prompt: lead.md}, helper: {prompt: helper.md, parent: lead}}\n",
-    );
-    c.write(
-        "private/office/helper.md",
-        "---\n---\n{{templates/office/lead}}\n",
-    );
-    assert!(c.error().contains("can't include another"));
 }
 
 #[test]
@@ -1396,10 +1477,11 @@ fn a_missing_or_ambiguous_team_or_role_is_an_error() {
 }
 
 #[test]
-fn the_size_limit_covers_the_combined_instruction() {
+fn nested_role_imports_share_the_combined_instruction_size_limit() {
     let c = Catalogs::new();
     let half = "x".repeat(600 * 1024);
-    c.write("shared/engineering/lead.md", &format!("---\n---\n{half}\n"));
+    c.add_role("engineering", "{{templates/library/lead}}");
+    c.add_role("library", &half);
     c.write(
         "private/office/lead.md",
         &format!("---\n---\n{half}\n{{{{templates/engineering/lead}}}}\n"),

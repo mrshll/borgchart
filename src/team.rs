@@ -1204,7 +1204,10 @@ fn load_role(
             includes_dir,
             &shown,
             prompt_path,
-            Reach::Own(search),
+            &mut RoleImports {
+                search,
+                chain: Vec::new(),
+            },
             &mut source_tree,
             report,
         ) {
@@ -1265,13 +1268,34 @@ fn load_role(
     })
 }
 
-/// How a role file was reached: from its own template, where it may include
-/// another template's role file, or included that way by the file given, where
-/// it may not.
-#[derive(Clone, Copy)]
-enum Reach<'a> {
-    Own(&'a [PathBuf]),
-    IncludedBy(&'a Path),
+/// Only the current branch counts toward the import limit and cycle check.
+struct RoleImports<'a> {
+    search: &'a [PathBuf],
+    // Displayed path for diagnostics, canonical path for cycle detection.
+    chain: Vec<(PathBuf, PathBuf)>,
+}
+
+impl RoleImports<'_> {
+    fn refusal(&self, target: impl std::fmt::Display, real: Option<&Path>) -> Option<String> {
+        let reason = if self
+            .chain
+            .iter()
+            .any(|(_, path)| Some(path.as_path()) == real)
+        {
+            "role-file import cycle"
+        } else if self.chain.len() > 3 {
+            "role-file imports may be up to three levels deep: a member's role file may import a role file (level 1), which may import another (level 2), which may import another (level 3)"
+        } else {
+            return None;
+        };
+        let chain = self
+            .chain
+            .iter()
+            .map(|(path, _)| path.display().to_string())
+            .collect::<Vec<_>>()
+            .join(" -> ");
+        Some(format!("{reason}: {chain} -> {target}"))
+    }
 }
 
 fn read_role_file(
@@ -1279,10 +1303,14 @@ fn read_role_file(
     includes_dir: &str,
     shown: &Path,
     real: &Path,
-    reach: Reach,
+    imports: &mut RoleImports<'_>,
     sources: &mut Vec<RoleSource>,
     report: &mut Report,
 ) -> Option<(FrontmatterRaw, String, String)> {
+    if let Some(reason) = imports.refusal(shown.display(), Some(real)) {
+        report.error(Some(shown), reason);
+        return None;
+    }
     let mut includes = Vec::new();
     let text = match read_text(real) {
         Ok(t) => t,
@@ -1309,15 +1337,18 @@ fn read_role_file(
             }
         }
     };
+    imports.chain.push((shown.to_owned(), real.to_owned()));
     let body = resolve_includes(
         dir,
         includes_dir,
         shown,
         &split.body,
-        reach,
+        imports,
         &mut includes,
         report,
-    )?;
+    );
+    imports.chain.pop();
+    let body = body?;
     sources.push(RoleSource {
         file: shown.to_path_buf(),
         includes,
@@ -1344,14 +1375,17 @@ fn team_role_ref(line: &str) -> Option<&str> {
 /// includes resolve in its own template.
 fn team_role_body(
     reference: &str,
-    search: &[PathBuf],
+    imports: &mut RoleImports<'_>,
     shown: &Path,
     sources: &mut Vec<RoleSource>,
     report: &mut Report,
 ) -> Option<String> {
     let directive = format!("{{{{templates/{reference}}}}}");
     let mut fail = |at: &Path, msg: String| {
-        report.error(Some(at), format!("`{directive}`: {msg}"));
+        let message = imports
+            .refusal(&directive, None)
+            .unwrap_or_else(|| format!("`{directive}`: {msg}"));
+        report.error(Some(at), message);
         None
     };
     let named = |team: &str| {
@@ -1369,7 +1403,7 @@ fn team_role_body(
             "bad template role reference; write `{{templates/<template>/<role>}}` with a template's name and one of its roles".into(),
         );
     };
-    let other = match find(team, search) {
+    let other = match find(team, imports.search) {
         Ok(dir) => dir,
         Err(e) => return fail(shown, e),
     };
@@ -1403,7 +1437,7 @@ fn team_role_body(
         includes_dir,
         &other_shown,
         &real,
-        Reach::IncludedBy(shown),
+        imports,
         sources,
         report,
     )
@@ -1415,7 +1449,7 @@ fn resolve_includes(
     includes_dir: &str,
     shown: &Path,
     body: &str,
-    reach: Reach,
+    imports: &mut RoleImports<'_>,
     sources: &mut Vec<RoleSource>,
     report: &mut Report,
 ) -> Option<String> {
@@ -1423,21 +1457,7 @@ fn resolve_includes(
     let mut ok = true;
     for line in body.split_inclusive('\n') {
         if let Some(reference) = team_role_ref(line) {
-            let text = match reach {
-                Reach::Own(search) => team_role_body(reference, search, shown, sources, report),
-                Reach::IncludedBy(by) => {
-                    report.error(
-                        Some(shown),
-                        format!(
-                            "`{}`: {} includes this role file from another template, and a role file reached that way can't include another",
-                            line.trim(),
-                            by.display()
-                        ),
-                    );
-                    None
-                }
-            };
-            let Some(text) = text else {
+            let Some(text) = team_role_body(reference, imports, shown, sources, report) else {
                 ok = false;
                 continue;
             };
