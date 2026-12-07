@@ -28,6 +28,37 @@ impl Env {
 // --- 6. Checkouts ---
 
 #[test]
+fn shared_folder_warns_once_per_tree_across_child_teams() {
+    let env = Env::new();
+    env.write("templates/oncall/template.yaml", "bus: {}\nroles:\n  lead: {prompt: lead.md}\n  scout: {prompt: scout.md}\n  crew: {template: crew, parent: lead}\n");
+    env.team("templates/crew");
+    fs::create_dir_all(env.path("home/work/site")).unwrap();
+    let holder = env.create("oncall", "home/work");
+    let child = first_word(&stdout(&env.ok(&["create", &format!("{holder}/crew")])));
+    env.ok(&["up", &child]);
+    let other = first_word(&stdout(&env.ok(&["create", "crew", "~/work/site"])));
+    let new_team = env.create("oncall", "home/work/site");
+    let child = first_word(&stdout(&env.ok(&["create", &format!("{new_team}/crew")])));
+    env.ok(&["up", &child]);
+    env.ok(&["stop", &new_team]);
+    let out = env.ok(&["up", &new_team]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    for (team, relation, count) in [
+        (holder, "inside ~/work", "3 members running"),
+        (other, "same as ~/work/site", "1 member running"),
+    ] {
+        let warnings: Vec<_> = stderr.lines().filter(|line| line.contains(&team)).collect();
+        assert_eq!(warnings.len(), 1, "{stderr}");
+        assert!(
+            warnings[0].contains("~/work/site")
+                && warnings[0].contains(relation)
+                && warnings[0].contains(count),
+            "{stderr}"
+        );
+    }
+}
+
+#[test]
 fn stopped_members_do_not_trigger_overlap_warnings() {
     let env = Env::new();
     let a = env.create("oncall", "work/a");
@@ -95,14 +126,13 @@ fn up_and_member_start_warn_and_run_in_a_shared_folder() {
     env.ok(&["stop", &a]);
     let b = env.create("oncall", "work/a");
     let address = format!("{a}/{}", env.member(&a, "lead"));
-    let holder = env.member(&b, "lead");
     for args in [["up", a.as_str()], ["start", &address]] {
         let out = env.ok(&args);
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
             stderr
                 .lines()
-                .any(|line| line.contains(&b) && line.contains(&holder)),
+                .any(|line| line.contains(&b) && line.contains("1 member running")),
             "{stderr}"
         );
         assert!(lead_window_up(&env, &a));
@@ -117,14 +147,19 @@ fn symlinks_and_ancestors_alias_a_held_folder() {
     let a = env.create("oncall", "work/a");
     std::os::unix::fs::symlink(env.path("work/a"), env.path("alias")).unwrap();
     fs::create_dir_all(env.path("work/a/inner")).unwrap();
-    for folder in ["alias", "work", "work/a/inner"] {
+    for (folder, relation) in [
+        ("alias", "same as"),
+        ("work", "around"),
+        ("work/a/inner", "inside"),
+    ] {
         let out = env.ok(&["create", "oncall", &env.folder(folder)]);
         let stderr = String::from_utf8_lossy(&out.stderr);
         let resolved = env.path(folder).canonicalize().unwrap();
         let warnings: Vec<_> = stderr.lines().filter(|line| line.contains(&a)).collect();
         assert_eq!(warnings.len(), 1, "{stderr}");
         assert!(
-            warnings[0].contains(&env.folder("work/a"))
+            warnings[0].contains(relation)
+                && warnings[0].contains(&env.folder("work/a"))
                 && warnings[0].contains(resolved.to_str().unwrap())
         );
         env.ok(&["stop", &first_word(&stdout(&out))]);
