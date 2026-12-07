@@ -1,9 +1,11 @@
 //! Checks exercised through their command interface, commands and message bus.
 mod support;
-use serde_json::json;
+use borgchart::bus::time;
+use serde_json::{Value, json};
 use std::{
     fs,
-    time::{Duration, Instant},
+    os::unix::fs::PermissionsExt,
+    time::{Duration, Instant, SystemTime},
 };
 use support::*;
 
@@ -426,6 +428,20 @@ fn recovery_also_reports_change_against_last_good_result() {
             .ends_with("sample recovered\nsample changed")
     );
     assert!(f.last().contains("| first"));
+    let records = log_records(&f);
+    assert!(records.iter().all(|record| record["check"] == "sample"));
+    assert!(
+        records
+            .iter()
+            .map(|record| record["signal"].as_str().unwrap())
+            .eq(["failing", "recovered", "changed"])
+    );
+    let log = f.path("state/signals.jsonl");
+    assert_eq!(log.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    let log = fs::read_to_string(log).unwrap();
+    for text in ["first", "second", "cat"] {
+        assert!(!log.contains(text));
+    }
 }
 fn send_outcome(code: i32, delayed: bool) {
     let f = Fixture::new();
@@ -703,6 +719,258 @@ fn promote_reports_brg_output_for_each_fixed_reason() {
 #[test]
 fn promote_reports_brg_errors() {
     promote(4, "other");
+}
+
+fn log_records(f: &Fixture) -> Vec<Value> {
+    fs::read_to_string(f.path("state/signals.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+fn stats(f: &Fixture, args: &[&str]) -> String {
+    let result = f.run(&[&["stats"][..], args].concat());
+    assert!(result.status.success(), "{result:?}");
+    String::from_utf8(result.stdout).unwrap()
+}
+
+#[test]
+fn only_successful_direct_and_queued_promotions_count() {
+    let f = Fixture::new();
+    f.tick();
+    let result = f.run(&["promote", "sample", "alert"]);
+    assert!(result.status.success(), "{result:?}");
+    f.outcome(4, json!({"message":"bus refused the send"}));
+    assert_eq!(
+        f.run(&["promote", "sample", "outage"]).status.code(),
+        Some(1)
+    );
+    let records = log_records(&f);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0]["check"], "sample");
+    assert_eq!(records[0]["reason"], "alert");
+    let queue = f.path("queued");
+    let result = f
+        .command(&["promote", "sample", "question"])
+        .env("BORGCHART_SEND_QUEUE", &queue)
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(fs::read_dir(queue).unwrap().count(), 1);
+    let records = log_records(&f);
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[1]["reason"], "question");
+    assert!(
+        records[1]["at"]
+            .as_str()
+            .and_then(time::parse_utc)
+            .is_some()
+    );
+}
+
+#[test]
+fn stats_limits_the_window_and_includes_quiet_and_removed_checks() {
+    let f = Fixture::new();
+    f.write(
+        "checks.yaml",
+        "- {name: quiet, run: ['true'], every_minutes: 1}",
+    );
+    f.tick();
+    assert!(
+        stats(&f, &["--days", "365"])
+            .lines()
+            .any(|line| line.split_whitespace().eq(["quiet", "0", "0"]))
+    );
+    let now = time::utc_now();
+    let two_days_ago = time::format_utc(SystemTime::now() - Duration::from_secs(2 * 86400));
+    f.write(
+        "state/signals.jsonl",
+        &format!(
+            "{}\n{}\n{}\n{}\n",
+            json!({"at":now,"check":"retired","signal":"changed"}),
+            json!({"at":now,"check":"retired","signal":"recovered"}),
+            json!({"at":now,"check":"retired","reason":"question"}),
+            json!({"at":two_days_ago,"check":"older","signal":"changed"}),
+        ),
+    );
+    let output = stats(&f, &["--days", "1"]);
+    let rows: Vec<Vec<&str>> = output
+        .lines()
+        .map(|line| line.split_whitespace().collect())
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            vec!["check", "signals", "promoted"],
+            vec!["quiet", "0", "0"],
+            vec!["retired", "2", "1"],
+        ]
+    );
+    let before = SystemTime::now();
+    let output: Value = serde_json::from_str(&stats(&f, &["--days", "1", "--json"])).unwrap();
+    assert_eq!(
+        output["rows"],
+        json!([
+            {"check":"quiet","signals":0,"promoted":0},
+            {"check":"retired","signals":2,"promoted":1},
+        ])
+    );
+    let start = time::parse_utc(output["window_start"].as_str().unwrap()).unwrap();
+    let end = start + Duration::from_secs(86400);
+    assert!(end <= SystemTime::now() && end + Duration::from_millis(1) >= before);
+    assert!(stats(&f, &[]).lines().any(|line| line.starts_with("older")));
+    for days in ["0", "366", "1.5", "five", "-1"] {
+        let result = f.run(&["stats", "--days", days]);
+        assert_eq!(result.status.code(), Some(2), "{result:?}");
+        assert_eq!(String::from_utf8(result.stderr).unwrap().lines().count(), 1);
+    }
+    assert_eq!(f.run(&["stats", "--days"]).status.code(), Some(2));
+}
+
+#[test]
+fn a_full_signal_log_replaces_the_previous_rotation_and_stats_reads_both() {
+    let f = Fixture::new();
+    f.tick();
+    let entry = |name| json!({"at":time::utc_now(),"check":name,"signal":"changed"});
+    f.write(
+        "state/signals.1.jsonl",
+        &format!("{}\n", entry("discarded")),
+    );
+    let previous = format!("{}\n{}\n", entry("retained"), "x".repeat(1 << 20));
+    f.write("state/signals.jsonl", &previous);
+    f.write("value", "second");
+    f.tick();
+    assert!(
+        fs::read_to_string(f.path("state/signals.1.jsonl")).unwrap() == previous,
+        "the previous rotation was not replaced by the full log"
+    );
+    let output = stats(&f, &[]);
+    assert!(output.lines().any(|line| line.starts_with("retained")));
+    assert!(
+        output
+            .lines()
+            .any(|line| line.split_whitespace().eq(["sample", "1", "0"]))
+    );
+    assert!(!output.contains("discarded"));
+}
+
+#[test]
+fn a_torn_signal_line_does_not_hide_earlier_or_later_records() {
+    let f = Fixture::new();
+    f.tick();
+    f.write(
+        "state/signals.jsonl",
+        &format!(
+            "{}\n{{\"at\":",
+            json!({"at":time::utc_now(),"check":"sample","signal":"changed"})
+        ),
+    );
+    let count = |expected| {
+        assert!(
+            stats(&f, &[])
+                .lines()
+                .any(|line| line.split_whitespace().eq(expected))
+        );
+    };
+    count(["sample", "1", "0"]);
+    f.write("value", "second");
+    f.tick();
+    count(["sample", "2", "0"]);
+}
+
+#[test]
+fn bad_live_reload_keeps_checks_running_and_logging() {
+    let f = Fixture::new();
+    f.write(
+        "checks.yaml",
+        "- {name: sample, run: [cat, value], every_minutes: 0.001}",
+    );
+    let mut running = live::Running(f.command(&["run", "checks.yaml"]).spawn().unwrap());
+    live::wait_until(|| {
+        assert!(
+            running.0.try_wait().unwrap().is_none(),
+            "timer exited before reload"
+        );
+        f.path("state/health.json").exists()
+    });
+    f.write(
+        "checks.yaml",
+        "- {name: sample, run: [cat, value], every_minutes: 0}",
+    );
+    f.write("value", "second");
+    live::wait_until(|| f.path("state/signals.jsonl").exists());
+    let tick_lock = fs::File::open(f.path("state/plugin.lock")).unwrap();
+    tick_lock.lock_shared().unwrap();
+    assert_eq!(f.read("health.json")["ok"], false);
+    assert!(f.last().contains("| second"));
+    let records = log_records(&f);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0]["signal"], "changed");
+    assert!(f.sends()[0].last().unwrap().ends_with("sample changed"));
+}
+
+#[test]
+fn a_signal_log_write_failure_reports_unhealthy_and_still_sends_the_notice() {
+    let f = Fixture::new();
+    f.tick();
+    fs::create_dir(f.path("state/signals.lock")).unwrap();
+    f.write("value", "second");
+    f.tick();
+    let health = f.read("health.json");
+    assert_eq!(health["ok"], false);
+    assert!(health["detail"].as_str().unwrap().contains("signal log"));
+    assert!(f.sends()[0].last().unwrap().ends_with("sample changed"));
+    assert_eq!(health["pending_sends"], 0);
+}
+
+#[test]
+fn a_signal_log_write_failure_keeps_health_unhealthy_until_an_append_succeeds() {
+    let f = Fixture::new();
+    f.write(
+        "checks.yaml",
+        "- {name: sample, run: [cat, value], every_minutes: 0.001}",
+    );
+    let _running = live::Running(f.command(&["run", "checks.yaml"]).spawn().unwrap());
+    live::wait_until(|| f.path("state/health.json").exists());
+
+    let lock = f.path("state/signals.lock");
+    fs::create_dir(&lock).unwrap();
+    f.write("value", "second");
+    live::wait_until(|| {
+        let health = f.read("health.json");
+        health["ok"] == false && health["pending_sends"] == 0
+    });
+    let failed_at = f.read("health.json")["at"].clone();
+
+    live::wait_until(|| f.read("health.json")["at"] != failed_at);
+    // Wait for the final health report after the per-check update.
+    let tick_lock = fs::File::open(f.path("state/plugin.lock")).unwrap();
+    tick_lock.lock_shared().unwrap();
+    assert_eq!(
+        f.read("health.json")["ok"],
+        false,
+        "quiet tick after failure"
+    );
+    drop(tick_lock);
+
+    fs::remove_dir(lock).unwrap();
+    f.write("value", "third");
+    live::wait_until(|| f.read("health.json")["ok"] == true);
+    assert_eq!(log_records(&f).len(), 1, "only the later change is logged");
+}
+
+#[test]
+fn a_promote_log_write_failure_warns_and_keeps_the_success_exit() {
+    let f = Fixture::new();
+    f.tick();
+    fs::create_dir(f.path("state/signals.lock")).unwrap();
+    let result = f.run(&["promote", "sample", "alert"]);
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(f.sends().len(), 1);
+    let warning = String::from_utf8(result.stderr).unwrap();
+    assert_eq!(warning.lines().count(), 1);
+    assert!(warning.contains("signal log") && warning.contains("warning"));
 }
 
 #[test]

@@ -1,6 +1,6 @@
 //! Run checks and schedules, and read evidence and outcomes.
 use borgchart::plugin;
-use brg_timer::{alarm, config, run, runs, state};
+use brg_timer::{alarm, config, run, runs, signals, state};
 use clap::{
     Parser, Subcommand,
     error::{ContextKind, ContextValue, ErrorKind},
@@ -33,6 +33,15 @@ enum Action {
     },
     /// Read check evidence or the latest scheduled run outcome
     Last { name: String },
+    /// Count retained signals and promotions for each check
+    Stats {
+        /// Number of whole days to include (1–365)
+        #[arg(long, default_value_t = 7, value_parser = clap::value_parser!(u16).range(1..=365))]
+        days: u16,
+        /// Print the UTC window start and counts as JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// Tell the timer this scheduled run is finished
     Done,
     /// Send a check ID and reason (outage, alert, question, other) to your parent
@@ -58,6 +67,9 @@ fn action(action: Action) -> Result<(), (i32, String)> {
         Action::Alarm { action } => return alarm::action(&store, action).map_err(|e| (1, e)),
         Action::Run { file, once } => return run::run(&store, &file, once).map_err(|e| (1, e)),
         Action::Last { name } => (name, None),
+        Action::Stats { days, json } => {
+            return signals::stats(&store, days, json).map_err(|e| (1, e));
+        }
         Action::Promote { name, reason } => (name, Some(reason)),
     };
     let snapshot = Snapshot::read(&store);
@@ -107,9 +119,10 @@ fn action(action: Action) -> Result<(), (i32, String)> {
         let text = format!(
             "Timer promote from {sender}: check={name} reason={reason}. Look with brg-timer last {name}."
         );
-        match plugin::send("timer", &target, &text, Some(&sender)) {
-            Ok(output) => println!("{output}"),
-            Err(message) => return Err((1, message)),
+        let output = plugin::send("timer", &target, &text, Some(&sender)).map_err(|e| (1, e))?;
+        println!("{output}");
+        if let Err(error) = signals::promote(&store, &name, &reason) {
+            eprintln!("warning: {}", one_line(&error));
         }
     } else {
         println!("{}", plugin::UNTRUSTED_HEADER);

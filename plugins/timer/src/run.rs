@@ -1,7 +1,8 @@
 //! Sequential due checks and bounded status-only delivery.
 use crate::{
     config::{self, Check},
-    state::{Snapshot, one_line, update},
+    signals,
+    state::{Record, Snapshot, one_line, update},
 };
 use borgchart::{
     bounded_process::{self, Error, Limits, Stream},
@@ -42,7 +43,7 @@ fn deliver(state: &mut Snapshot) -> String {
         ),
     }
 }
-fn collect(check: &Check, state: &mut Snapshot, timeout: Duration) {
+fn collect(check: &Check, record: &mut Record, timeout: Duration) -> Vec<String> {
     let last_run = borgchart::bus::time::utc_now();
     let execution = config::command_path(&check.run[0])
         .map_err(|_| Error::Io(std::io::ErrorKind::InvalidInput))
@@ -86,14 +87,11 @@ fn collect(check: &Check, state: &mut Snapshot, timeout: Duration) {
             json!(127),
         ),
     };
-    let record = state.checks.entry(check.name.clone()).or_default();
     record.last_run = last_run;
     if code == json!(0) {
         record.last_success = borgchart::bus::time::utc_now();
     }
-    state
-        .pending
-        .extend(update(record, check, &output, &errors, code));
+    update(record, check, &output, &errors, code)
 }
 pub fn startup_error(store: &plugin::State, detail: &str) {
     let _lock = store.lock();
@@ -125,6 +123,16 @@ pub fn run(store: &plugin::State, path: &std::path::Path, once: bool) -> Result<
     };
     let (mut config, timeout, mut bytes) = setup().inspect_err(|e| startup_error(store, e))?;
     let mut reload_error = String::new();
+    let mut signal_log_error = String::new();
+    let health_detail = |details: &[String], log_error: &str| {
+        details
+            .iter()
+            .map(String::as_str)
+            .chain([log_error])
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("; ")
+    };
     let mut due = BTreeMap::<String, Instant>::new();
     loop {
         {
@@ -147,10 +155,7 @@ pub fn run(store: &plugin::State, path: &std::path::Path, once: bool) -> Result<
                     Err(e) => reload_error = format!("{e}; last good file is still in use"),
                 }
             }
-            let mut details: Vec<_> = [reload_error.clone(), crate::runs::reap(store, &mut state)]
-                .into_iter()
-                .filter(|s| !s.is_empty())
-                .collect();
+            let mut details = vec![reload_error.clone(), crate::runs::reap(store, &mut state)];
             state.outcomes.retain(|name, _| {
                 config
                     .schedules
@@ -165,11 +170,22 @@ pub fn run(store: &plugin::State, path: &std::path::Path, once: bool) -> Result<
                     .get(&check.name)
                     .is_none_or(|last| last.elapsed().as_secs_f64() >= check.every_minutes * 60.0)
                 {
-                    collect(check, &mut state, timeout);
+                    let record = state.checks.entry(check.name.clone()).or_default();
+                    let transitions = collect(check, record, timeout);
                     due.insert(check.name.clone(), Instant::now());
+                    state.pending.extend(transitions.iter().cloned());
                     state
                         .save(store)
-                        .and_then(|_| state.health(store, &details.join("; ")))
+                        .map_err(|_| "cannot save plugin state; check permissions")?;
+                    for transition in transitions {
+                        let (_, signal) = transition.split_once(' ').unwrap();
+                        match signals::signal(store, &check.name, signal) {
+                            Ok(()) => signal_log_error.clear(),
+                            Err(error) => signal_log_error = error,
+                        }
+                    }
+                    state
+                        .health(store, &health_detail(&details, &signal_log_error))
                         .map_err(|_| "cannot save plugin state; check permissions")?;
                 }
             }
@@ -190,11 +206,7 @@ pub fn run(store: &plugin::State, path: &std::path::Path, once: bool) -> Result<
                     crate::runs::start(store, state, schedule, now, occurrence, body, folder)
                 },
             )?);
-            let mut detail = details
-                .into_iter()
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join("; ");
+            let mut detail = health_detail(&details, &signal_log_error);
             if let Err(error) = crate::alarm::fire(store) {
                 if !detail.is_empty() {
                     detail.push_str("; ");
