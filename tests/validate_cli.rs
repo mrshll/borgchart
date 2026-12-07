@@ -32,7 +32,15 @@ fn included_team() -> Fixture {
     );
     f.write(
         "templates/base-team/helper.md",
-        "---\nmodels: {claude: sonnet}\n---\n{{includes/common}}\n",
+        "---\nmodels: {claude: sonnet}\n---\n{{templates/library/lead}}\n",
+    );
+    f.write(
+        "templates/library/template.yaml",
+        "includes: catalog:shared/includes\nroles: {lead: {prompt: lead.md}}\n",
+    );
+    f.write(
+        "templates/library/lead.md",
+        "---\n---\n{{includes/common}}\n",
     );
     f.write("templates/shared/includes/common.md", "Common.\n");
     f
@@ -86,7 +94,8 @@ fn piped_sources_show_the_includer_hierarchy_and_home_paths_without_ansi() {
             "    ~/templates/dev-team/lead.md\n",
             "      ~/templates/dev-team/includes/before.md\n",
             "      ~/templates/base-team/helper.md\n",
-            "        ~/templates/shared/includes/common.md\n",
+            "        ~/templates/library/lead.md\n",
+            "          ~/templates/shared/includes/common.md\n",
             "      ~/templates/dev-team/includes/after.md\n",
         )),
         "{stdout}"
@@ -132,6 +141,7 @@ fn json_sources_stay_flat_and_absolute_without_new_fields() {
                 f.path("templates/dev-team/lead.md"),
                 f.path("templates/dev-team/includes/before.md"),
                 f.path("templates/base-team/helper.md"),
+                f.path("templates/library/lead.md"),
                 f.path("templates/shared/includes/common.md"),
                 f.path("templates/dev-team/includes/after.md"),
             ]}},

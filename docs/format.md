@@ -125,7 +125,7 @@ You read each new message in the channel and decide whether it needs the lead.
 - **The body** is the member's standing instruction, sent as its opening prompt.
 - **Includes:** a line that is exactly `{{includes/<stem>}}` is replaced by `<includes>/<stem>.md`. Includes are one level deep: an included file can't include another.
 - **Another template's role file:** a line that is exactly `{{templates/<template>/<role>}}` is replaced by the body of that role's file. Its includes resolve in its own template, and its frontmatter is left out.
-  - The template is found by name, like a `template:` reference. A file reached this way, and any include, can't use the directive.
+  - The template is found by name, like a `template:` reference. Role-file imports may be up to three levels deep: a member's role file may import a role file (level 1), which may import another (level 2), which may import another (level 3). A role file cannot appear twice in the same chain. Plain includes stay one level deep and cannot import role files.
   - The size limit covers the result. Nothing is pinned: if the template goes missing or becomes ambiguous, every command that reads the including template refuses, `status` included. `validate` lists each role's files in order.
 - **Paths:** prompts, includes and plugin paths must stay inside the template directory, and another template's role file inside its own. `..` and symlinks that lead outside are refused.
 
@@ -141,6 +141,8 @@ models: {claude: opus high}
 
 When a release is blocked, page the on-call engineer with `oncall page <text>`.
 ```
+
+The imported engineering lead can itself import another role, such as `{{templates/dev-team/lead}}`. That role is at level 2 and may import a level-3 role. Each file resolves its plain includes in its own template.
 
 ## Plugins
 
