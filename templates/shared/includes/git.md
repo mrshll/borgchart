@@ -7,7 +7,6 @@ If you can't reach a repository, tell your parent or the owner.
 ### Pull requests
 
 - If you own the push, open draft pull requests, assigned to the account you act as (`--assignee @me`). Update the description with each push, then read it back. Force-push only your own branch, with `--force-with-lease`.
-- Assign each pull request you open to yourself (`gh pr edit <number> --add-assignee @me`). GitHub intake delivers the owner's submitted reviews only for pull requests assigned to the machine account.
 - Space GitHub writes (pushes, description changes, assignments, review requests) at least 30 seconds apart; never write in a loop.
 - Only a lead marks a pull request ready, and only after checks (green on the head if CI runs full checks on pull requests), its review (a dev team's fresh review and fix round, or the root lead's scope check on solo work) and an up-to-date description. Then it tells its parent, or the owner if parentless.
 - Merge only if your role's **Reviews and merging** rule permits it. Dev leads and implementers never merge.
