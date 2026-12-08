@@ -25,7 +25,7 @@ default: claude                        # vendor for members that don't name one
 roles:
   lead:
     prompt: orchestrator.md
-    vendor: claude                     # the lead wakes itself with a background wait
+    vendor: codex
   implementer:
     prompt: implementer.md
     vendor: codex
@@ -55,7 +55,7 @@ You are the implementer on a development team. The lead assigns you one bounded 
 {{includes/base}}
 ```
 
-- **`models`:** pins a model, and optionally an effort, per vendor. Only the member's own vendor needs an entry; `templates/dev-team/` names both, so a new member can choose the other vendor with `brg create <team>/<role> --set vendor=codex`, without changing the template. For a child team use `--set lead.vendor=codex`; its role choices appear in `status --json` before start, with separate `vendor`, `model` (name only) and `effort` fields. Only explicit choices are stored; other keys follow the current template at each start.
+- **`models`:** pins a model, and optionally an effort, per vendor. Only the member's own vendor needs an entry; `templates/dev-team/` names both, so a new member can choose the other vendor with `brg create <team>/<role> --set vendor=codex`, without changing the template. For a dev child team use `--set lead.vendor=claude`; its role choices appear in `status --json` before start, with separate `vendor`, `model` (name only) and `effort` fields. Only explicit choices are stored; other keys follow the current template at each start.
 - A Codex tier such as `sol` selects the newest visible version at each start. The member’s status shows the full model name.
 - **Body:** the standing instruction. It's sent once, when the member starts.
 - **Includes:** one level deep.
@@ -66,7 +66,7 @@ You are the implementer on a development team. The lead assigns you one bounded 
 ```
 $ brg create devteam ~/work/project
 devteam-k3f9  template ~/.config/borgchart/templates/devteam · folder ~/work/project
-└─ lead-q8m3            claude opus high          started
+└─ lead-q8m3            codex gpt-6.2-astra high  started
    ├─ implementer       not created (start: false)
    └─ reviewer          not created (start: false)
 ```
@@ -139,13 +139,13 @@ roles:
 
   ```
   devteam-k3f9
-  └─ lead-q8m3          claude opus high      working
+  └─ lead-q8m3          codex gpt-6.2-astra high  working
      ├─ implementer-x7k2 claude opus medium   working
      ├─ implementer-p7xm claude opus medium   idle
      └─ reviewer        not created (start: false)
 
   devteam-k3f9
-  └─ lead-q8m3       claude opus high      idle
+  └─ lead-q8m3       codex gpt-6.2-astra high  idle
      └─ implementer  on demand (none created)
   ```
 
