@@ -102,8 +102,8 @@ enum Command {
     /// a new member), detached at the folder's HEAD or on `--branch`.
     /// With `--repo`, name a clone directly in the tree's folder instead:
     /// fetch origin's default branch and start at its tip. The clone's
-    /// checkout stays as it is. Use one child team per repository; the root
-    /// lead sequences them.
+    /// checkout stays as it is. Teams can share a clone, each in its own worktree.
+    /// The root lead sequences overlapping work.
     /// For a member or a team, it prints the team's tree as `status`
     /// lays it out, with a new member's ID on its row, then a line with the
     /// address and folder of each worktree it added; for a child team, one line
