@@ -250,6 +250,30 @@ fn running_member_keeps_its_launch_selection_after_template_edit() {
 }
 
 #[test]
+fn running_member_on_vendor_default_does_not_pick_up_a_later_model_pin() {
+    let env = Env::new();
+    let prompt = "templates/oncall/lead.md";
+    env.write(prompt, "---\nmodels: {}\n---\nReview the example.\n");
+    let team = env.create("oncall", "work/a");
+    env.wait_for("lead idle", || env.state_of(&team, "lead") == "idle");
+
+    env.write(
+        prompt,
+        "---\nmodels: {claude: sonnet low}\n---\nReview the example.\n",
+    );
+    let live = env.row(&team, "lead");
+    env.ok(&["stop", &team]);
+    let stopped = env.row(&team, "lead");
+
+    assert!(
+        live["model"].is_null() && live["effort"].is_null(),
+        "{live}"
+    );
+    assert_eq!(stopped["model"], "sonnet");
+    assert_eq!(stopped["effort"], "low");
+}
+
+#[test]
 fn invalid_choices_leave_records_and_worktrees_untouched() {
     let (env, parent) = setup();
     let child = child(&env, &parent, &[]);
@@ -480,8 +504,8 @@ fn stale_choices_keep_status_rows_and_recorded_running_vendor() {
     let row = env.row(&child, "worker");
     assert_eq!(row["member"], "worker-stale");
     assert_eq!(row["vendor"], "codex");
-    assert_eq!(row["model"], serde_json::Value::Null);
-    assert_eq!(row["effort"], serde_json::Value::Null);
+    assert_eq!(row["model"], "example-model");
+    assert_eq!(row["effort"], "medium");
     assert_eq!(row["overrides"], json!({"vendor": "codex"}));
     assert_eq!(row["state"], "idle");
     assert!(
