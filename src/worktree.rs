@@ -10,7 +10,7 @@
 //! in the root repository and those clones' own records, never through a
 //! member-writable `.git` file. Repository consent also checks the source
 //! checkout recorded when brg issued a managed team folder.
-//! Use one child team per repository; the root lead sequences them.
+//! Teams can share a clone in separate worktrees. The root lead sequences overlapping work.
 
 use std::path::{Path, PathBuf};
 

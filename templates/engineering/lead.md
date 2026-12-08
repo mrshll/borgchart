@@ -89,7 +89,7 @@ Combine proposals into one plan: for each material choice, source proposal, adop
 
 ## Start a workstream
 
-1. **Create** from `dev`, with a worktree on the needed new branch (or detached for the child team to create one). For clones, use `--repo <name>`: one child team per repository, sequenced by you. Name it for its task with `--name`: lowercase hyphenated words, repository first for clones (`--name widgets-rounding-fix`). The name is its topic; a brief that doesn't fit belongs to another team. Note the team ID and worktree.
+1. **Create** from `dev`, with a worktree on the needed new branch (or detached for the child team to create one). Select one clone with `--repo <name>` and sequence overlapping work across its teams' separate worktrees. Name it for its task with `--name`: lowercase hyphenated words, repository first for clones (`--name widgets-rounding-fix`). The name is its topic; a brief that doesn't fit belongs to another team. Note the team ID and worktree.
 2. **Seat-check, then run `up`.** Check `status` shows its lead started; if it's `blocked`, tell the owner, and don't create a replacement.
 3. **Brief its lead** (see "Brief and follow") at its full address from `status`.
 
