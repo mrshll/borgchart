@@ -4,7 +4,7 @@
 mod common;
 mod team_env;
 
-use serde_json::json;
+use serde_json::{Value, json};
 use std::fs;
 use team_env::*;
 
@@ -173,6 +173,80 @@ fn vendor_only_member_uses_edited_pin_at_next_start() {
     assert!(error.contains(&format!("brg delete {address}")), "{error}");
     assert_eq!(env.starts("worker-sample").len(), 2);
     env.ok(&["stop", &parent]);
+}
+
+#[test]
+fn running_member_keeps_its_launch_selection_after_template_edit() {
+    let env = Env::new();
+    let template = "templates/oncall/template.yaml";
+    let prompt = "templates/oncall/lead.md";
+    env.write(
+        template,
+        "bus: {}\nroles:\n  lead: {prompt: lead.md, vendor: claude}\n",
+    );
+    env.write(
+        prompt,
+        "---\nmodels: {claude: sonnet low}\n---\nReview the example.\n",
+    );
+    let team = env.create("oncall", "work/a");
+    let member = env.member(&team, "lead");
+    let address = format!("{team}/{member}");
+    launched(&env, &member, 1, "claude", "sonnet", "low");
+
+    env.write(
+        template,
+        "bus: {}\nroles:\n  lead: {prompt: lead.md, vendor: codex}\n",
+    );
+    env.write(
+        prompt,
+        "---\nmodels: {codex: example-model high}\n---\nReview the example.\n",
+    );
+    let live = env.row(&team, "lead");
+    let plain = stdout(&env.ok(&["status", &team]));
+
+    let body = "Review the sample.";
+    let send = env.ok(&["msg", "send", &address, body, "--external", "ops", "--json"]);
+    let sent: Value = serde_json::from_slice(&send.stdout).unwrap();
+    assert_eq!(sent["delivery"], "typed", "{sent}");
+    let log = env.path(&format!("home/fake-agent/{member}.jsonl"));
+    env.wait_for("message submission in the Claude pane", || {
+        fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .any(|event| {
+                event["event"] == "submit"
+                    && event["text"]
+                        .as_str()
+                        .is_some_and(|text| text.contains(body))
+            })
+    });
+
+    env.ok(&["stop", &address]);
+    env.ok(&["start", &address]);
+    launched(&env, &member, 2, "codex", "example-model", "high");
+    env.wait_for("restarted Codex pane", || {
+        env.state_of(&team, "lead") == "idle"
+    });
+    env.ok(&["stop", &team]);
+
+    assert_eq!(
+        (
+            live["vendor"].as_str(),
+            live["model"].as_str(),
+            live["effort"].as_str(),
+            live["state"].as_str(),
+            plain.contains("claude sonnet low"),
+        ),
+        (
+            Some("claude"),
+            Some("sonnet"),
+            Some("low"),
+            Some("idle"),
+            true
+        ),
+        "{plain}"
+    );
 }
 
 #[test]
