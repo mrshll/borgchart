@@ -705,6 +705,7 @@ fn start_members(
             interactive: member.interactive,
             role: role.to_string(),
             vendor: member.vendor.as_str().into(),
+            model: member.model.clone(),
             posture: match v.posture(role) {
                 Posture::Vendor => "vendor".into(),
                 Posture::Locked => "locked".into(),
@@ -4534,20 +4535,31 @@ fn status_with_counts(
         let member = resolved.as_ref().unwrap_or(&v.team.roles[role]);
         let choice = resolved.as_ref().ok();
         let posture = v.posture(role);
+        let window = windows.iter().find(|w| &w.name == id);
+        let recorded = meta.members.get(id);
         // A current start record survives full stops and configuration changes.
         let incarnation = lifecycle::load_incarnation(state, id);
         let ran = match &incarnation {
             Ok(Some(_)) | Err(_) => true,
-            Ok(None) => meta.members.get(id).is_some_and(|m| m.started),
+            Ok(None) => recorded.is_some_and(|m| m.started),
         };
-        // A template edit applies on the next start. Until then, display the
-        // model and effort selected together for the recorded alias launch.
-        let launched_model = incarnation
-            .as_ref()
-            .ok()
-            .and_then(Option::as_ref)
-            .and_then(|inc| inc.resolved_alias.as_ref());
-        let display_model = choice.and_then(|role| launched_model.or(role.model.as_ref()));
+        let recorded_vendor = || recorded.map(|m| m.vendor.clone());
+        let (vendor, display_model) = if window.is_some_and(|w| !w.dead) {
+            let model = incarnation
+                .as_ref()
+                .ok()
+                .and_then(Option::as_ref)
+                .and_then(|inc| inc.resolved_alias.as_ref())
+                .or_else(|| recorded.and_then(|m| m.model.as_ref()));
+            (recorded_vendor(), model)
+        } else {
+            (
+                choice
+                    .map(|role| role.vendor.as_str().into())
+                    .or_else(recorded_vendor),
+                choice.and_then(|role| role.model.as_ref()),
+            )
+        };
         let mut row = StatusRow {
             name: id.clone(),
             kind: "member",
@@ -4561,16 +4573,7 @@ fn status_with_counts(
                 .and_then(|i| i.as_ref())
                 .map(|i| i.incarnation.clone()),
             role: Some(role.to_string()),
-            vendor: choice
-                .map(|role| {
-                    if launched_model.is_some() {
-                        Vendor::Codex
-                    } else {
-                        role.vendor
-                    }
-                })
-                .map(|vendor| vendor.as_str().into())
-                .or_else(|| meta.members.get(id).map(|m| m.vendor.clone())),
+            vendor,
             model: display_model.map(|model| model.name.clone()),
             effort: display_model.and_then(|model| model.effort.clone()),
             overrides: member_overrides(&inst.record, id),
@@ -4592,7 +4595,7 @@ fn status_with_counts(
             activity: None,
             remote_control_url: None,
             detail: None,
-            vendor_version: meta.members.get(id).and_then(|m| m.vendor_version.clone()),
+            vendor_version: recorded.and_then(|m| m.vendor_version.clone()),
             delivery: None,
             input_unreadable: false,
             verified: None,
@@ -4603,7 +4606,7 @@ fn status_with_counts(
                 .worktree
                 .then(|| crate::worktree::path(&inst.at(id)).display().to_string()),
         };
-        if let Some(w) = windows.iter().find(|w| &w.name == id) {
+        if let Some(w) = window {
             if w.dead {
                 row.state = "exited".into();
                 row.detail = w.dead_status.map(|s| format!("status {s}"));

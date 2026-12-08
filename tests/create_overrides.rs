@@ -4,7 +4,7 @@
 mod common;
 mod team_env;
 
-use serde_json::json;
+use serde_json::{Value, json};
 use std::fs;
 use team_env::*;
 
@@ -173,6 +173,85 @@ fn vendor_only_member_uses_edited_pin_at_next_start() {
     assert!(error.contains(&format!("brg delete {address}")), "{error}");
     assert_eq!(env.starts("worker-sample").len(), 2);
     env.ok(&["stop", &parent]);
+}
+
+#[test]
+fn running_member_keeps_its_launch_selection_after_template_edit() {
+    let env = Env::new();
+    let template = "templates/oncall/template.yaml";
+    let prompt = "templates/oncall/lead.md";
+    env.write(
+        template,
+        "bus: {}\nroles:\n  lead: {prompt: lead.md, vendor: claude}\n",
+    );
+    env.write(
+        prompt,
+        "---\nmodels: {claude: sonnet low}\n---\nReview the example.\n",
+    );
+    let team = env.create("oncall", "work/a");
+    let member = env.member(&team, "lead");
+    let address = format!("{team}/{member}");
+
+    env.write(
+        template,
+        "bus: {}\nroles:\n  lead: {prompt: lead.md, vendor: codex}\n",
+    );
+    env.write(
+        prompt,
+        "---\nmodels: {codex: example-model high}\n---\nReview the example.\n",
+    );
+    let live = env.row(&team, "lead");
+    let plain = stdout(&env.ok(&["status", &team]));
+
+    let send = env.ok(&[
+        "msg",
+        "send",
+        &address,
+        "Review the sample.",
+        "--external",
+        "ops",
+        "--json",
+    ]);
+    let sent: Value = serde_json::from_slice(&send.stdout).unwrap();
+    assert_eq!(sent["delivery"], "typed", "{sent}");
+
+    env.ok(&["stop", &address]);
+    env.ok(&["start", &address]);
+    launched(&env, &member, 2, "codex", "example-model", "high");
+    env.wait_for("restarted Codex pane", || {
+        env.state_of(&team, "lead") == "idle"
+    });
+    env.ok(&["stop", &team]);
+
+    assert_eq!(live["vendor"], "claude");
+    assert_eq!(live["model"], "sonnet");
+    assert_eq!(live["effort"], "low");
+    assert_eq!(live["state"], "idle");
+    assert!(plain.contains("claude sonnet low"), "{plain}");
+}
+
+#[test]
+fn running_member_on_vendor_default_does_not_pick_up_a_later_model_pin() {
+    let env = Env::new();
+    let prompt = "templates/oncall/lead.md";
+    env.write(prompt, "---\nmodels: {}\n---\nReview the example.\n");
+    let team = env.create("oncall", "work/a");
+    env.wait_for("lead idle", || env.state_of(&team, "lead") == "idle");
+
+    env.write(
+        prompt,
+        "---\nmodels: {claude: sonnet low}\n---\nReview the example.\n",
+    );
+    let live = env.row(&team, "lead");
+    env.ok(&["stop", &team]);
+    let stopped = env.row(&team, "lead");
+
+    assert!(
+        live["model"].is_null() && live["effort"].is_null(),
+        "{live}"
+    );
+    assert_eq!(stopped["model"], "sonnet");
+    assert_eq!(stopped["effort"], "low");
 }
 
 #[test]
@@ -406,8 +485,8 @@ fn stale_choices_keep_status_rows_and_recorded_running_vendor() {
     let row = env.row(&child, "worker");
     assert_eq!(row["member"], "worker-stale");
     assert_eq!(row["vendor"], "codex");
-    assert_eq!(row["model"], serde_json::Value::Null);
-    assert_eq!(row["effort"], serde_json::Value::Null);
+    assert_eq!(row["model"], "example-model");
+    assert_eq!(row["effort"], "medium");
     assert_eq!(row["overrides"], json!({"vendor": "codex"}));
     assert_eq!(row["state"], "idle");
     assert!(
@@ -666,6 +745,7 @@ fn codex_alias_uses_the_newest_visible_model_at_each_start() {
     assert_eq!(env.row(&child, "lead")["model"], "gpt-6.10-sol");
     assert!(stdout(&env.ok(&["status", &child])).contains("codex gpt-6.10-sol medium"));
     env.ok(&["stop", &child]);
+    assert_eq!(env.row(&child, "lead")["model"], "sol");
     env.ok(&["up", &child]);
     launched(&env, &id, 2, "codex", "gpt-6.11-sol", "high");
     env.ok(&["stop", &parent]);
