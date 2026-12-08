@@ -493,6 +493,32 @@ fn up_status_send_logs_down() {
 }
 
 #[test]
+fn logs_shows_output_after_a_hyphenated_plugin_exits() {
+    let env = Env::new();
+    env.write(
+        "team/template.yaml",
+        "plugins:\n  bell-watch: {process: [echo, 'bell rang']}\nroles:\n  alpha: {prompt: alpha.md}\n",
+    );
+    let created = env.brg(&["up"]);
+    assert!(
+        created.status.success(),
+        "{}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+    env.wait_for("bell-watch exited", |e| {
+        e.state_of("bell-watch") == "exited"
+    });
+
+    let logs = env.brg(&["logs", "_bell-watch"]);
+    assert!(
+        logs.status.success(),
+        "{}",
+        String::from_utf8_lossy(&logs.stderr)
+    );
+    assert!(stdout(&logs).lines().any(|line| line.trim() == "bell rang"));
+}
+
+#[test]
 fn plugin_fault_follows_its_delivery_member() {
     let env = Env::new();
     let template = fs::read_to_string(env.path("team/template.yaml")).unwrap();

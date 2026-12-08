@@ -711,7 +711,12 @@ fn run(cli: Cli, started: std::time::Instant) -> ExitCode {
             }
         }
         Command::Logs { member, lines } => {
-            let (inst, name) = or_fail!(instance_and_name(&member));
+            let (inst, name) = match member.rsplit_once("/_") {
+                Some((team, plugin)) if crate::names::is_valid_id(plugin) => {
+                    (or_fail!(address::instance(team)), format!("_{plugin}"))
+                }
+                _ => or_fail!(instance_and_name(&member)),
+            };
             let text = or_fail!(runtime::logs(&inst, &name, lines));
             print!("{text}");
             ExitCode::SUCCESS
