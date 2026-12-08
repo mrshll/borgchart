@@ -210,7 +210,7 @@ pub struct MemberMeta {
     pub interactive: bool,
     pub role: String,
     pub vendor: String,
-    /// The model and effort passed at launch. No value means no known pin.
+    /// The model and effort configured for the member at launch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<crate::team::Model>,
     pub posture: String,

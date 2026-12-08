@@ -705,7 +705,7 @@ fn start_members(
             interactive: member.interactive,
             role: role.to_string(),
             vendor: member.vendor.as_str().into(),
-            model: None,
+            model: member.model.clone(),
             posture: match v.posture(role) {
                 Posture::Vendor => "vendor".into(),
                 Posture::Locked => "locked".into(),
@@ -988,6 +988,7 @@ fn start_members(
         };
 
         let mut launch_role = member.clone();
+        let mut resolved_alias = None;
         if launch_role.vendor == Vendor::Codex
             && let Some(model) = &mut launch_role.model
             && crate::codex_models::alias(&model.name)
@@ -1014,6 +1015,7 @@ fn start_members(
                 continue;
             };
             model.name = slug.into();
+            resolved_alias = Some(model.clone());
         }
         let settings_path = state.member_dir(id).join("claude-settings.json");
         let mut member_shared = shared.clone();
@@ -1069,7 +1071,7 @@ fn start_members(
                 incarnation: lifecycle::new_incarnation_id(state, id),
                 started_at: utc_now(),
                 boot_id: lifecycle::boot_id(),
-                resolved_alias: None,
+                resolved_alias,
                 brg_digest: fingerprint::installed_brg().map(str::to_string),
                 role_digest: Some(fingerprint::member(v, member)),
                 vendor_version: if joining {
@@ -1132,7 +1134,6 @@ fn start_members(
         lifecycle::complete_incarnation(state, &inc)?;
         if let Some(member_meta) = meta.members.get_mut(id) {
             member_meta.started = true;
-            member_meta.model = launch_role.model;
         }
         write_private(
             &state.meta_file(),
@@ -4544,14 +4545,12 @@ fn status_with_counts(
         };
         let recorded_vendor = || recorded.map(|m| m.vendor.clone());
         let (vendor, display_model) = if window.is_some_and(|w| !w.dead) {
-            let model = recorded.and_then(|m| m.model.as_ref()).or_else(|| {
-                // Older starts only recorded a model when resolving a tier.
-                incarnation
-                    .as_ref()
-                    .ok()
-                    .and_then(Option::as_ref)
-                    .and_then(|inc| inc.resolved_alias.as_ref())
-            });
+            let model = incarnation
+                .as_ref()
+                .ok()
+                .and_then(Option::as_ref)
+                .and_then(|inc| inc.resolved_alias.as_ref())
+                .or_else(|| recorded.and_then(|m| m.model.as_ref()));
             (recorded_vendor(), model)
         } else {
             (

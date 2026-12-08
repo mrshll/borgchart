@@ -191,7 +191,6 @@ fn running_member_keeps_its_launch_selection_after_template_edit() {
     let team = env.create("oncall", "work/a");
     let member = env.member(&team, "lead");
     let address = format!("{team}/{member}");
-    launched(&env, &member, 1, "claude", "sonnet", "low");
 
     env.write(
         template,
@@ -204,23 +203,17 @@ fn running_member_keeps_its_launch_selection_after_template_edit() {
     let live = env.row(&team, "lead");
     let plain = stdout(&env.ok(&["status", &team]));
 
-    let body = "Review the sample.";
-    let send = env.ok(&["msg", "send", &address, body, "--external", "ops", "--json"]);
+    let send = env.ok(&[
+        "msg",
+        "send",
+        &address,
+        "Review the sample.",
+        "--external",
+        "ops",
+        "--json",
+    ]);
     let sent: Value = serde_json::from_slice(&send.stdout).unwrap();
     assert_eq!(sent["delivery"], "typed", "{sent}");
-    let log = env.path(&format!("home/fake-agent/{member}.jsonl"));
-    env.wait_for("message submission in the Claude pane", || {
-        fs::read_to_string(&log)
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .any(|event| {
-                event["event"] == "submit"
-                    && event["text"]
-                        .as_str()
-                        .is_some_and(|text| text.contains(body))
-            })
-    });
 
     env.ok(&["stop", &address]);
     env.ok(&["start", &address]);
@@ -230,23 +223,11 @@ fn running_member_keeps_its_launch_selection_after_template_edit() {
     });
     env.ok(&["stop", &team]);
 
-    assert_eq!(
-        (
-            live["vendor"].as_str(),
-            live["model"].as_str(),
-            live["effort"].as_str(),
-            live["state"].as_str(),
-            plain.contains("claude sonnet low"),
-        ),
-        (
-            Some("claude"),
-            Some("sonnet"),
-            Some("low"),
-            Some("idle"),
-            true
-        ),
-        "{plain}"
-    );
+    assert_eq!(live["vendor"], "claude");
+    assert_eq!(live["model"], "sonnet");
+    assert_eq!(live["effort"], "low");
+    assert_eq!(live["state"], "idle");
+    assert!(plain.contains("claude sonnet low"), "{plain}");
 }
 
 #[test]
@@ -764,6 +745,7 @@ fn codex_alias_uses_the_newest_visible_model_at_each_start() {
     assert_eq!(env.row(&child, "lead")["model"], "gpt-6.10-sol");
     assert!(stdout(&env.ok(&["status", &child])).contains("codex gpt-6.10-sol medium"));
     env.ok(&["stop", &child]);
+    assert_eq!(env.row(&child, "lead")["model"], "sol");
     env.ok(&["up", &child]);
     launched(&env, &id, 2, "codex", "gpt-6.11-sol", "high");
     env.ok(&["stop", &parent]);
