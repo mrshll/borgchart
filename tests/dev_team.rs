@@ -327,10 +327,11 @@ fn git_rules_reach_only_the_roles_that_write() {
 #[test]
 fn members_wait_the_way_their_vendor_allows() {
     // Member files run as Claude by template.yaml, plus the helper rules (Claude
-    // helpers use them too) and the designer (one designer is Claude).
+    // helpers use them too), the designer and the lead's Claude override.
     let mut files = vec![
         shared().join("includes/helper.md"),
         team_dir("dev-design-team").join("designer.md"),
+        dev_team().join("orchestrator.md"),
     ];
     let team = fs::read_to_string(dev_team().join("template.yaml")).unwrap();
     let mut prompt = None;
@@ -343,10 +344,6 @@ fn members_wait_the_way_their_vendor_allows() {
         }
     }
     assert!(files.iter().any(|f| f.ends_with("monitor.md")), "{files:?}");
-    assert!(
-        files.iter().any(|f| f.ends_with("orchestrator.md")),
-        "{files:?}"
-    );
     files.push(shared().join("includes/monitor.md"));
     let mut sleeps = 0;
     for file in &files {
@@ -1306,6 +1303,9 @@ mod round {
             .into_iter()
             .find(|r| r["role"] == "lead")
             .expect("the child team's lead role");
+        assert_eq!(lead_row["vendor"], "codex");
+        assert_eq!(lead_row["model"], "astra");
+        assert_eq!(lead_row["effort"], "high");
         let route = documented(&rule, "brg-seat route <vendor> <model>")
             .replace("<vendor>", lead_row["vendor"].as_str().unwrap())
             .replace("<model>", lead_row["model"].as_str().unwrap());
