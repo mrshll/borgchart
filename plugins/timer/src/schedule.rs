@@ -12,12 +12,26 @@ pub struct Schedule {
     pub cron: Cron,
     pub catch_up: bool,
     pub prompt: Option<String>,
+    pub prompt_file: Option<String>,
     pub run: Option<Run>,
+}
+impl Schedule {
+    pub fn append_prompt_file(
+        &self,
+        body: &mut String,
+        folder: &std::path::Path,
+    ) -> Result<(), String> {
+        if let Some(path) = &self.prompt_file {
+            let prompt = crate::config::read_prompt_file(folder, path)?;
+            body.push('\n');
+            body.push_str(&prompt);
+        }
+        Ok(())
+    }
 }
 pub struct Run {
     pub role: RunRole,
     pub timeout: Duration,
-    pub prompt_file: Option<String>,
 }
 pub enum RunRole {
     Declared(String),
@@ -108,7 +122,7 @@ pub fn send(
     config: &Config,
     mut clock: impl FnMut() -> SystemTime,
     mut save: impl FnMut(&Snapshot) -> Result<(), String>,
-    mut deliver: impl FnMut(&str) -> Result<(), String>,
+    mut deliver: impl FnMut(&Schedule, String) -> Result<(), String>,
     mut run: impl FnMut(
         &mut Snapshot,
         &Schedule,
@@ -154,7 +168,7 @@ pub fn send(
         }
         state.schedule_sends.push(time::format_utc(now));
         save(state)?;
-        match deliver(&text) {
+        match deliver(schedule, text) {
             Ok(()) => {
                 state.schedules.get_mut(&name).unwrap().pending = None;
                 save(state)?;
@@ -203,13 +217,13 @@ mod tests {
                     saved.borrow_mut().push(serde_json::to_value(s).unwrap());
                     Ok(())
                 },
-                |body| {
+                |_, body| {
                     let snapshots = saved.borrow();
                     let snapshot = snapshots.last().unwrap();
                     let name = body.split_once(' ').unwrap().0;
                     assert!(snapshot["schedules"][name]["pending"].is_string());
                     assert!(!snapshot["schedule_sends"].as_array().unwrap().is_empty());
-                    messages.push(body.to_owned());
+                    messages.push(body);
                     if success {
                         Ok(())
                     } else {
@@ -320,7 +334,7 @@ mod tests {
             &t.config,
             || clock.get(),
             |_| Ok(()),
-            |_| {
+            |_, _| {
                 sent += 1;
                 clock.set(at(2, 0));
                 Ok(())

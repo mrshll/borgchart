@@ -1,6 +1,5 @@
 //! Scheduled member starts, completion and recovery.
 use crate::{
-    config,
     schedule::{RunRole, Schedule},
     state::{Snapshot, one_line},
 };
@@ -164,20 +163,12 @@ pub fn start(
 ) -> Result<String, String> {
     let key = &schedule.name;
     state.schedules.get_mut(key).unwrap().pending = None;
-    if let Some(path) = schedule.run.as_ref().unwrap().prompt_file.as_deref() {
-        match config::read_prompt_file(folder, path) {
-            Ok(prompt) => {
-                body.push('\n');
-                body.push_str(&prompt);
-            }
-            Err(reason) => {
-                state
-                    .outcomes
-                    .insert(key.clone(), outcome("failed-to-start", &reason));
-                save(state, store)?;
-                return Ok(String::new());
-            }
-        }
+    if let Err(reason) = schedule.append_prompt_file(&mut body, folder) {
+        state
+            .outcomes
+            .insert(key.clone(), outcome("failed-to-start", &reason));
+        save(state, store)?;
+        return Ok(String::new());
     }
     let skip = if state.runs.contains_key(key) {
         Some("previous run still going")

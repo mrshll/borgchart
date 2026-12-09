@@ -54,6 +54,29 @@ fn schedule_prompt_is_delivered_on_the_second_line() {
 }
 
 #[test]
+fn existing_member_receives_multiline_prompt_from_beside_the_schedule() {
+    let f = Fixture::new();
+    pending_schedule(&f);
+    std::fs::create_dir(f.path("jobs")).unwrap();
+    f.write(
+        "jobs/calendar.yaml",
+        "- {name: review, cron: '0 * * * *', missed: catch-up, prompt_file: review.md}",
+    );
+    let prompt = "Review each entry.\n".repeat(30);
+    f.write("jobs/review.md", &prompt);
+    let result = f.run(&["run", "jobs/calendar.yaml", "--once"]);
+    assert!(result.status.success(), "{result:?}");
+    let sends = f.sends();
+    assert_eq!(sends.len(), 1);
+    let args = &sends[0];
+    assert_eq!(args[args.len() - 2], "triager-test");
+    assert_eq!(
+        args.last().unwrap().split_once('\n').unwrap().1,
+        prompt.trim()
+    );
+}
+
+#[test]
 #[rustfmt::skip]
 fn validate_and_startup_refuse_invalid_prompts_with_a_fix() {
     let f = Fixture::new();

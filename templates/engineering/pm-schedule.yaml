@@ -5,8 +5,8 @@
   every_minutes: 15
 - name: sweep
   cron: '0 14 * * 1-5'
-  prompt: In each assigned repository, handle issues opened since its last sweep, then stale work, as your role text says. Read the lead's notes for what changed since yesterday.
+  prompt_file: pm-sweep.md
 - name: release
   cron: '0 14 * * 2'
   missed: catch-up
-  prompt: Prepare the week's release for each assigned repository as your role text says under Releases.
+  prompt_file: pm-release.md
