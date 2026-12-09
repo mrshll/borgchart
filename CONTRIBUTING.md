@@ -62,7 +62,9 @@ The hooks check the working tree, not only what is staged. Each check uses `tool
 
 ## Running the engineering teams
 
-`templates/` holds three team templates (`engineering`, `dev-team` and `dev-design-team`) and a `shared/` folder of includes they all use. Each `template.yaml` and its role files are the only description of that template.
+`templates/` holds three team templates (`engineering`, `dev-team` and `dev-design-team`) and a `shared/` folder of includes they all use.
+
+Write each instruction once, in the most specialized place that needs it. Scheduled jobs carry their own prompts. A team that needs something from another team asks for it in its own text.
 
 The three aren't self-contained, so they travel together:
 
