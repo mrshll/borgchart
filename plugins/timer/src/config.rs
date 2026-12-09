@@ -9,7 +9,7 @@ use std::{
     path::{Component, Path},
 };
 
-const RUN_PROMPT_BYTES: usize = 16_000;
+const LONG_PROMPT_BYTES: usize = 16_000;
 pub(crate) const READ_ERROR: &str =
     "checks file: cannot read YAML; check the schedule file on the process line";
 
@@ -144,16 +144,8 @@ pub fn parse(text: &str) -> Result<Config, String> {
                             Some(Run {
                                 role,
                                 timeout: std::time::Duration::from_secs(minutes * 60),
-                                prompt_file: m.get("prompt_file").map(|v| {
-                                    if m.contains_key("prompt") {
-                                        return Err("use either prompt or prompt_file on a run schedule");
-                                    }
-                                    v.as_str().filter(|s| !s.is_empty()).map(str::to_owned)
-                                        .ok_or("write prompt_file as a relative file path")
-                                }).transpose()?,
                             })
                         }
-                        None if m.contains_key("prompt_file") => return Err("use prompt_file only with role".into()),
                         None if m.contains_key("timeout_minutes") => return Err("use timeout_minutes only with role".into()),
                         None => None,
                     };
@@ -169,9 +161,9 @@ pub fn parse(text: &str) -> Result<Config, String> {
                     };
                     let prompt = m.get("prompt").map(|v| {
                         let (limit, multiline, error) = if run.is_some() {
-                            (RUN_PROMPT_BYTES, true, "write prompt as non-empty text, at most 16000 UTF-8 bytes after trimming, with no control characters except newlines")
+                            (LONG_PROMPT_BYTES, true, "write prompt as non-empty text, at most 16000 UTF-8 bytes after trimming, with no control characters except newlines")
                         } else {
-                            (300, false, "write prompt as one non-empty string, at most 300 UTF-8 bytes after trimming, without newlines or control characters; point to a file for longer jobs")
+                            (300, false, "write prompt as one non-empty string, at most 300 UTF-8 bytes after trimming, without newlines or control characters; use prompt_file for longer jobs")
                         };
                         v.as_str().filter(|s| !s.chars().any(|c| c.is_control() && !(multiline && c == '\n')))
                             .map(str::trim).filter(|s| !s.is_empty() && s.len() <= limit)
@@ -182,6 +174,13 @@ pub fn parse(text: &str) -> Result<Config, String> {
                         cron,
                         catch_up,
                         prompt,
+                        prompt_file: m.get("prompt_file").map(|v| {
+                            if m.contains_key("prompt") {
+                                return Err("use either prompt or prompt_file on a schedule");
+                            }
+                            v.as_str().filter(|s| !s.is_empty()).map(str::to_owned)
+                                .ok_or("write prompt_file as a relative file path")
+                        }).transpose()?,
                         run,
                     });
                     return Ok(None);
@@ -266,7 +265,7 @@ pub(crate) fn read_prompt_file(folder: &Path, value: &str) -> Result<String, Str
     }
     let text = fs::read_to_string(path).map_err(|_| "use a readable UTF-8 prompt_file")?;
     let text = text.trim();
-    if text.is_empty() || text.len() > RUN_PROMPT_BYTES {
+    if text.is_empty() || text.len() > LONG_PROMPT_BYTES {
         return Err(SIZE_ERROR.into());
     }
     if text
@@ -281,11 +280,7 @@ pub(crate) fn read_prompt_file(folder: &Path, value: &str) -> Result<String, Str
 }
 pub(crate) fn prompt_files(config: &Config, folder: &Path) -> Result<(), String> {
     for schedule in &config.schedules {
-        if let Some(path) = schedule
-            .run
-            .as_ref()
-            .and_then(|run| run.prompt_file.as_deref())
-        {
+        if let Some(path) = schedule.prompt_file.as_deref() {
             read_prompt_file(folder, path)
                 .map_err(|e| format!("schedule {}: {e}", schedule.name))?;
         }

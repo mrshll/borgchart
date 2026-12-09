@@ -151,8 +151,8 @@ sample       1        1
 
 ## Recurring schedules
 
-A delivery schedule uses `name`, `cron` and optional `missed` and `prompt`. A
-[run schedule](#scheduled-runs) uses `name`, `cron`, `role`, `timeout_minutes`
+A delivery schedule uses `name`, `cron` and optional `missed`. It can take
+either `prompt` or `prompt_file`. A [run schedule](#scheduled-runs) uses `name`, `cron`, `role`, `timeout_minutes`
 and optionally either `prompt` or `prompt_file`. Use unique names across
 checks and schedules.
 
@@ -162,14 +162,25 @@ checks and schedules.
 - name: release-notes
   cron: '0 15 * * 1'
   missed: catch-up
-  prompt: Follow notes/weekly-release.md
+  prompt_file: weekly-release.md
 ```
 
 On delivery schedules, `prompt` is a non-empty string of at most 300 UTF-8 bytes
 after trimming, with no newlines or control characters. For longer instructions,
-use the notice to tell the member which file to read. The template folder's
+use `prompt_file` to deliver the file's contents. The template folder's
 controller writes this standing instruction from the team's owner. Check
 command output remains untrusted evidence.
+
+Use a relative `prompt_file` path without `..`. The file must resolve inside
+the folder containing the checks file, including when the path uses symlinks.
+The timer checks it at startup and on reload. A bad reload keeps the last good
+configuration and retries on each tick, so fixing the prompt file is enough to
+complete the reload. The timer reads the file again at each occurrence, so
+edits take effect at the next delivery or run. Changing the path preserves timing.
+Files must contain non-empty UTF-8 text of at most 16000 bytes after trimming
+and 64 KiB on disk. Newlines and tabs are the only control characters allowed.
+A file read failure leaves a delivery pending
+for retry under the usual hourly cap.
 
 Cron has exactly five numeric fields, separated by spaces or tabs, in UTC:
 minute 0–59, hour 0–23, day of month 1–31, month 1–12, weekday 0–7.
@@ -189,7 +200,7 @@ one 400-year Gregorian cycle. Expressions with more than five minute values are
 also refused: use at most five, such as `0,12,24,36,48`, instead of `*/5`.
 
 Delivery schedules require a valid `delivers_to` at startup and on reload. Each occurrence
-sends `<name> <YYYY-MM-DDTHH:MMZ>` and, if set, the trimmed prompt on a second line as external `timer`, after check
+sends `<name> <YYYY-MM-DDTHH:MMZ>` and, if set, the trimmed prompt starting on the second line as external `timer`, after check
 notices and before alarms, in time-then-name order. New schedules and edited
 expressions start after the current time and never fire retroactively.
 Whitespace-only edits do not reset an expression.
@@ -258,22 +269,15 @@ Runs skip missed occurrences during downtime and refuse the `missed` field.
 
 A run can use an inline `prompt` (use YAML `|` for multiple lines) or
 `prompt_file`. Both must contain non-empty UTF-8 text of at most 16000 bytes
-after trimming. Inline prompts allow newlines. Prompt files allow newlines
-and tabs and may be up to 64 KiB on disk. Remove other control characters.
+after trimming. Inline prompts allow newlines. Prompt files follow the [recurring schedule rules](#recurring-schedules).
 A restricted Claude run role takes a one-line prompt. The whole message must
 fit in two lines and 700 bytes, including the header and report address.
 Pane size can still prevent delivery after creation. Use an unrestricted role
 or a Codex role for longer prompts. All run messages must fit the 16384-byte
 message limit, including the header and report address.
 
-Use a relative `prompt_file` path without `..`. The file must resolve inside
-the folder containing the checks file, including when the path uses symlinks.
-The timer checks it at startup and on reload. A bad reload keeps the last good
-configuration and retries on each tick, so fixing the prompt file is enough to
-complete the reload. The timer reads the file again at each occurrence, so
-edits take effect at the next run. An invalid or missing file at that point records
-`failed-to-start` before seating or creating a member. Changing the path
-preserves schedule timing, as do prompt-only and role-only edits.
+If a run's prompt file is invalid or missing at its occurrence, the timer records
+`failed-to-start` before seating or creating a member. Role-only edits preserve schedule timing.
 
 For a declared role, grant the timer plugin's `done` action in `template.yaml`,
 by name or with `["*"]`. For ad-hoc roles, set the timer's `delivers_to` and

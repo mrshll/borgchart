@@ -201,7 +201,10 @@ pub fn run(store: &plugin::State, path: &std::path::Path, once: bool) -> Result<
                     s.save(store)
                         .map_err(|_| "cannot save plugin state; check permissions".into())
                 },
-                |body| plugin::send("timer", &target, body, None).map(|_| ()),
+                |schedule, mut body| {
+                    schedule.append_prompt_file(&mut body, folder)?;
+                    plugin::send("timer", &target, &body, None).map(|_| ())
+                },
                 |state, schedule, now, occurrence, body| {
                     crate::runs::start(store, state, schedule, now, occurrence, body, folder)
                 },

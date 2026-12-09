@@ -271,14 +271,17 @@ fn ad_hoc_roles_refuse_invalid_frontmatter_and_missing_work() {
 }
 
 #[test]
-fn prompt_file_requires_a_run_and_excludes_inline_prompt() {
+fn schedule_rejects_conflicting_prompt_sources() {
     let f = fixture();
     let schedule = file_schedule("review", "review.md");
     f.write("review.md", "Read the draft");
     f.write("checks.yaml", &schedule.replace("worker", AD_HOC));
     assert!(f.run(&["validate", "checks.yaml"]).status.success());
     for invalid in [
-        schedule.replace("role: worker, timeout_minutes: 45, ", ""),
+        schedule.replace(
+            "role: worker, timeout_minutes: 45, ",
+            "prompt: Read the draft, ",
+        ),
         schedule.replace("prompt_file:", "prompt: Read the draft, prompt_file:"),
     ] {
         f.write("checks.yaml", &invalid);
