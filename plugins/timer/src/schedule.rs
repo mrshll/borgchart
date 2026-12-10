@@ -2,6 +2,7 @@
 use crate::{config::Config, cron::Cron, state::Snapshot};
 use borgchart::{
     bus::time,
+    plugin,
     team::{Model, Vendor},
 };
 use serde::{Deserialize, Serialize};
@@ -37,6 +38,11 @@ pub enum RunRole {
     Declared(String),
     AdHoc(Vendor, Model),
 }
+pub struct Occurrence {
+    pub at: SystemTime,
+    pub manual: bool,
+}
+
 #[derive(Deserialize, Serialize)]
 pub struct Record {
     pub cron: String,
@@ -67,6 +73,39 @@ fn prune_attempts(state: &mut Snapshot, now: SystemTime) {
         })
     });
 }
+pub fn queue_run(store: &plugin::State, name: &str) -> Result<(), (i32, String)> {
+    let _lock = store
+        .lock()
+        .map_err(|_| (1, "cannot lock plugin state; check permissions".into()))?;
+    let mut state = Snapshot::read(store);
+    match state.schedules.get(name) {
+        Some(record) if record.run => {}
+        Some(_) => {
+            return Err((
+                2,
+                format!("{name} is a delivery schedule; name a run schedule"),
+            ));
+        }
+        None if state.checks.contains_key(name) => {
+            return Err((2, format!("{name} is a check; name a run schedule")));
+        }
+        None => {
+            return Err((
+                2,
+                format!("unknown run schedule {name}; use a name loaded by the timer"),
+            ));
+        }
+    }
+    let mut at = SystemTime::now();
+    while state.manual_runs.contains_key(&time::format_utc(at)) {
+        at += Duration::from_millis(1);
+    }
+    state.manual_runs.insert(time::format_utc(at), name.into());
+    state
+        .save(store)
+        .map_err(|_| (1, "cannot queue scheduled run; check permissions".into()))
+}
+
 pub fn prepare(
     state: &mut Snapshot,
     config: &Config,
@@ -76,6 +115,13 @@ pub fn prepare(
     state
         .schedules
         .retain(|name, _| config.schedules.iter().any(|s| &s.name == name));
+    state.manual_runs.retain(|at, name| {
+        time::parse_utc(at).is_some()
+            && config
+                .schedules
+                .iter()
+                .any(|s| &s.name == name && s.run.is_some())
+    });
     prune_attempts(state, now);
     for schedule in &config.schedules {
         let next = || {
@@ -127,7 +173,7 @@ pub fn send(
         &mut Snapshot,
         &Schedule,
         SystemTime,
-        SystemTime,
+        Occurrence,
         String,
     ) -> Result<String, String>,
 ) -> Result<String, String> {
@@ -139,21 +185,32 @@ pub fn send(
             r.pending
                 .as_ref()
                 .and_then(|p| time::parse_utc(p))
-                .map(|p| (p, n.clone()))
+                .map(|p| (p, n.clone(), None))
         })
         .collect();
     pending.sort();
+    // Give due cron occurrences their usual order and access to the shared cap.
+    pending.extend(state.manual_runs.iter().filter_map(|(at, name)| {
+        time::parse_utc(at).map(|time| (time, name.clone(), Some(at.clone())))
+    }));
     let mut failures = Vec::new();
-    for (occurrence, name) in pending {
+    for (at, name, request) in pending {
         let schedule = config.schedules.iter().find(|s| s.name == name).unwrap();
         let now = clock();
         prune_attempts(state, now);
-        let mut text = format!("{name} {}Z", &time::format_utc(occurrence)[..16]);
+        let mut text = format!("{name} {}Z", &time::format_utc(at)[..16]);
         if let Some(prompt) = &schedule.prompt {
             text.push('\n');
             text.push_str(prompt);
         }
         if schedule.run.is_some() {
+            let manual = request.is_some();
+            if let Some(request) = request {
+                state.manual_runs.remove(&request);
+            } else {
+                state.schedules.get_mut(&name).unwrap().pending = None;
+            }
+            let occurrence = Occurrence { at, manual };
             let detail = run(state, schedule, now, occurrence, text)?;
             if !detail.is_empty() {
                 failures.push(detail);

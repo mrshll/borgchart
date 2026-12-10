@@ -27,6 +27,8 @@ pub struct Snapshot {
     pub schedules: BTreeMap<String, crate::schedule::Record>,
     pub schedule_sends: Vec<String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub manual_runs: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub runs: BTreeMap<String, crate::runs::Record>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub outcomes: BTreeMap<String, String>,
@@ -37,6 +39,7 @@ impl Snapshot {
         Self {
             runs: serde_json::from_value(raw["runs"].clone()).unwrap_or_default(),
             outcomes: serde_json::from_value(raw["outcomes"].clone()).unwrap_or_default(),
+            manual_runs: serde_json::from_value(raw["manual_runs"].clone()).unwrap_or_default(),
             checks: raw["checks"]
                 .as_object()
                 .into_iter()
