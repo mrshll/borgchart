@@ -406,6 +406,7 @@ mod tests {
         for screen in [
             include_str!("../tests/fixtures/screens/claude-2.1.335-repository-trust-80.txt"),
             include_str!("../tests/fixtures/screens/claude-2.1.335-repository-trust-124.txt"),
+            include_str!("../tests/fixtures/screens/claude-2.1.341-repository-trust.txt"),
         ] {
             let reading = claude().read("", screen);
             assert_eq!(reading.state, State::Blocked);
@@ -418,37 +419,12 @@ mod tests {
         for screen in [
             CLAUDE_TRUST,
             include_str!("../tests/fixtures/screens/claude-2.1.325-trust-yes.txt"),
+            include_str!("../tests/fixtures/screens/claude-2.1.341-trust.txt"),
         ] {
-            assert_eq!(
-                claude().read("", screen).rule.as_deref(),
-                Some("trust-dialog")
-            );
+            let reading = claude().read("", screen);
+            assert_eq!(reading.state, State::Blocked);
+            assert_eq!(reading.rule.as_deref(), Some("trust-dialog"));
         }
-    }
-
-    // Captured panes from the Claude 2.1.341 vendor nightly and local live tier.
-    #[test]
-    fn claude_lowercase_footer_preserves_folder_trust_handling() {
-        let screen = include_str!("../tests/fixtures/screens/claude-2.1.341-trust.txt");
-        let reading = claude().read("", screen);
-        assert_eq!(reading.state, State::Blocked);
-        assert_eq!(reading.rule.as_deref(), Some("trust-dialog"));
-    }
-
-    #[test]
-    fn claude_lowercase_footer_preserves_repository_trust_handling() {
-        let screen = include_str!("../tests/fixtures/screens/claude-2.1.341-repository-trust.txt");
-        let reading = claude().read("", screen);
-        assert_eq!(reading.state, State::Blocked);
-        assert_eq!(reading.rule.as_deref(), Some("repository-trust-dialog"));
-    }
-
-    #[test]
-    fn claude_lowercase_footer_preserves_added_directory_status() {
-        let screen = include_str!("../tests/fixtures/screens/claude-2.1.341-add-dir.txt");
-        let reading = claude().read("", screen);
-        assert_eq!(reading.state, State::Blocked);
-        assert_eq!(reading.rule.as_deref(), Some("add-dir-dialog"));
     }
 
     #[test]
@@ -840,6 +816,7 @@ mod tests {
             include_str!("../tests/fixtures/screens/claude-2.1.326-add-dir-hint.txt"),
             include_str!("../tests/fixtures/screens/claude-2.1.336-add-dir-80.txt"),
             include_str!("../tests/fixtures/screens/claude-2.1.336-add-dir-124.txt"),
+            include_str!("../tests/fixtures/screens/claude-2.1.341-add-dir.txt"),
         ] {
             let reading = claude().read("", screen);
             assert_eq!(reading.state, State::Blocked, "{screen}");
