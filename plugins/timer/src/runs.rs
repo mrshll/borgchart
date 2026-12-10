@@ -1,6 +1,6 @@
 //! Scheduled member starts, completion and recovery.
 use crate::{
-    schedule::{RunRole, Schedule},
+    schedule::{Occurrence, RunRole, Schedule},
     state::{Snapshot, one_line},
 };
 use borgchart::{
@@ -22,6 +22,8 @@ pub struct Record {
     pub member: String,
     role: String,
     occurrence: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    manual: bool,
     start_id: Option<String>,
     prompted: bool,
     started: String,
@@ -103,29 +105,37 @@ fn seat(choice: Option<(&str, &str)>) -> Result<(), String> {
     call(Command::new(program).args(["route", vendor, model]), 30).map(|_| ())
 }
 
-fn name(schedule: &str, role: &str, occurrence: SystemTime) -> String {
-    let mut minute = occurrence
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-        / 60;
-    let mut encoded = Vec::new();
-    loop {
-        encoded.push(b"0123456789abcdefghijklmnopqrstuvwxyz"[(minute % 36) as usize]);
-        minute /= 36;
-        if minute == 0 {
-            break;
-        }
-    }
-    encoded.reverse();
-    let stamp = std::str::from_utf8(&encoded).unwrap();
+fn name(schedule: &str, role: &str, occurrence: &Occurrence) -> String {
     let limit = borgchart::registry::NAME_MAX.min(39 - role.len());
-    let hash = format!("{:x}", Sha256::digest(schedule.as_bytes()));
-    let suffix = format!(
-        "{}{}",
-        &hash[..(limit.saturating_sub(stamp.len())).min(4)],
-        stamp
-    );
+    let suffix = if occurrence.manual {
+        // Manual runs can repeat within one cron minute. IDs stay issued after cleanup.
+        let seed = format!("manual {schedule} {}", time::format_utc(occurrence.at));
+        let hash = format!("{:x}", Sha256::digest(seed.as_bytes()));
+        hash[..limit.min(12)].to_owned()
+    } else {
+        let mut minute = occurrence
+            .at
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs()
+            / 60;
+        let mut encoded = Vec::new();
+        loop {
+            encoded.push(b"0123456789abcdefghijklmnopqrstuvwxyz"[(minute % 36) as usize]);
+            minute /= 36;
+            if minute == 0 {
+                break;
+            }
+        }
+        encoded.reverse();
+        let stamp = std::str::from_utf8(&encoded).unwrap();
+        let hash = format!("{:x}", Sha256::digest(schedule.as_bytes()));
+        format!(
+            "{}{}",
+            &hash[..(limit.saturating_sub(stamp.len())).min(4)],
+            stamp
+        )
+    };
     let prefix = schedule[..schedule.len().min(limit.saturating_sub(suffix.len() + 1))]
         .split('-')
         .filter(|word| !word.is_empty())
@@ -157,12 +167,11 @@ pub fn start(
     state: &mut Snapshot,
     schedule: &Schedule,
     now: SystemTime,
-    occurrence: SystemTime,
+    occurrence: Occurrence,
     mut body: String,
     folder: &Path,
 ) -> Result<String, String> {
     let key = &schedule.name;
-    state.schedules.get_mut(key).unwrap().pending = None;
     if let Err(reason) = schedule.append_prompt_file(&mut body, folder) {
         state
             .outcomes
@@ -187,7 +196,7 @@ pub fn start(
     state.schedule_sends.push(time::format_utc(now));
     save(state, store)?;
     let team = std::env::var("BORGCHART_TEAM").unwrap_or_default();
-    if let Err(reason) = launch(store, state, schedule, occurrence, &body, &team) {
+    if let Err(reason) = launch(store, state, schedule, &occurrence, &body, &team) {
         let line = outcome("failed-to-start", &reason);
         if let Some(run) = state.runs.get_mut(key) {
             run.ending = Some(line);
@@ -228,7 +237,7 @@ fn launch(
     store: &plugin::State,
     state: &mut Snapshot,
     schedule: &Schedule,
-    occurrence: SystemTime,
+    occurrence: &Occurrence,
     body: &str,
     team: &str,
 ) -> Result<(), String> {
@@ -272,7 +281,8 @@ fn launch(
         Record {
             member: id.clone(),
             role: role.clone(),
-            occurrence: Some(time::format_utc(occurrence)),
+            occurrence: Some(time::format_utc(occurrence.at)),
+            manual: occurrence.manual,
             start_id: None,
             prompted: false,
             started: time::format_utc(now),
@@ -380,7 +390,14 @@ fn finish(
 ) -> Result<(), String> {
     let run = &state.runs[key];
     let grants = std::env::var("BORGCHART_RUNS").unwrap_or_default();
-    let occurrence = run.occurrence.as_deref().and_then(time::parse_utc);
+    let occurrence = run
+        .occurrence
+        .as_deref()
+        .and_then(time::parse_utc)
+        .map(|at| Occurrence {
+            at,
+            manual: run.manual,
+        });
     let base = std::env::var("BORGCHART_RUN_ROLE");
     let granted =
         grants.split(',').any(|role| role == run.role) || base.is_ok_and(|role| role == run.role);
@@ -397,7 +414,7 @@ fn finish(
         || !borgchart::names::is_valid_id(&run.role)
         || !crate::config::valid_name(key)
         || !occurrence
-            .is_some_and(|at| run.member == format!("{}-{}", run.role, name(key, &run.role, at)))
+            .is_some_and(|at| run.member == format!("{}-{}", run.role, name(key, &run.role, &at)))
     {
         return Err(
             "run record does not name a granted scheduled member; check timer state".into(),

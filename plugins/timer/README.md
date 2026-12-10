@@ -291,10 +291,12 @@ plugins:
     delivers_to: editor
     actions:
       done: brg-timer done
+      fire: brg-timer fire <schedule>
       last: brg-timer last <name>
 roles:
   editor:
     prompt: editor.md
+    plugins: {timer: [fire]}
   reviewer:
     prompt: reviewer.md
     parent: editor
@@ -311,6 +313,14 @@ waits and launch failures, share the six-per-hour cap with delivery schedules.
 If the previous run is active, seating says wait, or the cap is full, the
 timer skips the occurrence. A file edit can schedule an expensive model within
 one tick. A model alias such as `sonnet` resolves at each start.
+
+`brg-timer fire <schedule>` queues one occurrence of a run schedule the timer
+has loaded and prints its name. Grant the `fire` action to the member that
+should request runs, as shown above. Unknown names, checks and delivery
+schedules are refused. The queue survives a timer restart. On the next tick,
+the timer handles due cron occurrences first, then queued requests under the
+same active-run, seat and cap rules. Manual requests leave cron timing intact.
+Removing a run schedule drops its pending requests when the timer loads the edit.
 
 `brg-timer done` marks only the calling member's current scheduled run as
 finished. It exits 2 for another member or an old start. On its next tick the

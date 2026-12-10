@@ -1,6 +1,6 @@
 //! Run checks and schedules, and read evidence and outcomes.
 use borgchart::plugin;
-use brg_timer::{alarm, config, run, runs, signals, state};
+use brg_timer::{alarm, config, run, runs, schedule, signals, state};
 use clap::{
     Parser, Subcommand,
     error::{ContextKind, ContextValue, ErrorKind},
@@ -44,6 +44,8 @@ enum Action {
     },
     /// Tell the timer this scheduled run is finished
     Done,
+    /// Queue a run schedule for the timer's next tick
+    Fire { schedule: String },
     /// Send a check ID and reason (outage, alert, question, other) to your parent
     Promote { name: String, reason: String },
 }
@@ -66,6 +68,11 @@ fn action(action: Action) -> Result<(), (i32, String)> {
         Action::Validate { .. } | Action::Done => unreachable!(),
         Action::Alarm { action } => return alarm::action(&store, action).map_err(|e| (1, e)),
         Action::Run { file, once } => return run::run(&store, &file, once).map_err(|e| (1, e)),
+        Action::Fire { schedule: name } => {
+            schedule::queue_run(&store, &name)?;
+            println!("queued run schedule {name}");
+            return Ok(());
+        }
         Action::Last { name } => (name, None),
         Action::Stats { days, json } => {
             return signals::stats(&store, days, json).map_err(|e| (1, e));

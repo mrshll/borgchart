@@ -105,6 +105,12 @@ fn tick(f: &Fixture) {
     assert!(out.status.success(), "{out:?}");
 }
 
+fn fire(f: &Fixture, name: &str) {
+    let out = f.run(&["fire", name]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(String::from_utf8(out.stdout).unwrap().contains(name));
+}
+
 fn member_status(f: &Fixture, name: &str, state: &str, liveness: Option<&str>, start_id: &str) {
     let mut row =
         json!({"kind":"member","team":"sample","name":name,"state":state,"start_id":start_id});
@@ -126,6 +132,89 @@ fn start(f: &Fixture) -> String {
     pending(f, &["review".into()]);
     tick(f);
     format!("worker-{}", calls(f, "create")[0][3])
+}
+
+#[test]
+fn manual_run_waits_for_a_tick_and_preserves_the_next_cron_run() {
+    let f = fixture();
+    tick(&f);
+    // Fix the cron high-water mark so the test also works across the hour.
+    let mut state = f.read("checks.json");
+    state["schedules"]["review"]["next"] = json!("2099-01-01T00:00:00Z");
+    f.write("state/checks.json", &state.to_string());
+    tick(&f);
+    let next = f.read("health.json")["schedules"]["review"]["next"].clone();
+
+    fire(&f, "review");
+    assert!(f.sends().is_empty());
+    tick(&f);
+    let creates = calls(&f, "create");
+    assert_eq!(creates.len(), 1);
+    assert_eq!(creates[0][1], "sample/worker");
+    let member = format!("worker-{}", creates[0][3]);
+    assert!(
+        calls(&f, "msg")[0]
+            .last()
+            .unwrap()
+            .contains("Read the draft")
+    );
+    assert_eq!(f.read("health.json")["schedules"]["review"]["next"], next);
+
+    fire(&f, "review");
+    tick(&f);
+    assert_eq!(calls(&f, "create").len(), 1);
+    assert_eq!(calls(&f, "route").len(), 1);
+    assert!(last(&f, "review").starts_with("skipped "));
+
+    assert!(done(&f, &member, "start-1").status.success());
+    tick(&f);
+    assert_eq!(calls(&f, "delete").len(), 1);
+    assert_eq!(calls(&f, "create").len(), 1);
+    // Seed a due cron occurrence, as the other run lifecycle tests do.
+    pending(&f, &["review".into()]);
+    tick(&f);
+    assert_eq!(calls(&f, "create").len(), 2);
+    assert_ne!(calls(&f, "create")[1][3], creates[0][3]);
+    assert!(
+        calls(&f, "msg")[1]
+            .last()
+            .unwrap()
+            .contains("2020-01-01T00:00Z")
+    );
+}
+
+#[test]
+fn fire_refuses_non_runs_and_drops_requests_for_removed_schedules() {
+    let f = fixture();
+    let config = format!(
+        "{CONFIG}\n- {{name: wake, cron: '0 * * * *'}}\n- {{name: check, run: ['true'], every_minutes: 1}}"
+    );
+    f.write("checks.yaml", &config);
+    let tick_mixed = || {
+        let out = run_command(&f, &["run", "checks.yaml", "--once"])
+            .env("BORGCHART_DELIVER_TO", "editor-2")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    tick_mixed();
+    for name in ["missing", "wake", "check"] {
+        let out = f.run(&["fire", name]);
+        assert!(!out.status.success(), "{name}: {out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(name),
+            "{out:?}"
+        );
+    }
+    tick_mixed();
+    assert!(f.sends().is_empty());
+
+    fire(&f, "review");
+    f.write("checks.yaml", "[]");
+    tick(&f);
+    f.write("checks.yaml", CONFIG);
+    tick(&f);
+    assert!(f.sends().is_empty());
 }
 
 fn done(f: &Fixture, member: &str, incarnation: &str) -> Output {
