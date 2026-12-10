@@ -134,14 +134,18 @@ fn start(f: &Fixture) -> String {
     format!("worker-{}", calls(f, "create")[0][3])
 }
 
-#[test]
-fn manual_run_waits_for_a_tick_and_preserves_the_next_cron_run() {
-    let f = fixture();
-    tick(&f);
+fn load_without_due_cron(f: &Fixture) {
+    tick(f);
     // Fix the cron high-water mark so the test also works across the hour.
     let mut state = f.read("checks.json");
     state["schedules"]["review"]["next"] = json!("2099-01-01T00:00:00Z");
     f.write("state/checks.json", &state.to_string());
+}
+
+#[test]
+fn manual_run_waits_for_a_tick_and_preserves_the_next_cron_run() {
+    let f = fixture();
+    load_without_due_cron(&f);
     tick(&f);
     let next = f.read("health.json")["schedules"]["review"]["next"].clone();
 
@@ -174,13 +178,66 @@ fn manual_run_waits_for_a_tick_and_preserves_the_next_cron_run() {
     pending(&f, &["review".into()]);
     tick(&f);
     assert_eq!(calls(&f, "create").len(), 2);
-    assert_ne!(calls(&f, "create")[1][3], creates[0][3]);
     assert!(
         calls(&f, "msg")[1]
             .last()
             .unwrap()
             .contains("2020-01-01T00:00Z")
     );
+}
+
+#[test]
+fn manual_runs_in_the_same_minute_use_distinct_ids_after_cleanup() {
+    let f = fixture();
+    load_without_due_cron(&f);
+
+    let fire_at = |at: &str| {
+        fire(&f, "review");
+        // Control the occurrence time while keeping the request written by the CLI.
+        let mut state = f.read("checks.json");
+        let requests = state["manual_runs"].as_object_mut().unwrap();
+        let queued_at = requests.keys().next().unwrap().clone();
+        let request = requests.remove(&queued_at).unwrap();
+        requests.insert(at.into(), request);
+        f.write("state/checks.json", &state.to_string());
+    };
+
+    fire_at("2020-01-01T00:00:01Z");
+    tick(&f);
+    let first_id = calls(&f, "create")[0][3].clone();
+    let member = format!("worker-{first_id}");
+    assert!(done(&f, &member, "start-1").status.success());
+    tick(&f);
+    assert_eq!(calls(&f, "delete").len(), 1);
+
+    fire_at("2020-01-01T00:00:02Z");
+    tick(&f);
+    let creates = calls(&f, "create");
+    assert_eq!(creates.len(), 2);
+    assert_ne!(creates[1][3], first_id);
+    assert_eq!(calls(&f, "msg").len(), 2);
+}
+
+#[test]
+fn due_cron_run_starts_before_a_manual_request_for_the_same_schedule() {
+    let f = fixture();
+    tick(&f);
+    pending(&f, &["review".into()]);
+    fire(&f, "review");
+    tick(&f);
+
+    let creates = calls(&f, "create");
+    assert_eq!(creates.len(), 1);
+    let messages = calls(&f, "msg");
+    assert_eq!(messages.len(), 1);
+    let prompt = messages[0].last().unwrap();
+    assert!(prompt.contains("2020-01-01T00:00Z"), "{prompt}");
+    assert!(last(&f, "review").starts_with("skipped "));
+
+    let member = format!("worker-{}", creates[0][3]);
+    assert!(done(&f, &member, "start-1").status.success());
+    tick(&f);
+    assert_eq!(calls(&f, "create").len(), 1);
 }
 
 #[test]
