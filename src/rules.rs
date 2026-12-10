@@ -298,6 +298,9 @@ mod tests {
             ("claude-2.1.335-repository-trust-124.txt", State::Blocked),
             ("claude-2.1.336-add-dir-80.txt", State::Blocked),
             ("claude-2.1.336-add-dir-124.txt", State::Blocked),
+            ("claude-2.1.341-add-dir.txt", State::Blocked),
+            ("claude-2.1.341-repository-trust.txt", State::Blocked),
+            ("claude-2.1.341-trust.txt", State::Blocked),
             ("claude-composer-draft-normal.ansi", State::Idle),
             ("claude-composer-draft.ansi", State::Idle),
             ("claude-composer-empty-normal.ansi", State::Idle),
@@ -421,6 +424,31 @@ mod tests {
                 Some("trust-dialog")
             );
         }
+    }
+
+    // Captured panes from the Claude 2.1.341 vendor nightly and local live tier.
+    #[test]
+    fn claude_lowercase_footer_preserves_folder_trust_handling() {
+        let screen = include_str!("../tests/fixtures/screens/claude-2.1.341-trust.txt");
+        let reading = claude().read("", screen);
+        assert_eq!(reading.state, State::Blocked);
+        assert_eq!(reading.rule.as_deref(), Some("trust-dialog"));
+    }
+
+    #[test]
+    fn claude_lowercase_footer_preserves_repository_trust_handling() {
+        let screen = include_str!("../tests/fixtures/screens/claude-2.1.341-repository-trust.txt");
+        let reading = claude().read("", screen);
+        assert_eq!(reading.state, State::Blocked);
+        assert_eq!(reading.rule.as_deref(), Some("repository-trust-dialog"));
+    }
+
+    #[test]
+    fn claude_lowercase_footer_preserves_added_directory_status() {
+        let screen = include_str!("../tests/fixtures/screens/claude-2.1.341-add-dir.txt");
+        let reading = claude().read("", screen);
+        assert_eq!(reading.state, State::Blocked);
+        assert_eq!(reading.rule.as_deref(), Some("add-dir-dialog"));
     }
 
     #[test]

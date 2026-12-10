@@ -35,12 +35,12 @@ rules:
     state: blocked
     priority: 100
     bottom: 30
-    all: ['^ +(❯ )?Yes, I trust this folder$', '^ Enter to confirm · Esc to cancel$']
+    all: ['^ +(❯ )?Yes, I trust this folder$', '^ [Ee]nter to confirm · [Ee]sc to cancel$']
   - id: repository-trust-dialog
     state: blocked
     priority: 100
     bottom: 30
-    all: ['^ This folder is part of the repository at:$', '^ +(❯ )?Yes, I trust this folder and its repository$', '^ Enter to confirm · Esc to cancel[ \t]*\z']
+    all: ['^ This folder is part of the repository at:$', '^ +(❯ )?Yes, I trust this folder and its repository$', '^ [Ee]nter to confirm · [Ee]sc to cancel[ \t]*\z']
   - id: imports-dialog
     state: blocked
     priority: 100
@@ -51,7 +51,7 @@ rules:
     priority: 100
     bottom: 30
     all: ['^ Adding a new directory:$', '^ +(❯ )?Yes, add it$']
-    any: ['^ Enter to confirm · Esc to (cancel|exit)$', '^ Esc to exit · To add it, press ↓ to Yes, then Enter$']
+    any: ['^ [Ee]nter to confirm · [Ee]sc to (cancel|exit)$', '^ Esc to exit · To add it, press ↓ to Yes, then Enter$']
   - id: selection-dialog
     state: blocked
     priority: 75
