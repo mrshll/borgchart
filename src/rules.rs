@@ -298,6 +298,9 @@ mod tests {
             ("claude-2.1.335-repository-trust-124.txt", State::Blocked),
             ("claude-2.1.336-add-dir-80.txt", State::Blocked),
             ("claude-2.1.336-add-dir-124.txt", State::Blocked),
+            ("claude-2.1.341-add-dir.txt", State::Blocked),
+            ("claude-2.1.341-repository-trust.txt", State::Blocked),
+            ("claude-2.1.341-trust.txt", State::Blocked),
             ("claude-composer-draft-normal.ansi", State::Idle),
             ("claude-composer-draft.ansi", State::Idle),
             ("claude-composer-empty-normal.ansi", State::Idle),
@@ -403,6 +406,7 @@ mod tests {
         for screen in [
             include_str!("../tests/fixtures/screens/claude-2.1.335-repository-trust-80.txt"),
             include_str!("../tests/fixtures/screens/claude-2.1.335-repository-trust-124.txt"),
+            include_str!("../tests/fixtures/screens/claude-2.1.341-repository-trust.txt"),
         ] {
             let reading = claude().read("", screen);
             assert_eq!(reading.state, State::Blocked);
@@ -415,11 +419,11 @@ mod tests {
         for screen in [
             CLAUDE_TRUST,
             include_str!("../tests/fixtures/screens/claude-2.1.325-trust-yes.txt"),
+            include_str!("../tests/fixtures/screens/claude-2.1.341-trust.txt"),
         ] {
-            assert_eq!(
-                claude().read("", screen).rule.as_deref(),
-                Some("trust-dialog")
-            );
+            let reading = claude().read("", screen);
+            assert_eq!(reading.state, State::Blocked);
+            assert_eq!(reading.rule.as_deref(), Some("trust-dialog"));
         }
     }
 
@@ -812,6 +816,7 @@ mod tests {
             include_str!("../tests/fixtures/screens/claude-2.1.326-add-dir-hint.txt"),
             include_str!("../tests/fixtures/screens/claude-2.1.336-add-dir-80.txt"),
             include_str!("../tests/fixtures/screens/claude-2.1.336-add-dir-124.txt"),
+            include_str!("../tests/fixtures/screens/claude-2.1.341-add-dir.txt"),
         ] {
             let reading = claude().read("", screen);
             assert_eq!(reading.state, State::Blocked, "{screen}");

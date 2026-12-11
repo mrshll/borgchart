@@ -237,10 +237,14 @@ fn trust_target<'a>(
             let repository = start.trust_repository.as_deref()?;
             let (_, tail) = screen.split_once("\n This folder is part of the repository at:\n")?;
             let (path, _) = tail.split_once("\n Saying yes trusts that whole repository,")?;
-            let displayed = path
-                .lines()
-                .map(|l| l.strip_prefix(' ').unwrap_or(l))
-                .collect::<String>();
+            let displayed = match path.strip_prefix(" │ ") {
+                // The captured gutter precedes a single absolute path line.
+                Some(path) if path.starts_with('/') && !path.contains('\n') => path.to_owned(),
+                _ => path
+                    .lines()
+                    .map(|l| l.strip_prefix(' ').unwrap_or(l))
+                    .collect(),
+            };
             (repository.to_str() == Some(&displayed))
                 .then_some((repository, REPOSITORY_YES_SELECTED))
         }
@@ -6551,6 +6555,48 @@ mod tests {
                 ))
             );
         }
+    }
+
+    fn repository_trust_start() -> Started {
+        Started {
+            id: "member".into(),
+            vendor: Vendor::Claude,
+            locked: false,
+            trust_dir: Some("/tmp/example/worktrees/member".into()),
+            trust_repository: Some("/tmp/example/repository".into()),
+            watch_codex_trust: false,
+            pane: None,
+        }
+    }
+
+    #[test]
+    fn repository_trust_with_a_gutter_requires_exact_workspace_and_repository() {
+        let screen = include_str!("../tests/fixtures/screens/claude-2.1.341-repository-trust.txt");
+        let mut start = repository_trust_start();
+        let can_grant = |screen: &str, start: &Started| {
+            trust_target(screen, Some(REPOSITORY_TRUST_RULE), start).is_some()
+        };
+        let other_workspace = screen.replace("/worktrees/member", "/worktrees/other");
+        assert!(!can_grant(&other_workspace, &start));
+        let other_repository = screen.replace("/example/repository", "/example/other-repository");
+        assert!(!can_grant(&other_repository, &start));
+        let wrapped_gutter =
+            screen.replace("│ /tmp/example/repository", "│ /tmp/example/\n repository");
+        assert!(!can_grant(&wrapped_gutter, &start));
+        let matching_repository = start.trust_repository.take();
+        assert!(!can_grant(screen, &start));
+        start.trust_repository = matching_repository;
+        assert!(can_grant(screen, &start));
+    }
+
+    #[test]
+    fn wrapped_repository_path_keeps_a_literal_gutter_on_a_continuation_line() {
+        let screen = include_str!("../tests/fixtures/screens/claude-2.1.341-repository-trust.txt")
+            .replace("│ /tmp/example/repository", "/tmp/example/\n │ repository");
+        let mut start = repository_trust_start();
+        assert!(trust_target(&screen, Some(REPOSITORY_TRUST_RULE), &start).is_none());
+        start.trust_repository = Some("/tmp/example/│ repository".into());
+        assert!(trust_target(&screen, Some(REPOSITORY_TRUST_RULE), &start).is_some());
     }
 
     #[test]
