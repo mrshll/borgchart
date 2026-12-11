@@ -61,8 +61,8 @@ plugins:
   github:
     process: [brg-github, run]
     # This team's lead. brg-github sends PR notices to the dev team's lead whose
-    # checkout holds the branch or commit; this lead gets everything else,
-    # a copy of each approval, and intake-gap notices.
+    # checkout holds the branch or commit. This lead gets everything else,
+    # a copy of each approval or merge routed to a child, and intake-gap notices.
     delivers_to: lead
     env:
       GITHUB_REPOSITORIES: example-org/widgets example-org/*
@@ -76,13 +76,13 @@ roles:
 Polling runs every 60 seconds, at most 20 changed items per poll. A branch or
 commit held by one live lead routes there; issues use their linked pull request
 heads. No match, several matches, a stopped lead or unavailable routing falls
-back to the root lead, with the reason in the notice. Approving reviews routed
-to a child lead also get a root copy. Notices contain IDs, not GitHub bodies;
+back to the root lead, with the reason in the notice. Approving reviews and merges
+routed to a child lead also get a root copy. Notices contain IDs, not GitHub bodies;
 failed sends stay journaled and can repeat after an interrupted send.
 After a notice commits to the bus, comments and reviews receive an eyes reaction
 meaning received; at most one per poll, with failures in health and no retry
-except after a rate-limit pause. A root copy gets none: its owning lead's notice
-does. Bodies, assignments and merges get no reaction.
+except after a rate-limit pause. An approval copy gets no reaction of its own.
+Bodies, assignments and merges get no reaction.
 A review with no body but inline comments, such as a thread reply, gets eyes on
 its first inline comment.
 

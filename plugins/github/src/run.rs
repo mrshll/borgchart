@@ -158,7 +158,7 @@ impl<A: Api> Session<A> {
                                             routing.get_or_insert_with(delivery::Routing::load);
                                         (event.recipient, event.reason) =
                                             delivery::route(routing.as_ref(), &heads);
-                                        if let Some(copy) = delivery::approval_copy(&event) {
+                                        if let Some(copy) = delivery::root_copy(&event) {
                                             snapshot.pending.push(copy);
                                         }
                                         snapshot.pending.push(event);
