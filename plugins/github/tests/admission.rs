@@ -625,7 +625,7 @@ fn deliveries(f: &Fixture) -> Vec<String> {
         .collect()
 }
 #[test]
-fn checkout_heads_route_prs_and_linked_issues_and_copy_only_approvals() {
+fn checkout_heads_route_prs_and_linked_issues_and_copy_approving_reviews() {
     for mode in [
         "shared", "member", "detached", "issue", "root", "mention", "unknown", "null",
     ] {
@@ -714,6 +714,39 @@ fn checkout_heads_route_prs_and_linked_issues_and_copy_only_approvals() {
             assert_eq!(sent.len(), 1, "{mode}: {sent:?}");
         }
     }
+}
+#[test]
+fn a_child_merge_reaches_both_leads_and_names_its_owning_lead_in_the_root_copy() {
+    let f = fixture();
+    let child = "example-team/widgets";
+    f.write(
+        "status",
+        &json!([checkout(&f, child, "team", "first"), lead(child, "lead")]).to_string(),
+    );
+    changed(
+        &f,
+        &[(true, vec![event("MergedEvent", "ME_child", 202, "")])],
+    );
+
+    drive(&f, "0,60");
+
+    let sent = deliveries(&f);
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    let original = sent
+        .iter()
+        .find(|notice| notice.starts_with("example-team/widgets/lead\n"))
+        .expect("owning lead gets the merge");
+    let copy = sent
+        .iter()
+        .find(|notice| notice.starts_with("example-team/root\n"))
+        .expect("root lead gets a copy");
+    assert_eq!(reads(original, "ME_child"), 1);
+    assert_eq!(reads(copy, "ME_child"), 1);
+    assert!(
+        copy.contains("merge copy; owning lead: example-team/widgets/lead"),
+        "{copy}"
+    );
+    assert_eq!(f.health()["ok"], true);
 }
 #[test]
 fn routing_fallbacks_deliver_and_retry_keeps_the_admitted_recipient() {
@@ -860,10 +893,7 @@ fn a_failed_recipient_keeps_its_events_without_blocking_other_groups() {
     );
     changed(
         &f,
-        &[(
-            true,
-            vec![event("PullRequestReview", "PRR_isolated", 202, "")],
-        )],
+        &[(true, vec![event("MergedEvent", "ME_isolated", 202, "")])],
     );
     f.write("fail-recipient", "example-team/root");
     f.write("fail", "");
@@ -880,7 +910,7 @@ fn a_failed_recipient_keeps_its_events_without_blocking_other_groups() {
     fs::remove_file(f.path("fail-recipient")).unwrap();
     drive(&f, "240");
     assert_eq!(pending(&f), 0);
-    assert_eq!(reads(&text(&f), "PRR_isolated"), 5);
+    assert_eq!(reads(&text(&f), "ME_isolated"), 5);
     assert_eq!(f.health()["ok"], true);
 }
 

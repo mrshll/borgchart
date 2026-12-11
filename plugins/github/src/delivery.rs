@@ -146,19 +146,21 @@ pub fn route(routing: Option<&Routing>, heads: &Heads) -> (String, String) {
     };
     (root, bounded(&reason))
 }
-pub fn approval_copy(event: &PendingEvent) -> Option<PendingEvent> {
+pub fn root_copy(event: &PendingEvent) -> Option<PendingEvent> {
+    let label = match &event.kind {
+        Kind::Review { state, .. } if state == "APPROVED" => "approval copy",
+        Kind::Merged { .. } => "merge copy",
+        _ => return None,
+    };
     let root = root_lead();
-    if event.recipient != root
-        && matches!(&event.kind, Kind::Review { state, .. } if state == "APPROVED")
-    {
-        let mut copy = event.clone();
-        copy.recipient = root;
-        copy.reactable = false; // The owning lead's delivery reacts.
-        copy.reason = bounded(&format!("approval copy; owning lead: {}", event.recipient));
-        Some(copy)
-    } else {
-        None
+    if event.recipient == root {
+        return None;
     }
+    let mut copy = event.clone();
+    copy.recipient = root;
+    copy.reactable = false; // Only the owning lead's delivery can react.
+    copy.reason = bounded(&format!("{label}; owning lead: {}", event.recipient));
+    Some(copy)
 }
 fn line(event: &PendingEvent, index: usize) -> String {
     let short = |commit: &Option<String>| {
