@@ -73,7 +73,7 @@ Don't request another review round. Keep findings, their disposition and review 
 
 ## Hand off
 
-Follow the git rules below and report unresolved findings at handoff.
+Follow the git rules below. At handoff, list every unfixed reviewer finding under "reviewer findings not addressed" with its reason for your parent to judge.
 
 ## Watch
 
