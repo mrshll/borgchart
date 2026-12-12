@@ -62,12 +62,15 @@ brg create <root>/dev --repo gadgets --branch fix-rounding
 
 Needs you, Tree and details use vim-style navigation. Press j/k or the arrow
 keys to move one row or line and g/G to go to the first or last. Page Up and
-Page Down move by a page with one row of overlap in the lists and by half a
-page in details.
+Page Down move by a page with one overlapping row when space permits in
+the lists and by half a page in details.
 Ctrl-u and Ctrl-d move by half a page.
 In Tree, press - to fold quiet rows or + or = to show all rows. Enter
 expands a fold or attaches to a member. Detach with the tmux prefix, then d.
-Press r to refresh in Tree or Needs you. Tab and Shift-Tab cycle panes.
+Press r in Tree or Needs you to reread local status. GitHub keeps its own
+refresh interval. Tab and Shift-Tab cycle panes. Esc returns from Tree, Map
+or Activity to the selected need and clears feedback. Esc in the Needs you
+list selects the first need.
 Press q to quit from the top level or Ctrl-C to quit from any pane.
 
 ## Owner console reviews
@@ -92,9 +95,9 @@ In Needs you, Enter or Space shows the description and check state. Press o
 to open the pull request in a browser or y to copy its link from the list or
 details. Press m to see the repository, number, title, full head SHA,
 checks and merge method. Once these fields fit on the screen, unmodified y
-rechecks the pull request and submits a merge for that exact head. Press n
-or Esc to cancel, or q to go back. Use GitHub to merge pull requests that
-require a merge queue. The merge method defaults to a merge commit and can
+rechecks the pull request and submits a merge for that exact head. Press n,
+Esc or q to cancel. Use GitHub to merge pull requests that require a merge
+queue. The merge method defaults to a merge commit and can
 be set with [`review_merge_method`](format.md#configyaml).
 
 GitHub commands run without prompts and have an eight-second deadline.

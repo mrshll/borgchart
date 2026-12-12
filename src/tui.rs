@@ -677,7 +677,7 @@ fn draw(
         top,
         title,
         sections,
-        headers,
+        &entries(sections, headers),
         table_state,
         note,
         colour,
@@ -704,13 +704,13 @@ fn draw_tree(
     top: Rect,
     title: &str,
     sections: &[Section],
-    headers: bool,
+    lines: &[(usize, Option<usize>)],
     table_state: &mut TableState,
     note: Option<&str>,
     colour: bool,
     spin: Option<usize>,
     focused: bool,
-) -> usize {
+) -> (usize, Vec<u16>) {
     // The same tree and columns as `brg status`, each team's tree its own.
     let prefixes: Vec<BTreeMap<String, String>> = sections
         .iter()
@@ -727,7 +727,6 @@ fn draw_tree(
             .get(&runtime::status_key(row))
             .map_or("", String::as_str)
     };
-    let lines = entries(sections, headers);
     let mut has_blocked = false;
     let mut has_inline_detail = false;
     let cells: Vec<[String; 4]> = lines
@@ -807,9 +806,10 @@ fn draw_tree(
     let indent = selection_width + 2;
     let continuation_width = inner.width.saturating_sub(indent).max(1);
     let mut continuations = vec![Vec::new(); lines.len()];
+    let mut heights = Vec::with_capacity(lines.len());
     let body: Vec<Row> = cells
         .into_iter()
-        .zip(&lines)
+        .zip(lines)
         .zip(&mut continuations)
         .map(
             |(([name, state, vendor, mut detail], &(s, r)), continuation)| {
@@ -857,6 +857,8 @@ fn draw_tree(
                     }
                     continuation.truncate(usize::from(inner.height.saturating_sub(1)));
                 }
+                let height = 1 + continuation.len() as u16;
+                heights.push(height);
                 let style = r.map_or(Style::default(), |r| state_style(r, colour));
                 let faded = tone_style(tree::Tone::Faded, colour);
                 let row = Row::new(vec![
@@ -905,7 +907,7 @@ fn draw_tree(
                             .collect()
                     }))),
                 ])
-                .height(1 + continuation.len() as u16);
+                .height(height);
                 if r.is_some_and(|r| runtime::status_look(r).tone == tree::Tone::Faded) {
                     row.style(faded)
                 } else {
@@ -941,15 +943,13 @@ fn draw_tree(
     }
     let offset = table_state.offset();
     let mut y = inner.y;
-    let mut visible = 0;
     for (i, &(s, r)) in lines.iter().enumerate().skip(offset) {
         if y >= inner.bottom() || inner.width == 0 {
             break;
         }
-        visible += 1;
         let selected = table_state.selected() == Some(i);
         let row_y = y;
-        y = y.saturating_add(1 + continuations[i].len() as u16);
+        y = y.saturating_add(heights[i]);
         if !continuations[i].is_empty() {
             let text: Vec<_> = continuations[i]
                 .iter()
@@ -993,7 +993,8 @@ fn draw_tree(
             Rect::new(x, row_y, inner.right().saturating_sub(x), 1),
         );
     }
-    visible
+    let height = if inner.is_empty() { 0 } else { inner.height };
+    (usize::from(height), heights)
 }
 
 /// Refresh the global panes before scoping the Tree pane.
@@ -1132,7 +1133,7 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
         let note = (headers && sections.is_empty()).then(address::known);
         let map_step = Instant::now();
         let mut map_timeout = None;
-        let mut tree_page = 0;
+        let (mut tree_height, mut tree_rows) = (0, Vec::new());
         if let Err(e) = terminal.draw(|f| {
             if let Some(owner) = &mut owner {
                 let rows: Vec<_> = sections.iter().flat_map(|s| s.rows.clone()).collect();
@@ -1149,12 +1150,12 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
                     } else {
                         &mut unfocused
                     };
-                    tree_page = draw_tree(
+                    (tree_height, tree_rows) = draw_tree(
                         f,
                         area,
                         &title,
                         &sections,
-                        headers,
+                        &lines,
                         state,
                         note.as_deref(),
                         colour,
@@ -1213,10 +1214,10 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
                 console::Input::Tree => None,
                 console::Input::MoveTree(movement) => {
                     if let Some(selected) = table_state.selected() {
-                        table_state.select(Some(movement.target(
+                        table_state.select(Some(movement.tree_target(
                             selected,
-                            lines.len().saturating_sub(1),
-                            tree_page,
+                            tree_height,
+                            &tree_rows,
                         )));
                     }
                     message.clear();
@@ -1274,7 +1275,7 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
                     message.clear();
                 }
                 KeyCode::Enter => {
-                    if owner_mode && tree_page == 0 {
+                    if owner_mode && tree_height == 0 {
                         continue 'interactive;
                     }
                     let Some(&(s, r)) = lines.get(selected) else {
@@ -2119,6 +2120,99 @@ mod fold_tests {
             .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[test]
+    fn tree_paging_keeps_a_wrapped_block_just_beyond_the_first_page_in_view() {
+        use console::Movement::{HalfPage, Page};
+
+        let first = section(
+            (0..4)
+                .map(|i| status("demo", &format!("watch-{i}"), None, "member", "idle"))
+                .collect(),
+            true,
+        );
+        let mut blocked = status("demo", "crew-oak", None, "member", "blocked");
+        blocked.rule = Some("trust-dialog".into());
+        blocked.detail = Some("waiting at folder trust: `brg attach demo/crew-oak`".into());
+        blocked.blocked_since = Some("2026-01-01T12:34:56Z".into());
+        let mut rows = vec![blocked];
+        rows.extend((0..8).map(|i| status("demo", &format!("worker-{i}"), None, "member", "idle")));
+        let mut second = section(rows, true);
+        second.header = "East depot".into();
+        let sections = [first, second];
+        let lines = entries(&sections, true);
+        let mut state = TableState::default().with_selected(Some(0));
+        let mut terminal = Terminal::new(TestBackend::new(60, 8)).unwrap();
+        let (mut height, mut rows) = (0, Vec::new());
+        let mut press = |terminal: &mut Terminal<TestBackend>,
+                         movement: Option<console::Movement>| {
+            if let Some(movement) = movement {
+                state.select(Some(movement.tree_target(
+                    state.selected().unwrap(),
+                    height,
+                    &rows,
+                )));
+            }
+            paint(terminal, |frame| {
+                (height, rows) = draw_tree(
+                    frame,
+                    frame.area(),
+                    "Tree",
+                    &sections,
+                    &lines,
+                    &mut state,
+                    None,
+                    false,
+                    None,
+                    true,
+                );
+            })
+        };
+        let first = press(&mut terminal, None);
+        assert!(
+            first.contains("East depot") && !first.contains("crew-oak"),
+            "{first}"
+        );
+        let boundary = press(&mut terminal, Some(Page(1)));
+        assert!(boundary.contains("> East depot"), "{boundary}");
+        let next = press(&mut terminal, Some(Page(1)));
+        assert!(
+            next.contains("East depot") && next.contains("brg attach demo/crew-oak"),
+            "{next}"
+        );
+        let back = press(&mut terminal, Some(Page(-1)));
+        assert!(back.contains("> East depot"), "{back}");
+        let crew_selected = |text: &str| {
+            text.lines()
+                .any(|line| line.starts_with("│> ") && line.contains("crew-oak"))
+        };
+        let half = press(&mut terminal, Some(HalfPage(1)));
+        assert!(crew_selected(&half), "{half}");
+        let back = press(&mut terminal, Some(HalfPage(-1)));
+        assert!(back.contains("> East depot"), "{back}");
+
+        terminal.backend_mut().resize(60, 3);
+        press(&mut terminal, None);
+        let single = press(&mut terminal, Some(Page(1)));
+        assert!(crew_selected(&single), "{single}");
+        let back = press(&mut terminal, Some(Page(-1)));
+        assert!(back.contains("> East depot"), "{back}");
+
+        terminal.backend_mut().resize(60, 2);
+        press(&mut terminal, None);
+        press(&mut terminal, Some(console::Movement::First));
+        terminal.backend_mut().resize(60, 8);
+        let restored = press(&mut terminal, None);
+        assert!(restored.contains("> East depot"), "{restored}");
+        press(&mut terminal, Some(console::Movement::First));
+        let equal_rows = press(&mut terminal, Some(HalfPage(1)));
+        assert!(
+            equal_rows
+                .lines()
+                .any(|line| line.starts_with("│> ") && line.contains("watch-2")),
+            "{equal_rows}"
+        );
     }
 
     #[test]

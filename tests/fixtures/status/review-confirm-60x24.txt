@@ -21,4 +21,4 @@ borgchart    needs you 2  nothing running
 │                                                          │
 ╰──────────────────────────────────────────────────────────╯
 y:merge
-n/esc:cancel  q:back
+n/esc/q:cancel

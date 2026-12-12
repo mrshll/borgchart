@@ -15,7 +15,8 @@ use super::{Confirmation, Console, Modal, Need, Pane};
 use crate::tui::{safe_chars, summary_line, tone_style};
 
 const PAGE_KEYS: &str = "g/G  pgup/dn  ^u/^d";
-const PANE_KEYS: &str = "tab/shift-tab:pane  q:quit";
+const SWITCH_KEYS: &str = "tab/shift-tab:switch";
+const PANE_KEYS: &str = "tab/shift-tab:switch  q:quit";
 
 impl Console {
     pub(in crate::tui) fn draw(
@@ -123,6 +124,14 @@ impl Console {
         } else {
             "pause"
         };
+        let movement = || {
+            let full = format!("j/k:move  {PAGE_KEYS}  {PANE_KEYS}");
+            if full.len() <= usize::from(footer.width) {
+                full
+            } else {
+                format!("j/k:move  {PAGE_KEYS}  tab:switch  q:quit")
+            }
+        };
         let (keys, more) = match &self.modal {
             Some(Modal::Reply(..)) => ("enter:send  esc:cancel".into(), String::new()),
             Some(Modal::Merge(confirmation)) => {
@@ -133,10 +142,10 @@ impl Console {
                 } else {
                     "Widen or enlarge to confirm"
                 };
-                (scope.into(), "n/esc:cancel  q:back".into())
+                (scope.into(), "n/esc/q:cancel".into())
             }
             Some(Modal::Detail(..)) if self.detail_page == 0 => {
-                ("esc/q:back  r:refresh".into(), "tab/shift-tab:pane".into())
+                ("esc/q:back  r:refresh".into(), SWITCH_KEYS.into())
             }
             Some(Modal::Detail(need, _)) => (
                 format!(
@@ -149,16 +158,16 @@ impl Console {
                     }
                 ),
                 if self.detail_last > 0 {
-                    format!("j/k:scroll  {PAGE_KEYS}  tab/shift-tab:pane")
+                    format!("j/k:scroll  {PAGE_KEYS}  {SWITCH_KEYS}")
                 } else {
-                    "tab/shift-tab:pane".into()
+                    SWITCH_KEYS.into()
                 },
             ),
             None if self.focus == Pane::Tree => {
                 let fold = if all { "-:fold" } else { "+/=:expand" };
                 (
                     format!("enter:attach/expand  {fold}  r:refresh  prefix+d:detach"),
-                    format!("j/k:move  {PAGE_KEYS}  {PANE_KEYS}"),
+                    movement(),
                 )
             }
             None if self.focus == Pane::Map => (
@@ -173,12 +182,16 @@ impl Console {
                 || ("r:refresh".into(), PANE_KEYS.into()),
                 |need| {
                     (
-                        format!("enter/space:details  {}  r:refresh", action_hint(need)),
-                        if matches!(need, Need::Blocked(_)) {
-                            "j/k  g/G  pgup/dn  ^u/^d  tab:pane  q:quit  prefix+d:detach".into()
-                        } else {
-                            format!("j/k:move  {PAGE_KEYS}  {PANE_KEYS}")
-                        },
+                        format!(
+                            "enter:details  {}  r:refresh{}",
+                            action_hint(need),
+                            if matches!(need, Need::Blocked(_)) {
+                                "  prefix+d:detach"
+                            } else {
+                                ""
+                            }
+                        ),
+                        movement(),
                     )
                 },
             ),
@@ -375,7 +388,7 @@ fn row(frame: &mut Frame, area: Rect, widths: [Constraint; 4], cells: [String; 4
 
 fn action_hint(need: &Need) -> &'static str {
     match need {
-        Need::Message(_) => "a:ack  R:reply  y:copy",
+        Need::Message(_) => "a:acknowledge  R:reply  y:copy",
         Need::Blocked(_) => "t:attach  y:copy",
         Need::Review(_) => "o:open  y:copy  m:merge",
     }
@@ -603,6 +616,7 @@ mod tests {
             true,
         );
         let mut terminal = Terminal::new(TestBackend::new(120, 36)).unwrap();
+        let lines = crate::tui::entries(&sections, true);
         let render = |terminal: &mut Terminal<TestBackend>, console: &mut Console| {
             paint(terminal, |frame| {
                 console.draw(frame, &rows, false, "", true, |f, area, focused| {
@@ -611,7 +625,7 @@ mod tests {
                         area,
                         "Tree",
                         &sections,
-                        true,
+                        &lines,
                         &mut TableState::default(),
                         None,
                         true,

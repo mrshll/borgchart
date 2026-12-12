@@ -21,4 +21,4 @@ Needs you │ Tree │ Map │ [Activity]
 │                                                          │
 ╰──────────────────────────────────────────────────────────╯
 space:pause  newest first · UTC
-tab/shift-tab:pane  q:quit
+tab/shift-tab:switch  q:quit

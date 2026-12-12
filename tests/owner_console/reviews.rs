@@ -136,6 +136,17 @@ fn reviews_open_the_selected_repository_and_show_the_full_confirmation_at_both_s
         include_str!("../fixtures/status/review-list-120x36.txt")
     );
     screen.call(&["set-option", "-s", "set-clipboard", "on"]);
+    screen.call(&["set-buffer", "clipboard sentinel"]);
+    screen.keys(&["BTab"]);
+    screen.wait("╭ > Activity");
+    screen.keys(&["y", "o", "Tab"]);
+    screen.wait("╭ > Needs you");
+    let buffer = screen.call(&["show-buffer"]);
+    let actions = gh.calls("actions");
+    assert!(
+        buffer == "clipboard sentinel" && actions.is_empty(),
+        "Activity left clipboard {buffer:?} and review actions {actions:?}"
+    );
     let open_and_yank = |repo: &str| {
         screen.keys(&["o"]);
         screen.wait("Opened PR in browser");
@@ -183,7 +194,7 @@ fn reviews_open_the_selected_repository_and_show_the_full_confirmation_at_both_s
     screen.wait("Merge cancelled");
     screen.keys(&["Escape"]);
     assert_eq!(
-        screen.wait("tab/shift-tab:pane"),
+        screen.wait("tab/shift-tab:switch"),
         include_str!("../fixtures/status/review-list-60x24.txt")
     );
     open_and_yank("roads/bridges");
@@ -359,7 +370,7 @@ fn missing_auth_and_failed_search_leave_the_other_panes_usable() {
         let screen = Screen::open(&env, &missing, width, height);
         let text = screen.wait("Install gh");
         assert!(
-            text.contains("needs you 0") && text.contains("tab/shift-tab:pane"),
+            text.contains("needs you 0") && text.contains("tab/shift-tab:switch"),
             "{text}"
         );
         assert_eq!(text.matches("Install gh").count(), 1, "{text}");
@@ -379,7 +390,7 @@ fn missing_auth_and_failed_search_leave_the_other_panes_usable() {
         assert_eq!(text.matches(notice).count(), 1, "{text}");
         assert!(
             text.contains("needs you 0")
-                && text.contains("tab/shift-tab:pane")
+                && text.contains("tab/shift-tab:switch")
                 && !text.contains("upstream error"),
             "{text}"
         );
@@ -395,6 +406,16 @@ fn missing_auth_and_failed_search_leave_the_other_panes_usable() {
 
 #[test]
 fn paging_needs_uses_visible_rows_and_detail_scroll_clamps_after_resize() {
+    fn detail_rows(screen: &str) -> Vec<&str> {
+        screen
+            .lines()
+            .skip_while(|line| !line.starts_with("╭ > Pull request"))
+            .skip(1)
+            .take_while(|line| line.starts_with('│'))
+            .filter_map(|line| line.split('│').nth(1).map(str::trim))
+            .collect()
+    }
+
     let env = Env::new();
     let gh = Reviews::install(&env);
     let mut pulls: Vec<_> = (0..20)
@@ -406,18 +427,17 @@ fn paging_needs_uses_visible_rows_and_detail_scroll_clamps_after_resize() {
             )
         })
         .collect();
-    pulls[19]["body"] = (0..60)
+    let body: Vec<_> = (0..60)
         .map(|line| format!("Deck inspection line {line:02}"))
-        .collect::<Vec<_>>()
-        .join("\n")
-        .into();
+        .collect();
+    pulls[19]["body"] = body.join("\n").into();
     gh.search_page(&pulls, true);
     for (width, height) in [("120", "36"), ("60", "24")] {
         let screen = Screen::open(&env, &gh.command(&["status", "-i"]), width, height);
         let text = screen.wait("reviews may be missing");
         assert_eq!(text.matches("reviews may be missing").count(), 1, "{text}");
         assert!(
-            text.contains("needs you 20") && text.contains("tab/shift-tab:pane"),
+            text.contains("needs you 20") && text.contains("tab/shift-tab:switch"),
             "{text}"
         );
         let selected = |i: usize| {
@@ -444,32 +464,48 @@ fn paging_needs_uses_visible_rows_and_detail_scroll_clamps_after_resize() {
         screen.keys(&["G", "Space"]);
         let first_line = |expected: &str| {
             screen.wait_for(expected, |text| {
-                text.lines()
-                    .nth(3)
-                    .is_some_and(|line| line.contains(expected))
+                detail_rows(text).first() == Some(&expected)
             })
         };
-        first_line("roads/span-19 #42");
+        let top = first_line("roads/span-19 #42");
+        let top_rows = detail_rows(&top);
+        let header_rows = top_rows.iter().position(|row| *row == body[0]).unwrap();
+        assert!(
+            top_rows[..header_rows].contains(&"Inspect span 19"),
+            "{top}"
+        );
+        let last_line = body.last().unwrap();
+        let end_offset = |text: &str| header_rows + body.len() - detail_rows(text).len();
+        let first_at = |offset: usize| {
+            if offset < header_rows {
+                top_rows[offset]
+            } else {
+                &body[offset - header_rows]
+            }
+        };
         screen.keys(&["C-d"]);
-        first_line(if width == "120" {
-            "Deck inspection line 11"
-        } else {
-            "Deck inspection line 05"
-        });
+        first_line(first_at(top_rows.len() / 2));
         screen.keys(&["G"]);
-        screen.wait("Deck inspection line 59");
+        screen.wait(last_line);
         screen.call(&["resize-window", "-x", "60", "-y", "24"]);
-        screen.wait("[Needs you]");
+        let narrow = screen.wait_for("narrow review detail after resize", |text| {
+            text.contains("[Needs you]") && !detail_rows(text).is_empty()
+        });
+        let narrow_end = end_offset(&narrow);
         screen.keys(&["G", "Down"]);
-        first_line("Deck inspection line 42");
+        first_line(first_at(narrow_end));
         screen.keys(&["Up"]);
-        first_line("Deck inspection line 41");
+        first_line(first_at(narrow_end - 1));
         screen.call(&["resize-window", "-x", "120", "-y", "36"]);
-        first_line("Deck inspection line 30");
+        let wide = screen.wait_for("wide detail clamped to its end", |text| {
+            !text.contains("[Needs you]") && detail_rows(text).last() == Some(&last_line.as_str())
+        });
+        let wide_end = end_offset(&wide);
+        first_line(first_at(wide_end));
         screen.keys(&["Down"]);
-        screen.wait("Deck inspection line 59");
+        first_line(first_at(wide_end));
         screen.keys(&["PageUp"]);
-        first_line("Deck inspection line 15");
+        first_line(first_at(wide_end - detail_rows(&wide).len() / 2));
         screen.keys(&["g"]);
         first_line("roads/span-19 #42");
         screen.keys(&["q"]);
@@ -521,7 +557,7 @@ fn truncated_review_pages_leave_verified_rows_and_show_one_notice() {
                 "{text}"
             );
             assert!(!text.contains("Unverified construction"), "{text}");
-            assert!(text.contains("tab/shift-tab:pane"), "{text}");
+            assert!(text.contains("tab/shift-tab:switch"), "{text}");
             eprintln!("Truncated {field} {width}x{height}\n{text}");
             screen.close();
         }

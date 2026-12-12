@@ -117,7 +117,7 @@ fn a_complete_refresh_removes_the_incomplete_notice_and_preserves_action_feedbac
         let text = render(&mut console, size, "");
         assert!(!text.contains("reviews may be missing"), "{text}");
         assert!(
-            text.contains("Repair west pier") && text.contains("tab/shift-tab:pane"),
+            text.contains("Repair west pier") && text.contains("tab/shift-tab:switch"),
             "{text}"
         );
     }

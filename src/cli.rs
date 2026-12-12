@@ -299,8 +299,11 @@ enum Command {
         /// fold or attaches. In Needs you, Enter or Space shows details, y
         /// copies via OSC 52, a acknowledges, R replies, and t attaches to a
         /// blocked member. On a GitHub review, o opens it in a browser and m
-        /// asks to merge the displayed head. r refreshes in Needs you and Tree.
-        /// Esc resets the Needs list. Esc or q backs out of details.
+        /// opens the merge confirmation. There y requests a merge of the
+        /// shown head, and n, Esc or q cancels. In Needs you and Tree, r
+        /// rereads local status and GitHub keeps its own refresh interval.
+        /// Esc returns from Tree, Map or Activity to the selected need.
+        /// Esc in the Needs list resets it. Esc or q backs out of details.
         /// Map counts teams and members that do not fit and plays up to eight
         /// waiting drawable routes. Activity previews recent messages across
         /// trees. Space pauses or resumes both from Map or Activity. q quits

@@ -20,5 +20,5 @@ borgchart    needs you 2  ! 1 alert  · 6 idle
 │                                                          │
 │                                                          │
 ╰──────────────────────────────────────────────────────────╯
-enter/space:details  a:ack  R:reply  y:copy  r:refresh
-j/k:move  g/G  pgup/dn  ^u/^d  tab/shift-tab:pane  q:quit
+enter:details  a:acknowledge  R:reply  y:copy  r:refresh
+j/k:move  g/G  pgup/dn  ^u/^d  tab/shift-tab:switch  q:quit

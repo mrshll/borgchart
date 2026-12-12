@@ -119,6 +119,33 @@ impl Movement {
         };
         current.saturating_add_signed(step).min(last)
     }
+
+    pub(super) fn tree_target(&self, current: usize, height: usize, rows: &[u16]) -> usize {
+        let Some(&current_height) = rows.get(current).filter(|_| height > 0) else {
+            return current;
+        };
+        let (direction, budget) = match *self {
+            Self::Page(direction) => (direction, height),
+            // Include both endpoints so single-line rows still move by
+            // height / 2 steps.
+            Self::HalfPage(direction) => (direction, height / 2 + 1),
+            _ => return self.target(current, rows.len() - 1, height),
+        };
+        let mut used = usize::from(current_height);
+        let mut target = current;
+        while let Some(next) = target
+            .checked_add_signed(direction)
+            .filter(|&next| next < rows.len())
+        {
+            used += usize::from(rows[next]);
+            if used > budget {
+                // Even when both rows cannot fit together, move one row.
+                return if target == current { next } else { target };
+            }
+            target = next;
+        }
+        target
+    }
 }
 
 fn unmodified_or_shift(modifiers: KeyModifiers) -> bool {
@@ -289,11 +316,16 @@ impl Console {
         {
             return Input::Handled;
         }
+        if code == KeyCode::Esc && self.focus != Pane::Needs {
+            self.focus = Pane::Needs;
+            notice.clear();
+            return Input::Handled;
+        }
         match self.focus {
             Pane::Tree => return Input::Tree,
             Pane::Map | Pane::Activity => {
                 return match code {
-                    KeyCode::Char('q') | KeyCode::Esc => Input::Quit,
+                    KeyCode::Char('q') => Input::Quit,
                     KeyCode::Char(' ') => {
                         self.map.toggle(Instant::now());
                         if self.paused.take().is_none() {
