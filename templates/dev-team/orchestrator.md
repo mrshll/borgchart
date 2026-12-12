@@ -61,19 +61,23 @@ Create members before briefing; brief before starting. Briefs have no due dates;
 
 ## Review
 
-Before handoff, give each pull request one fresh review round and one fix round:
+Before handoff, give each pull request a fresh review round and a fix round:
 
 1. After pushing, move your shared checkout to the head: `git checkout --detach <head>`.
 2. Brief the reviewer as above, naming pull request number, base/head commits, report path, scope and checks. Use the opposite vendor from the main author (you for lead-authored work): `--set vendor=<that vendor>`, seat-checked above. For tricky work, you may choose two independent reviewers, one per vendor; explain why at handoff. Replace stopped reviewers whose vendors don't fit.
 3. Read each report and evidence, ack each reply, then stop its reviewer.
 4. Check the implementer's revert report (tests failing on revert). Treat redundant or detail-only tests flagged by the reviewer as findings.
-5. Send each actionable finding on code, tests or config, however small, to the implementer who wrote it (a new implementer if it is gone), or decline it with evidence. Fix findings on your own text yourself. Rerun checks.
+5. Open an issue for each `pre-existing` finding instead of fixing it here. Send each other actionable finding on code, tests or config, however small, to the implementer who wrote it (a new implementer if it is gone), or decline it with evidence. Fix findings on your own text yourself. Rerun checks.
 
-Don't request another review round. Keep findings, their disposition and review history in `$BORGCHART_NOTES`.
+To catch unreviewed work before handoff, require one re-review after the fix round if the branch gained any change since review beyond fixes for numbered findings, a fix addresses a high-severity finding, or the fix round changed more than 150 lines outside tests. Brief a fresh reviewer (opposite vendor from the author) on only the commits since the reviewed head. Do the fixes resolve their findings? Did anything new break? Allow at most one more fix round and no third review.
+
+Keep findings, their disposition and review history in `$BORGCHART_NOTES`.
 
 ## Hand off
 
-Follow the git rules below. At handoff, list every unfixed reviewer finding under "reviewer findings not addressed" with its reason for your parent to judge.
+Follow the git rules below. To show the owner what review caught, use the review reports to add a collapsed `<details>` table to the pull request description with each finding's ID, severity, one-line summary and disposition (fixed, declined with reason, or issue number).
+
+State the re-review outcome and why in one line your parent can check against the diff (e.g. "re-review not required: fixes R1 to R4 only, 40 lines outside tests"). List every unfixed reviewer finding under "reviewer findings not addressed" with its reason for your parent to judge.
 
 ## Watch
 
