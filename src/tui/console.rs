@@ -204,10 +204,32 @@ impl Console {
         self.refreshed = SystemTime::now();
         self.displayed = Instant::now();
         self.empty_note = empty_note;
-        self.reviews.refresh();
         for review in &self.reviews.items {
             next.add_review(review);
         }
+        self.activity = activity;
+        let index = self.selected().and_then(|selected| next.position(selected));
+        self.needs = next;
+        self.select_need(index.unwrap_or(self.selected));
+        sections
+    }
+
+    pub(super) fn refresh_reviews(&mut self) -> bool {
+        if !self.reviews.refresh() {
+            return false;
+        }
+        let selected = self.selected().cloned();
+        self.needs
+            .items
+            .retain(|need| !matches!(need, Need::Review(_)));
+        for review in &self.reviews.items {
+            self.needs.add_review(review);
+        }
+        let index = selected
+            .as_ref()
+            .and_then(|selected| self.needs.position(selected));
+        self.select_need(index.unwrap_or(self.selected));
+
         if let Some(Modal::Merge(confirmation)) = &mut self.modal
             && !self
                 .reviews
@@ -219,16 +241,7 @@ impl Console {
             // have been sent for it before the refresh invalidated it.
             confirmation.stale = true;
         }
-        self.activity = activity;
-        let index = self.selected().and_then(|selected| {
-            next.items
-                .iter()
-                .position(|need| need.same_target(selected))
-        });
-        self.selected =
-            index.unwrap_or_else(|| self.selected.min(next.items.len().saturating_sub(1)));
-        self.needs = next;
-        sections
+        true
     }
 
     fn stale_age(&self, now: Instant) -> Option<u64> {
@@ -245,6 +258,18 @@ impl Console {
 
     fn selected(&self) -> Option<&Need> {
         self.needs.items.get(self.selected)
+    }
+
+    fn select_need(&mut self, index: usize) {
+        self.selected = index.min(self.needs.items.len().saturating_sub(1));
+        self.offset = self.offset.min(self.selected);
+    }
+
+    fn remove_need(&mut self, index: Option<usize>) {
+        if let Some(index) = index {
+            self.needs.items.remove(index);
+            self.select_need(self.selected - usize::from(index < self.selected));
+        }
     }
 
     pub(super) fn paste(&mut self, text: &str, notice: &mut String) {
@@ -414,6 +439,8 @@ impl Console {
                     Ok(outcome) => {
                         *notice = outcome;
                         self.reviews.merged(&confirmation.review.target);
+                        let index = self.needs.position(&Need::Review(confirmation.review));
+                        self.remove_need(index);
                         return Input::Refresh;
                     }
                     Err(error) => *notice = error.into(),
@@ -441,12 +468,14 @@ impl Console {
                     Err(e) => format!("cannot write clipboard request: {e}"),
                 };
             }
-            (Some(Need::Message(m)), KeyCode::Char('e')) => {
+            (Some(need @ Need::Message(m)), KeyCode::Char('e')) => {
                 before_write();
                 match m.ack() {
                     Ok(()) => {
                         *notice = format!("acknowledged {} {}", m.tree, m.record.id);
+                        let index = self.needs.position(need);
                         self.modal = None;
+                        self.remove_need(index);
                     }
                     Err(e) => *notice = e,
                 }

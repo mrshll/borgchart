@@ -130,13 +130,14 @@ impl Drop for Pending {
 }
 
 impl Inbox {
-    /// Only the console's data refresh asks for results. A slow gh command
-    /// does not hold up local status, animation or keyboard input.
-    pub(super) fn refresh(&mut self) {
+    /// Poll without blocking on gh. Only start a search when its own interval
+    /// is due, and signal the console when there is a result to display.
+    pub(super) fn refresh(&mut self) -> bool {
+        let mut updated = false;
         if let Some(pending) = &self.pending {
             let result = match pending.result.try_recv() {
                 Ok(result) => result,
-                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Empty) => return false,
                 Err(TryRecvError::Disconnected) => Err(github::Unavailable::Retry),
             };
             self.pending = None;
@@ -151,10 +152,11 @@ impl Inbox {
                     self.disabled = error != github::Unavailable::Retry;
                 }
             }
+            updated = true;
         }
         let now = Instant::now();
         if self.disabled || self.next.is_some_and(|next| now < next) {
-            return;
+            return updated;
         }
         let (sender, pending) = mpsc::sync_channel(1);
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -173,8 +175,10 @@ impl Inbox {
             Err(_) => {
                 self.items.clear();
                 self.notice = Some(github::Unavailable::Retry.notice());
+                updated = true;
             }
         }
+        updated
     }
 
     pub(super) fn merged(&mut self, target: &Target) {

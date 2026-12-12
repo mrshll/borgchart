@@ -1,5 +1,6 @@
 //! Review the right pull request and merge only the head shown in the terminal.
 
+use super::refresh::{ReadGate, displayed_age, needs_rows};
 use super::*;
 use serde_json::json;
 
@@ -31,6 +32,7 @@ case "$1 $2" in
         if [ -f "$root/$file-mode" ]; then read -r mode < "$root/$file-mode"; fi
         case "$mode" in
             hang) printf '%s\n' "$$" > "$root/child"; exec /bin/sleep 30 ;;
+            hold) while [ ! -f "$root/search-release" ]; do /bin/sleep 0.02; done ;;
             auth) printf 'HTTP 401: run gh auth login\n' >&2; exit 1 ;;
             error) printf '\033]52;c;fake\007 upstream error\n' >&2; exit 1 ;;
             timeline) case "$*" in *'pageInfo { hasPreviousPage }'*) ;; *) exit 2 ;; esac ;;
@@ -119,6 +121,81 @@ fn passing() -> Value {
     json!({"state":"SUCCESS","contexts":{"totalCount":2,"pageInfo":{"hasNextPage":false},
         "nodes":[{"__typename":"CheckRun","status":"COMPLETED","conclusion":"SUCCESS"},
             {"__typename":"StatusContext","state":"SUCCESS"}]}})
+}
+
+#[test]
+fn github_results_and_merge_update_needs_while_local_reads_fail() {
+    let roads = Roads::new();
+    let env = &roads.env;
+    let tree = roads.create("east");
+    roads.send(&tree, "lead-owl", "external:owner", "Survey the pier?", &[]);
+    let gh = Reviews::install(env);
+    let review = pull("roads/bridges", "Repair west pier", passing());
+    gh.search_page(std::slice::from_ref(&review), true);
+    gh.exact(&review);
+    env.write("home/reviews/search-mode", "hold\n");
+    let (gate, screen) = ReadGate::with_command(env, gh.command(&["status", "-i"]));
+    screen.wait("needs you 1");
+    gate.arm("failed-local", "list-windows");
+    gate.entered("failed-local");
+    gate.arm("held-local", "list-windows");
+    gate.fail("failed-local");
+    let held = gate.entered("held-local");
+    env.write("home/reviews/search-release", "");
+
+    let wide = screen.wait_for("review and notice with stale local rows", |text| {
+        displayed_age(text).is_some()
+            && text.contains("needs you 2")
+            && needs_rows(text).any(|row| row.contains("Repair west pier"))
+            && needs_rows(text).any(|row| row.contains("GitHub reviews may be missing"))
+    });
+    assert!(
+        needs_rows(&wide).any(|row| row.starts_with('>') && row.contains("Survey the pier?")),
+        "{wide}"
+    );
+    assert!(rustix::process::test_kill_process(held).is_ok());
+    screen.call(&["resize-window", "-x", "60", "-y", "24"]);
+    screen.wait("[Needs you]");
+    screen.keys(&["r", "r", "g", "m"]);
+    screen.wait("y:merge");
+    screen.keys(&["y"]);
+    let merged = screen.wait("Merged roads/bridges #42");
+    assert!(
+        displayed_age(&merged).is_some() && merged.contains("needs you 1"),
+        "{merged}"
+    );
+    assert!(
+        !needs_rows(&merged).any(|row| row.contains("roads/bridges")),
+        "{merged}"
+    );
+    assert!(
+        needs_rows(&merged).any(|row| row.starts_with('>') && row.contains(&tree)),
+        "{merged}"
+    );
+    assert_eq!(
+        gh.calls("reads")
+            .lines()
+            .filter(|line| *line == "search")
+            .count(),
+        1
+    );
+    assert_eq!(gh.calls("actions").lines().count(), 1);
+
+    gate.arm("held-after-merge", "list-windows");
+    gate.fail("held-local");
+    gate.entered("held-after-merge");
+    let after_failure = screen.text();
+    assert!(after_failure.contains("needs you 1"), "{after_failure}");
+    assert!(
+        !needs_rows(&after_failure).any(|row| row.contains("roads/bridges")),
+        "{after_failure}"
+    );
+    gate.release("held-after-merge");
+    let recovered = screen.wait_for("local data recovers after the merge", |text| {
+        displayed_age(text).is_none()
+    });
+    assert!(recovered.contains("needs you 1"), "{recovered}");
+    screen.close();
 }
 
 #[test]
