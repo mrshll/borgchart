@@ -179,7 +179,8 @@ fn lock_file(path: &Path) -> io::Result<File> {
 }
 
 /// The team's lifecycle lock in its state folder, held by `start`
-/// and `stop` while they change anything.
+/// and `stop` while they change anything. Status also tries this lock without
+/// waiting and can hold it across the team's member observations.
 pub fn lock_state(state: &StateDir) -> Result<File, String> {
     let path = state.lifecycle_lock();
     lock_file(&path).map_err(|e| format!("cannot lock {}: {e}", path.display()))

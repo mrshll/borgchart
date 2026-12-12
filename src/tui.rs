@@ -657,6 +657,8 @@ fn draw(
             .map_or("", String::as_str)
     };
     let lines = entries(sections, headers);
+    let mut has_blocked = false;
+    let mut has_inline_detail = false;
     let cells: Vec<[String; 4]> = lines
         .iter()
         .map(|&(s, r)| {
@@ -687,6 +689,9 @@ fn draw(
             }
             let [vendor, state, detail] = <[String; 3]>::try_from(cols).unwrap_or_default();
             let state = format!(" {state} ");
+            let blocked = r.state == "blocked";
+            has_blocked |= blocked;
+            has_inline_detail |= !r.plugins.is_empty() || (!blocked && !detail.is_empty());
             [name, state, vendor, detail]
         })
         .collect();
@@ -705,20 +710,21 @@ fn draw(
     } else {
         0
     };
-    // A narrow screen keeps the name and alert state ahead of the model and
-    // details. The blocked prompt can use the full width below its row.
+    // Keep room for inline details on narrow screens. The model yields space
+    // first, and the blocked prompt can use the full width below its row.
     let budget = inner.width.saturating_sub(selection_width + 3);
     let (mut name_width, mut state_width, mut vendor_width) = (width(0), width(1), width(2));
     let mut detail_min = 10;
-    if sections
-        .iter()
-        .any(|s| s.tree.iter().any(|r| r.state == "blocked"))
-        && name_width + state_width + vendor_width + detail_min > budget
-    {
+    if has_blocked && name_width + state_width + vendor_width + detail_min > budget {
         state_width = state_width.min(budget / 2);
-        name_width = name_width.min(budget - state_width);
-        vendor_width = vendor_width.min(budget - state_width - name_width);
-        detail_min = 0;
+        let remaining = budget - state_width;
+        detail_min = if has_inline_detail {
+            detail_min.min(remaining / 2)
+        } else {
+            0
+        };
+        name_width = name_width.min(remaining - detail_min);
+        vendor_width = vendor_width.min(remaining - detail_min - name_width);
     }
     let widths = [
         Constraint::Length(name_width),
@@ -740,17 +746,35 @@ fn draw(
                 if let Some(r) = r.filter(|r| r.state == "blocked") {
                     let (prompt, attach) = runtime::block_prompt(r);
                     let hint = format!("waiting at {prompt}: `{attach}`");
+                    let since = r
+                        .blocked_since
+                        .as_ref()
+                        .map(|since| format!("blocked since {since}"));
+                    let inline_width = |text| {
+                        tree::detail_spans(&r.plugins, text, runtime::status_look(r).tone)
+                            .into_iter()
+                            .map(|(text, _)| Span::raw(text).width())
+                            .sum::<usize>()
+                    };
                     let mut extra = Vec::new();
-                    if let Some(start) = detail.find(&hint)
-                        && detail[..start + hint.len()].chars().count() > usize::from(detail_width)
+                    if let Some((before, after)) = detail.split_once(&hint)
+                        && inline_width(&detail[..before.len() + hint.len()])
+                            > usize::from(detail_width)
                     {
-                        let end = start + hint.len();
-                        let end = end + usize::from(detail[end..].starts_with("; ")) * 2;
-                        detail.replace_range(start..end, "");
                         extra.extend([format!("waiting at {prompt}"), attach]);
-                    }
-                    if let Some(since) = &r.blocked_since {
-                        extra.push(format!("blocked since {since}"));
+                        extra.extend(since);
+                        extra.extend(
+                            [
+                                before.strip_suffix("; ").unwrap_or(before),
+                                after.strip_prefix("; ").unwrap_or(after),
+                            ]
+                            .into_iter()
+                            .filter(|part| !part.is_empty())
+                            .map(str::to_owned),
+                        );
+                        detail.clear();
+                    } else {
+                        extra.extend(since);
                     }
                     for line in extra {
                         let chars: Vec<_> = line.chars().collect();
@@ -1816,21 +1840,20 @@ mod fold_tests {
         blocked.vendor = Some("codex".into());
         blocked.model = Some("example-model".into());
         blocked.rule = Some("trust-dialog".into());
-        blocked.detail = Some("waiting at folder trust: `brg attach demo/reviewer`".into());
+        blocked.detail = Some(
+            "waiting at folder trust: `brg attach demo/reviewer`; delivery blocked since 03:00Z: input box busy"
+                .into(),
+        );
         blocked.blocked_since = Some("2026-01-01T12:34:56.789Z".into());
-        let section = section(vec![row("demo", "lead", None), blocked], false);
-        for (width, height, fixture) in [
-            (
-                120,
-                36,
-                include_str!("../tests/fixtures/status/blocked-120x36.txt"),
-            ),
-            (
-                60,
-                24,
-                include_str!("../tests/fixtures/status/blocked-60x24.txt"),
-            ),
-        ] {
+        let mut worker = status("demo", "worker", Some("lead"), "member", "gate-inactive");
+        worker.detail = Some("gate not active: gets no input".into());
+        let mut plugin = status("demo", "calendar", None, "plugin", "alive");
+        plugin.plugin_member = Some("reviewer".into());
+        let section = section(
+            vec![row("demo", "lead", None), blocked, worker, plugin],
+            false,
+        );
+        let renders = [(120, 36), (60, 24)].map(|(width, height)| {
             let rendered = paint(
                 &mut Terminal::new(TestBackend::new(width, height)).unwrap(),
                 |frame| {
@@ -1854,14 +1877,15 @@ mod fold_tests {
                 .collect::<Vec<_>>()
                 .join("\n");
             println!("{width}x{height}\n{stripped}");
-            assert!(stripped.contains("blocked (folder trust)"), "{stripped}");
-            assert!(
-                stripped.contains("blocked since 2026-01-01T12:34:56.789Z"),
-                "{stripped}"
-            );
-            assert!(stripped.contains("brg attach demo/reviewer"), "{stripped}");
-            assert_eq!(stripped, fixture.trim_end());
-        }
+            stripped
+        });
+        assert_eq!(
+            renders.each_ref().map(String::as_str),
+            [
+                include_str!("../tests/fixtures/status/blocked-120x36.txt").trim_end(),
+                include_str!("../tests/fixtures/status/blocked-60x24.txt").trim_end(),
+            ]
+        );
     }
 
     fn watch_frame(section: &Section, messages: bool, all: bool) -> String {
