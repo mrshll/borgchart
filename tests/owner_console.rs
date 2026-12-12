@@ -22,7 +22,7 @@ impl Roads {
         env.team(template);
         env.write(
             "templates/roads/template.yaml",
-            "bus: {}\nroles:\n  lead: {prompt: lead.md, interactive: true, start: false}\n  scout: {prompt: scout.md, interactive: true, start: false}\n  crew: {prompt: helper.md, vendor: codex, parent: lead, start: false}\n  span: {template: bridges, parent: lead, start: false}\n",
+            "bus: {}\nroles:\n  lead: {prompt: lead.md, interactive: true, start: false}\n  scout: {prompt: scout.md, interactive: true, start: false}\n  crew: {prompt: helper.md, vendor: codex, parent: lead, start: false}\n  span: {template: bridges, max: 2, parent: lead, start: false}\n",
         );
         env.team("templates/bridges");
         Self { env }
@@ -232,6 +232,11 @@ fn owner_inbox_resolves_only_same_authors_replies_and_other_callers_leave_them_u
     let already = roads.send(&east, "lead-owl", "external:owner", "Inspect old ramp", &[]);
     roads.env.ok(&["msg", "ack", "--team", &east, &already]);
     let done_already = roads.send(&east, "lead-owl", "external:owner", "done", &[&already]);
+    roads.env.ok(&["status", &east, "--json"]);
+    roads.env.fails(&["status", "-i"]);
+    for id in [&resolved, &done, &done_already] {
+        assert_eq!(roads.record(&east, id)["acked"], false, "{id}");
+    }
     roads
         .env
         .ok(&["create", &format!("{east}/scout"), "--name", "fox"]);
@@ -328,35 +333,145 @@ fn owner_inbox_resolves_only_same_authors_replies_and_other_callers_leave_them_u
     for id in [&resolved, &done, &done_already] {
         assert_eq!(roads.record(&east, id)["acked"], true, "{id}");
     }
-    let ack_at = |id: &str| {
-        fs::metadata(
+    let ack = |id: &str| {
+        fs::read(
             roads
                 .env
                 .path(&format!("state/{east}/messages/acks/{id}.json")),
         )
         .unwrap()
-        .modified()
-        .unwrap()
     };
-    let original_time = ack_at(&resolved);
-    let done_time = ack_at(&done);
-    assert!(original_time <= done_time);
+    let original_ack = ack(&resolved);
+    let done_ack = ack(&done);
 
-    // Same IDs in different trees. Opening west's request must leave it unread;
-    // an explicit ack consumes only the west record.
+    // Opening a request leaves it unread. When the west request disappears,
+    // the selected east request must stay selected rather than its neighbour.
     screen.keys(&["Enter"]);
     assert!(screen.wait("From roads-west/lead-owl").contains(&older));
     assert_eq!(roads.record(&west, &older)["acked"], false);
-    screen.keys(&["a"]);
+    screen.keys(&["Escape"]);
+    screen.wait("Enter open");
+    screen.keys(&["Down", "Enter"]);
+    screen.wait("From roads-east/lead-owl");
+    screen.keys(&["Escape"]);
+    screen.wait("Enter open");
+    roads.env.ok(&["msg", "ack", "--team", &west, &older]);
     screen.wait("needs you 2");
-    assert_eq!(roads.record(&west, &older)["acked"], true);
-    assert_eq!(roads.record(&east, &newer)["acked"], false);
+    screen.keys(&["a"]);
+    screen.wait("needs you 1");
+    assert_eq!(roads.record(&east, &newer)["acked"], true);
     assert_eq!(roads.record(&east, &unrelated)["acked"], false);
 
     screen.keys(&["Tab", "r"]);
     screen.wait("> Tree");
-    assert_eq!(ack_at(&resolved), original_time);
-    assert_eq!(ack_at(&done), done_time);
+    screen.close();
+    assert_eq!(ack(&resolved), original_ack);
+    assert_eq!(ack(&done), done_ack);
+}
+
+#[test]
+fn owner_inbox_clears_a_deleted_roots_resolution_but_keeps_its_other_request() {
+    let roads = Roads::new();
+    let tree = roads.create("east");
+    let outstanding = roads.send(&tree, "lead-owl", "external:owner", "Check the pier?", &[]);
+    let resolved = roads.send(
+        &tree,
+        "lead-owl",
+        "external:owner",
+        "Approve the detour?",
+        &[],
+    );
+    let other = roads.send(
+        &tree,
+        "lead-owl",
+        "external:traffic",
+        "Close the ramp?",
+        &[],
+    );
+    let follow_up = roads.send(
+        &tree,
+        "lead-owl",
+        "external:owner",
+        "Detour approved",
+        &[&resolved, &other],
+    );
+    let author = format!("{tree}/lead-owl");
+    roads.env.ok(&["stop", &author]);
+    roads.env.ok(&["delete", &author]);
+
+    let screen = Screen::open(&roads.env, &roads.env.cmd(&["status", "-i"]), "120", "36");
+    screen.wait("needs you 1");
+    for id in [&resolved, &follow_up] {
+        assert_eq!(roads.record(&tree, id)["acked"], true, "{id}");
+    }
+    for id in [&outstanding, &other] {
+        assert_eq!(roads.record(&tree, id)["acked"], false, "{id}");
+    }
+    screen.close();
+}
+
+#[test]
+fn named_child_tree_keeps_its_descendants_and_attaches_with_the_cross_tree_inbox() {
+    let roads = Roads::new();
+    roads.env.write(
+        "templates/bridges/template.yaml",
+        "bus: {}\nroles:\n  lead: {prompt: lead.md, start: false}\n  pier: {template: oncall, parent: lead, start: false}\n",
+    );
+    let east = roads.create("east");
+    let west = roads.create("west");
+    roads.send(
+        &west,
+        "lead-owl",
+        "external:owner",
+        "Survey the west pier?",
+        &[],
+    );
+    for name in ["east", "eastward"] {
+        roads
+            .env
+            .ok(&["create", &format!("{east}/span"), "--name", name]);
+    }
+    let child = format!("{east}/span-east");
+    let sibling = format!("{east}/span-eastward");
+    for (team, name) in [(&child, "fir"), (&sibling, "elm")] {
+        roads.env.ok(&["up", team]);
+        roads
+            .env
+            .ok(&["create", &format!("{team}/lead"), "--name", name]);
+    }
+    roads
+        .env
+        .ok(&["create", &format!("{child}/pier"), "--name", "oak"]);
+    let grandchild = format!("{child}/pier-oak");
+    roads.env.ok(&["up", &grandchild]);
+    let nested_lead = roads.env.member(&grandchild, "lead");
+
+    let screen = Screen::open(
+        &roads.env,
+        &roads.env.cmd(&["status", &child, "-i"]),
+        "120",
+        "36",
+    );
+    screen.wait("Survey the west pier?");
+    screen.keys(&["Tab"]);
+    let visible = screen.wait("> Tree");
+    assert!(
+        visible.contains("lead-fir") && visible.contains(&nested_lead),
+        "{visible}"
+    );
+    for outside in ["lead-owl", "lead-elm", "span-eastward"] {
+        assert!(!visible.contains(outside), "{visible}");
+    }
+    screen.keys(&["Enter"]);
+    roads.env.wait_for("attachment to the named child", || {
+        roads
+            .env
+            .tmux(&["list-clients", "-F", "#{session_name}"])
+            .trim()
+            == format!("brg-{child}")
+    });
+    screen.keys(&["C-b", "d"]);
+    screen.wait("back from lead-fir");
     screen.close();
 }
 
@@ -486,7 +601,23 @@ fn owner_console_preserves_action_target_over_resize_and_refresh() {
         "brg-roads-west"
     );
     screen.keys(&["C-b", "d"]);
-    screen.wait("back from crew-oak");
+    let detail = screen.wait("back from crew-oak");
+    assert!(
+        detail.contains("Blocked member") && detail.contains("brg attach roads-west/crew-oak"),
+        "{detail}"
+    );
+    roads
+        .env
+        .tmux(&["send-keys", "-t", "=brg-roads-west:=crew-oak", "Enter"]);
+    roads
+        .env
+        .wait_for("the west crew to leave folder trust", || {
+            roads.env.state_of(&west, "crew") == "idle"
+        });
+    screen.keys(&["t"]);
+    screen.wait("is no longer at that prompt");
+    assert!(roads.env.tmux(&["list-clients"]).is_empty());
+    screen.keys(&["Escape"]);
     screen.close();
 }
 
@@ -503,7 +634,12 @@ fn only_top_level_root_help_explains_how_to_reach_the_owner() {
     let child = format!("{tree}/span-east");
     roads.env.ok(&["up", &child]);
     let child_lead = roads.env.member(&child, "lead");
-    for args in [&["--help"][..], &["msg", "send", "--help"]] {
+    for args in [
+        &["--help"][..],
+        &["help"],
+        &["msg", "send", "--help"],
+        &["help", "msg", "send"],
+    ] {
         let out = roads.as_member(&tree, "lead-owl", args).output().unwrap();
         let help = stdout(&out);
         assert!(
@@ -514,6 +650,12 @@ fn only_top_level_root_help_explains_how_to_reach_the_owner() {
             help.contains("reply `done`") && help.contains("--reply-to <id>"),
             "{help}"
         );
+        if args.len() == 1 {
+            assert!(
+                help.lines().all(|line| line.chars().count() <= 80),
+                "{help}"
+            );
+        }
         for (team, member) in [(&tree, "crew-oak"), (&child, child_lead.as_str())] {
             let help = stdout(&roads.as_member(team, member, args).output().unwrap());
             assert!(
@@ -539,4 +681,19 @@ fn only_top_level_root_help_explains_how_to_reach_the_owner() {
         );
     }
     assert_eq!(roads.inbox(&tree)["unacked"], 0);
+
+    roads
+        .env
+        .write(&format!("state/{tree}/messages/store.json"), "unreadable");
+    for args in [&["--help"][..], &["msg", "send", "--help"]] {
+        let help = stdout(&roads.as_member(&tree, "lead-owl", args).output().unwrap());
+        assert!(help.contains("brg msg send external:owner"), "{help}");
+        for (team, member) in [(&tree, "crew-oak"), (&child, child_lead.as_str())] {
+            let help = stdout(&roads.as_member(team, member, args).output().unwrap());
+            assert!(
+                help.contains("ask your parent; only the root lead can reach the owner"),
+                "{help}"
+            );
+        }
+    }
 }

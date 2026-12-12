@@ -422,20 +422,33 @@ pub fn main() -> ExitCode {
     // Recognize the wait even when clap rejects its flags. Usage errors
     // must back off too, or a broken wait command can spin turns.
     // Explicit help and external termination remain immediate.
-    let mut tokens = args.iter().skip(1);
-    let waiting = if tokens.next().is_some_and(|arg| arg == "msg") {
+    let mut tokens = args.iter().skip(1).map(|arg| arg.to_str().unwrap_or(""));
+    let first = tokens.next();
+    let msg_action = if first == Some("msg") {
         loop {
             match tokens.next() {
-                Some(arg) if arg == "--team" => {
+                Some("--team") => {
                     tokens.next();
                 }
-                Some(arg) if arg.to_str().is_some_and(|s| s.starts_with("--team=")) => {}
-                Some(arg) => break arg == "wait",
-                None => break false,
+                Some(arg) if arg.starts_with("--team=") => {}
+                action => break action,
             }
         }
     } else {
-        false
+        None
+    };
+    let waiting = msg_action == Some("wait");
+    let owner_help = match first {
+        Some("--help" | "-h") => true,
+        Some("help") => matches!(
+            (tokens.next(), tokens.next()),
+            (None, None) | (Some("msg"), Some("send"))
+        ),
+        Some("msg") => {
+            msg_action == Some("send")
+                || (msg_action == Some("help") && tokens.next() == Some("send"))
+        }
+        _ => false,
     };
     let help = args.iter().any(|a| a == "--help" || a == "-h");
     let back_off = || {
@@ -452,6 +465,16 @@ pub fn main() -> ExitCode {
     let cli = match parsed {
         Ok(cli) => cli,
         Err(error) => {
+            if error.kind() == clap::error::ErrorKind::DisplayHelp
+                && owner_help
+                && let Some(guidance) = crate::bus::help::owner_guidance()
+            {
+                if let Err(e) = error.print() {
+                    return fail(e);
+                }
+                print!("{guidance}");
+                return ExitCode::SUCCESS;
+            }
             if error.use_stderr() {
                 back_off();
             }

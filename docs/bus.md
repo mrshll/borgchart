@@ -158,8 +158,10 @@ OSC 52 clipboard writes. This works over SSH. If running inside tmux, enable
 The root lead sends an owner request with
 `brg msg send external:owner "<exact command or decision>"`. Once met, reply
 to that message with `brg msg send external:owner done --reply-to <id>`.
-The outside console acknowledges a root lead's own request before
-acknowledging its resolution reply. Opening a message leaves it unread.
+The reply relationship marks the request resolved, regardless of the reply
+body. Use `done` by convention. The outside console acknowledges the root
+lead's own request before acknowledging its resolution reply. Opening a
+message leaves it unread.
 Inside a team, ask your parent if you need the root lead to reach the owner.
 
 ## Attention

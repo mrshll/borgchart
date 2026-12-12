@@ -5,7 +5,7 @@ use std::time::{Duration, Instant, SystemTime};
 use crate::address::{self, Instance};
 use crate::bus::context::{Caller, OWNER};
 use crate::bus::outcome::{Code, Failure};
-use crate::bus::record::{Recipient, Record};
+use crate::bus::record::{Draft, Recipient, Record};
 use crate::bus::store::{self, Bus, Snapshot, WaitSnapshot};
 use crate::bus::time::parse_utc;
 use crate::runtime::{self, SendError, SendOutcome, StatusRow};
@@ -192,7 +192,7 @@ fn inbox(inst: &Instance) -> Result<Option<(Vec<Record>, bool)>, Failure> {
     let recipient = Recipient::External(OWNER.into());
     let mut complete = snap.healthy();
     if complete {
-        let ids = resolution_ids(&bus, &snap);
+        let ids = resolution_ids(&snap, |author| root_author(&bus, author));
         if !ids.is_empty() {
             complete = store::try_ack(&bus, &caller(), &ids).is_ok();
             // Some writes may have succeeded even on error. If the next read
@@ -209,20 +209,48 @@ fn inbox(inst: &Instance) -> Result<Option<(Vec<Record>, bool)>, Failure> {
     )))
 }
 
-fn resolution_ids(bus: &Bus, snap: &Snapshot) -> Vec<String> {
+fn root_author(bus: &Bus, author: &str) -> bool {
+    let Some((team, member)) = author.rsplit_once('/') else {
+        return false;
+    };
+    if team != bus.instance || team.contains('/') {
+        return false;
+    }
+    if let Some(issued) = bus.record.members.get(member)
+        && issued.deleted
+    {
+        // IDs are never reused. The published owner record is evidence of
+        // the tombstoned member's authority at the time it was sent.
+        return true;
+    }
+    bus.meta.members.contains_key(member) && bus.is_tree_root_member(member)
+}
+
+fn valid_owner_record(record: &Record, snap: &Snapshot) -> bool {
+    record.to == TO_OWNER
+        && record.ack_required
+        && parse_utc(&record.at).is_some()
+        && record.reply_to.iter().all(|id| {
+            snap.get(id)
+                .is_some_and(|original| original.seq < record.seq)
+        })
+        && (Draft {
+            to: record.to.clone(),
+            body: record.body.clone(),
+            reply_to: record.reply_to.clone(),
+        })
+        .check_shape()
+        .is_ok()
+}
+
+fn resolution_ids(snap: &Snapshot, root_author: impl Fn(&str) -> bool) -> Vec<String> {
     let mut ids = Vec::new();
     for reply in snap
         .records
         .values()
-        .filter(|r| r.to == TO_OWNER && r.ack_required)
+        .filter(|r| !r.reply_to.is_empty() && valid_owner_record(r, snap))
     {
-        let Some((team, member)) = reply.from.rsplit_once('/') else {
-            continue;
-        };
-        if team != bus.instance
-            || !bus.meta.members.contains_key(member)
-            || !bus.is_tree_root_member(member)
-        {
+        if !root_author(&reply.from) {
             continue;
         }
         let originals: Vec<_> = reply
@@ -230,10 +258,7 @@ fn resolution_ids(bus: &Bus, snap: &Snapshot) -> Vec<String> {
             .iter()
             .filter_map(|id| {
                 let original = snap.get(id)?;
-                (original.seq < reply.seq
-                    && original.ack_required
-                    && original.from == reply.from
-                    && original.to == TO_OWNER)
+                (original.from == reply.from && valid_owner_record(original, snap))
                     .then_some(original)
             })
             .collect();
@@ -248,4 +273,80 @@ fn resolution_ids(bus: &Bus, snap: &Snapshot) -> Vec<String> {
         ids.push(reply.id.clone());
     }
     ids
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bus::{SCHEMA, record::record_id, time::format_utc};
+    use crate::graph::layout::tests::row;
+
+    #[test]
+    fn block_need_starts_at_two_minutes_and_requires_an_observation() {
+        let now = parse_utc("2026-01-01T12:00:00Z").unwrap();
+        let mut member = row("roads-west", "crew-oak", Some("lead-owl"));
+        member.state = "blocked".into();
+        member.start_id = Some("crew-oak.1".into());
+        for (since, visible) in [
+            (
+                Some(format_utc(now - Duration::from_millis(119_999))),
+                false,
+            ),
+            (Some(format_utc(now - Duration::from_secs(120))), true),
+            (None, false),
+            (Some("unknown".into()), false),
+            (Some(format_utc(now + Duration::from_secs(120))), false),
+        ] {
+            member.blocked_since = since;
+            assert_eq!(Blocked::observed(&member, now).is_some(), visible);
+        }
+    }
+
+    fn record(seq: u64, reply_to: &[&str]) -> Record {
+        Record {
+            ack_required: true,
+            schema: SCHEMA,
+            id: record_id(seq),
+            seq,
+            at: "2026-01-01T12:00:00.000Z".into(),
+            from: "roads-east/lead-owl".into(),
+            to: TO_OWNER.into(),
+            reply_to: reply_to.iter().map(|id| id.to_string()).collect(),
+            body: "Check the detour".into(),
+        }
+    }
+
+    #[test]
+    fn resolution_puts_each_original_before_its_equal_time_reply() {
+        let snap = Snapshot {
+            records: [
+                (1, record(1, &[])),
+                (2, record(2, &[])),
+                (3, record(3, &["m1", "m2"])),
+            ]
+            .into(),
+            ..Snapshot::default()
+        };
+        assert_eq!(
+            resolution_ids(&snap, |author| author == "roads-east/lead-owl"),
+            ["m1", "m2", "m3"]
+        );
+    }
+
+    #[test]
+    fn resolution_skips_replies_with_stale_or_corrupt_references() {
+        let mut corrupt = record(4, &["m1"]);
+        corrupt.at = "unknown".into();
+        let snap = Snapshot {
+            records: [
+                (1, record(1, &[])),
+                (2, record(2, &["m1", "roads-west:m1"])),
+                (3, record(3, &["m1", "m9"])),
+                (4, corrupt),
+            ]
+            .into(),
+            ..Snapshot::default()
+        };
+        assert!(resolution_ids(&snap, |author| author == "roads-east/lead-owl").is_empty());
+    }
 }

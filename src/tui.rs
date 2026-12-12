@@ -2,7 +2,7 @@
 //! screen), for one team or, with none named, every team.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::time::{Duration, Instant};
 
 use crossterm::event::{
@@ -978,6 +978,12 @@ fn load_console(
         if let Some(index) = sections.iter().position(|s| s.inst.id == inst.id) {
             return Ok(vec![sections.swap_remove(index)]);
         }
+        let root = inst.id.split('/').next().unwrap_or(&inst.id);
+        if let Some(section) = sections.iter().find(|s| s.inst.id == root)
+            && let Some(named) = child_section(section, inst, all)
+        {
+            return Ok(vec![named]);
+        }
         return Ok(load(one, all).unwrap_or_else(|error| {
             vec![Section::new(
                 inst.clone(),
@@ -990,6 +996,47 @@ fn load_console(
     Ok(sections)
 }
 
+fn child_section(root: &Section, inst: &Instance, all: bool) -> Option<Section> {
+    let team = root
+        .rows
+        .iter()
+        .find(|row| row.kind == "team" && row.instance == inst.id)?;
+    if team.state == "unreadable" {
+        let error = team.detail.as_deref()?;
+        return Some(Section::new(
+            inst.clone(),
+            format!("{}: {error}", inst.id),
+            Vec::new(),
+            all,
+        ));
+    }
+    // Both scopes share the same message snapshot when both can open it.
+    // An unstarted child or damaged start metadata needs its own status note.
+    crate::bus::store::open(&root.inst.state).ok()?;
+    crate::bus::store::open(&inst.state).ok()?;
+    let descendant = format!("{}/", inst.id);
+    let rows = root
+        .rows
+        .iter()
+        .filter(|row| {
+            (row.instance == inst.id && row.kind != "team") || row.instance.starts_with(&descendant)
+        })
+        .cloned()
+        .map(|mut row| {
+            if row.instance == inst.id && row.parent.as_deref() == Some(&inst.id) {
+                row.parent = None;
+            }
+            row
+        })
+        .collect();
+    Some(Section::new(
+        inst.clone(),
+        runtime::header_as(inst, true),
+        rows,
+        all,
+    ))
+}
+
 /// `brg status -i`. With no team, every team, each under its
 /// header line; Enter attaches in the selected member's own team.
 pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
@@ -997,9 +1044,19 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
     let mut all = false;
     let mut owner = matches!(crate::bus::context::caller(None), Ok(c) if c == needs::caller())
         .then(console::Console::default);
-    let mut sections = match &mut owner {
-        Some(owner) => load_console(owner, one, all)?,
-        None => load(one, all)?,
+    let owner_mode = owner.is_some();
+    let (mut sections, mut terminal) = match &mut owner {
+        Some(owner) => {
+            let terminal = interactive_terminal(true)?;
+            match load_console(owner, one, all) {
+                Ok(sections) => (sections, terminal),
+                Err(error) => {
+                    restore_interactive(true);
+                    return Err(error);
+                }
+            }
+        }
+        None => (load(one, all)?, interactive_terminal(false)?),
     };
     let headers = one.is_none();
     // One team: the same header line as `brg status` on a terminal (the
@@ -1010,8 +1067,6 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
     };
     let mut table_state = TableState::default().with_selected(Some(0));
     let mut message = String::new();
-    let owner_mode = owner.is_some();
-    let mut terminal = interactive_terminal(owner_mode)?;
     let mut last = Instant::now();
     let mut last_spin = Instant::now();
     let mut spin: usize = 0;
@@ -1211,7 +1266,13 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
 }
 
 fn interactive_terminal(owner: bool) -> Result<ratatui::DefaultTerminal, String> {
-    let mut terminal = ratatui::try_init().map_err(|e| format!("cannot start the screen: {e}"))?;
+    if owner && !std::io::stdout().is_terminal() {
+        return Err("interactive status needs a terminal".into());
+    }
+    let mut terminal = ratatui::try_init().map_err(|e| {
+        ratatui::restore();
+        format!("cannot start the screen: {e}")
+    })?;
     // Alternate-screen entry may leave old terminal contents visible.
     if let Err(e) = terminal.clear().and_then(|()| {
         if owner {

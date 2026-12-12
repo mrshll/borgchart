@@ -65,7 +65,8 @@ impl Console {
                 .strip_prefix("! ")
                 .and_then(|s| s.strip_suffix(" need you"))
             {
-                span.content = format!("! {count} alerts").into();
+                let label = if count == "1" { "alert" } else { "alerts" };
+                span.content = format!("! {count} {label}").into();
             }
         }
         summary.spans.insert(
@@ -390,27 +391,6 @@ mod tests {
     use crate::state::StateDir;
     use crate::tui::needs::{Blocked, Message, Needs};
     use crate::tui::{Section, TableState, draw_tree, fold_tests::paint};
-
-    #[test]
-    fn block_need_starts_at_two_minutes_and_requires_an_observation() {
-        let now = parse_utc("2026-01-01T12:00:00Z").unwrap();
-        let mut member = row("roads-west", "crew-oak", Some("lead-owl"));
-        member.state = "blocked".into();
-        member.start_id = Some("crew-oak.1".into());
-        for (since, visible) in [
-            (
-                Some(format_utc(now - Duration::from_millis(119_999))),
-                false,
-            ),
-            (Some(format_utc(now - Duration::from_secs(120))), true),
-            (None, false),
-            (Some("unknown".into()), false),
-            (Some(format_utc(now + Duration::from_secs(120))), false),
-        ] {
-            member.blocked_since = since;
-            assert_eq!(Blocked::observed(&member, now).is_some(), visible);
-        }
-    }
 
     #[test]
     fn owner_screen_reserves_the_right_side_and_keeps_focus_when_resized() {

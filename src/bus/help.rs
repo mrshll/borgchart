@@ -1,31 +1,38 @@
 //! The bus help pages use the implementation's limits and exit codes.
 
-use super::{context, store};
+use super::context;
+use crate::state::{self, StateDir};
 
 pub(super) const ASK_PARENT: &str = "ask your parent; only the root lead can reach the owner";
 
-fn owner_guidance() -> String {
-    let Ok(caller) = context::caller(None) else {
-        return String::new();
+pub(crate) fn owner_guidance() -> Option<String> {
+    let context::Caller::Member { member, .. } = context::caller(None).ok()? else {
+        return None;
     };
-    let context::Caller::Member { member, .. } = &caller else {
-        return String::new();
-    };
-    if super::cli::open_bus(None)
-        .is_ok_and(|bus| bus.is_tree_root_member(member) && store::actor_for(&bus, &caller).is_ok())
-    {
+    let team = crate::address::own()?;
+    // Help uses the recorded launch topology even if messages are damaged.
+    // Publication still checks the current incarnation and route.
+    let root = crate::names::is_valid_member_id(&team)
+        && state::read_meta(&StateDir::new(&team))
+            .ok()
+            .flatten()
+            .is_some_and(|meta| {
+                meta.members
+                    .get(&member)
+                    .is_some_and(|m| m.parent.is_none())
+            });
+    Some(if root {
         "\nReaching the owner
   brg msg send external:owner \"<exact command or decision>\"
   Once met, reply `done` to your message with --reply-to <id>.\n"
             .into()
     } else {
         format!("\nTo reach the owner, {ASK_PARENT}.\n")
-    }
+    })
 }
 
 pub fn root() -> String {
-    let mut help = String::from(
-        "Templates and teams:
+    "Templates and teams:
   `brg create <template> <folder>` starts a team.
   `up`, `start`, `stop`, `delete` and `status` act on it;
   members are addressed as <team>/<member>.
@@ -36,10 +43,8 @@ Inside a member:
     \"$BORGCHART_BIN\" msg send --help
     \"$BORGCHART_BIN\" msg list --help
     \"$BORGCHART_BIN\" msg wait --help
-",
-    );
-    help.push_str(&owner_guidance());
-    help
+"
+    .into()
 }
 
 pub fn list() -> String {
@@ -97,7 +102,6 @@ not-found (10) and error (1).
 }
 
 pub fn send() -> String {
-    let guidance = owner_guidance();
     format!(
         "Without team context (BORGCHART_TEAM, BORGCHART_MEMBER,
 BORGCHART_INCARNATION, BORGCHART_ROLE, BORGCHART_NOTES and BORGCHART_PARENT
@@ -112,7 +116,7 @@ restricted delivery work across edges too. Only root members of the tree's root
 team may address external:NAME. --from asserts a parent route within a team, not
 authorship. --reply-to takes plain existing IDs such as m1.
 This command takes no --team; name the target as <team>/<member>.
-{guidance}
+
 Parentless unrestricted members of different top-level teams may send to each
 other by full address. Child-team roots, non-root or restricted members, --from
 and --allow-unknown cannot use this route. One record belongs to the recipient

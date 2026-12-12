@@ -1,4 +1,4 @@
-borgchart    needs you 2  ! 1 alerts  · 1 idle
+borgchart    needs you 2  ! 1 alert  · 1 idle
 
 ╭ > Needs you ─────────────────────────────────────────────────────╮
 │ age  kind           tree                  text                   │
