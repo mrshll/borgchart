@@ -11,8 +11,8 @@ use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
 use crate::runtime;
 use crate::tree::Tone;
 
-use super::{Console, Modal, Need};
-use crate::tui::{all_hint, summary_line, tone_style};
+use super::{Console, Modal, Need, Pane};
+use crate::tui::{all_hint, safe_chars, summary_line, tone_style};
 
 impl Console {
     pub(in crate::tui) fn draw(
@@ -47,11 +47,19 @@ impl Console {
         } else {
             (left, left)
         };
-        if wide || !self.tree_focused {
+        if wide || self.focus == Pane::Needs {
             self.draw_needs(frame, needs, wide, colour);
         }
-        if wide || self.tree_focused {
-            draw_tree(frame, tree, self.tree_focused);
+        if wide || self.focus == Pane::Tree {
+            draw_tree(frame, tree, self.focus == Pane::Tree);
+        }
+        if wide || self.focus == Pane::Activity {
+            let activity = if wide {
+                Rect::new(left.right(), body.bottom() - 12, 52, 12)
+            } else {
+                body
+            };
+            self.draw_activity(frame, activity, colour);
         }
         if let Some(modal) = &mut self.modal {
             draw_modal(frame, left, modal, colour);
@@ -77,10 +85,10 @@ impl Console {
             ),
         );
         let hint = if !wide {
-            if self.tree_focused {
-                "Needs you │ [Tree]"
-            } else {
-                "[Needs you] │ Tree"
+            match self.focus {
+                Pane::Needs => "[Needs you] │ Tree │ Activity",
+                Pane::Tree => "Needs you │ [Tree] │ Activity",
+                Pane::Activity => "Needs you │ Tree │ [Activity]",
             }
             .into()
         } else if !self.needs.unavailable.is_empty() {
@@ -95,10 +103,18 @@ impl Console {
             Some(Modal::Detail(need, _)) => {
                 format!("j/k scroll · Esc back · {}", action_hint(need))
             }
-            None if self.tree_focused => format!(
+            None if self.focus == Pane::Tree => format!(
                 "j/k move · Enter attach/expand · {} · r refresh",
                 all_hint(all)
             ),
+            None if self.focus == Pane::Activity => {
+                let action = if self.paused.is_some() {
+                    "resume"
+                } else {
+                    "pause"
+                };
+                format!("Space {action} traffic · newest first · UTC")
+            }
             None => self.selected().map_or_else(String::new, |need| {
                 format!("j/k move · Enter open · {}", action_hint(need))
             }),
@@ -112,7 +128,7 @@ impl Console {
                 "Tab pane · q quit · Inbox unavailable: {}",
                 self.needs.unavailable.join(", ")
             )
-        } else if self.tree_focused {
+        } else if self.focus == Pane::Tree {
             "Tab/Shift-Tab pane · q quit · detach prefix then d".into()
         } else {
             "Tab next pane · Shift-Tab previous · q quit".into()
@@ -124,7 +140,7 @@ impl Console {
     }
 
     fn draw_needs(&mut self, frame: &mut Frame, area: Rect, wide: bool, colour: bool) {
-        let block = panel("Needs you", !self.tree_focused, colour);
+        let block = panel("Needs you", self.focus == Pane::Needs, colour);
         let inner = block.inner(area);
         frame.render_widget(block, area);
         if self.needs.items.is_empty() {
@@ -169,7 +185,7 @@ impl Console {
             .take(visible)
         {
             let y = inner.y + 1 + (i - self.offset) as u16 * height;
-            let selected = i == self.selected && !self.tree_focused;
+            let selected = i == self.selected && self.focus == Pane::Needs;
             let mark = if selected { ">" } else { " " };
             let style = if selected {
                 Style::default().add_modifier(Modifier::REVERSED)
@@ -224,6 +240,17 @@ impl Console {
                 );
             }
         }
+    }
+
+    fn draw_activity(&self, frame: &mut Frame, area: Rect, colour: bool) {
+        let block = panel("Activity", self.focus == Pane::Activity, colour);
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        let activity = self.paused.as_ref().unwrap_or(&self.activity);
+        frame.render_widget(
+            Paragraph::new(activity.lines(inner.width, inner.height, colour)),
+            inner,
+        );
     }
 }
 
@@ -359,19 +386,7 @@ fn age(need: &Need, now: SystemTime) -> String {
 }
 
 fn safe(text: &str) -> String {
-    text.chars()
-        .filter_map(|c| match c {
-            '\n' => Some(c),
-            '\t' => Some(' '),
-            '\u{061c}'
-            | '\u{200e}'
-            | '\u{200f}'
-            | '\u{202a}'..='\u{202e}'
-            | '\u{2066}'..='\u{2069}' => None,
-            c if c.is_control() => None,
-            _ => Some(c),
-        })
-        .collect()
+    safe_chars(text).collect()
 }
 
 #[cfg(test)]
@@ -393,7 +408,7 @@ mod tests {
     use crate::tui::{Section, TableState, draw_tree, fold_tests::paint};
 
     #[test]
-    fn owner_screen_reserves_the_right_side_and_keeps_focus_when_resized() {
+    fn owner_screen_shows_activity_below_the_empty_right_slot_and_on_its_own_when_focused() {
         let now = parse_utc("2026-01-01T12:00:00Z").unwrap();
         let mut lead = row("roads-west", "lead-owl", None);
         lead.state = "idle".into();
@@ -420,21 +435,37 @@ mod tests {
             vec![lead, blocked],
             false,
         );
+        let request = Record {
+            ack_required: true,
+            schema: SCHEMA,
+            id: "m1".into(),
+            seq: 1,
+            at: format_utc(now - Duration::from_secs(38 * 60)),
+            from: "roads-west/lead-owl".into(),
+            to: "external:owner".into(),
+            reply_to: Vec::new(),
+            body: "Approve bridge detour?\nAfter the night test.".into(),
+        };
+        let mut activity = crate::tui::activity::Activity::default();
+        activity.record("roads-west", &request);
+        activity.record(
+            "roads-west",
+            &Record {
+                id: "m2".into(),
+                seq: 2,
+                at: format_utc(now - Duration::from_secs(3)),
+                from: "roads-west/crew-oak".into(),
+                to: "roads-west/lead-owl".into(),
+                body: "Tunnel lights passed the night test.".into(),
+                ..request.clone()
+            },
+        );
         let message = Need::Message(Message {
             tree: "roads-west".into(),
-            record: Record {
-                ack_required: true,
-                schema: SCHEMA,
-                id: "m1".into(),
-                seq: 1,
-                at: format_utc(now - Duration::from_secs(38 * 60)),
-                from: "roads-west/lead-owl".into(),
-                to: "external:owner".into(),
-                reply_to: Vec::new(),
-                body: "Approve bridge detour?\nAfter the night test.".into(),
-            },
+            record: request,
         });
         let mut console = Console {
+            activity,
             needs: Needs {
                 items: vec![message, trust],
                 unavailable: Vec::new(),
@@ -468,6 +499,11 @@ mod tests {
         let wide = render(&mut terminal, &mut console);
         terminal.backend_mut().resize(60, 24);
         let narrow = render(&mut terminal, &mut console);
+        console.key(
+            crossterm::event::KeyCode::BackTab.into(),
+            &mut String::new(),
+        );
+        let focused = render(&mut terminal, &mut console);
         assert_eq!(
             wide,
             include_str!("../../../tests/fixtures/status/owner-120x36.txt").trim_end()
@@ -476,5 +512,74 @@ mod tests {
             narrow,
             include_str!("../../../tests/fixtures/status/owner-60x24.txt").trim_end()
         );
+        assert_eq!(
+            focused,
+            include_str!("../../../tests/fixtures/status/activity-60x24.txt").trim_end()
+        );
+    }
+
+    #[test]
+    fn activity_clips_wide_previews_and_keeps_controls_inside_one_row() {
+        let mut console = Console {
+            focus: Pane::Activity,
+            ..Console::default()
+        };
+        let record = Record {
+            ack_required: true,
+            schema: SCHEMA,
+            id: "m1".into(),
+            seq: 1,
+            at: "2026-01-01T01:02:03.000Z".into(),
+            from: "roads-west/span-east/crew-ash".into(),
+            to: "roads-west/lead-owl".into(),
+            reply_to: Vec::new(),
+            body: "Pier\tA\r\n橋\u{2028}B\u{001b}\u{0085}\u{202e}C".to_owned() + &"橋".repeat(500),
+        };
+        console.activity.record("roads-west", &record);
+        console.activity.record(
+            "roads-west",
+            &Record {
+                id: "m2".into(),
+                seq: 2,
+                from: "roads-west/span-east/inspection-crew-westbound".into(),
+                to: "roads-west/span-east/bridge-crew-eastbound".into(),
+                body: "West pier".into(),
+                ..record
+            },
+        );
+        for width in [1, 8, 16, 40, 60] {
+            let mut terminal = Terminal::new(TestBackend::new(width, 24)).unwrap();
+            let screen = paint(&mut terminal, |frame| {
+                console.draw(frame, &[], false, "", false, |_, _, _| {
+                    panic!("Tree is hidden")
+                });
+            });
+            let rows: Vec<_> = screen.lines().collect();
+            assert_eq!(rows.len(), 24, "{screen}");
+            assert!(
+                rows.iter().all(|row| !row
+                    .chars()
+                    .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{202e}'))),
+                "{screen}"
+            );
+            if width > 1 {
+                assert_eq!(
+                    terminal.backend().buffer()[(width - 1, 4)].symbol(),
+                    "│",
+                    "{screen}"
+                );
+            }
+            if width == 60 {
+                assert!(
+                    rows[3].contains("… → ") && rows[3].contains("West pier"),
+                    "{screen}"
+                );
+                assert!(
+                    rows[4].contains("crew-ash → lead-owl  Pier A 橋") && rows[4].contains("BC"),
+                    "{screen}"
+                );
+                assert!(!rows[5].contains("橋"), "{screen}");
+            }
+        }
     }
 }

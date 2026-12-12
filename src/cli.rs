@@ -289,11 +289,13 @@ enum Command {
         /// Seconds between refreshes with --watch.
         #[arg(long, default_value_t = 2)]
         interval: u64,
-        /// Interactive status. Outside a team, Tab switches Needs you and Tree.
+        /// Interactive status. In the owner shell, Tab and Shift-Tab cycle
+        /// Needs you, Tree and Activity.
         ///
         /// In Tree, j/k move, a shows all or folds quiet rows, and Enter expands
         /// a fold or attaches. In Needs you, Enter opens a need and c copies it
-        /// via OSC 52. q quits.
+        /// via OSC 52. Activity previews recent messages across trees. Space
+        /// pauses or resumes traffic in Activity. q quits.
         #[arg(short, long)]
         interactive: bool,
     },

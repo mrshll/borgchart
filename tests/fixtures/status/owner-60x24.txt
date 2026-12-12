@@ -1,5 +1,5 @@
 borgchart    needs you 2  ! 1 alert  · 1 idle
-[Needs you] │ Tree
+[Needs you] │ Tree │ Activity
 ╭ > Needs you ─────────────────────────────────────────────╮
 │ age  kind           tree                                 │
 │>38m  message        roads-west                           │

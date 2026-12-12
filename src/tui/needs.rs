@@ -10,7 +10,7 @@ use crate::bus::store::{self, Bus, Snapshot, WaitSnapshot};
 use crate::bus::time::parse_utc;
 use crate::runtime::{self, SendError, SendOutcome, StatusRow};
 
-use super::Section;
+use super::{Section, activity::Activity};
 
 const TO_OWNER: &str = "external:owner";
 const BLOCK_AGE: Duration = Duration::from_secs(120);
@@ -138,11 +138,12 @@ pub(super) struct Needs {
 }
 
 impl Needs {
-    pub(super) fn collect(sections: &[Section], now: SystemTime) -> Self {
+    pub(super) fn collect(sections: &[Section], now: SystemTime) -> (Self, Activity) {
         let mut needs = Self::default();
+        let mut activity = Activity::default();
         for section in sections {
             let inst = &section.inst;
-            match inbox(inst) {
+            match inbox(inst, &mut activity) {
                 Ok(Some((records, complete))) => {
                     needs.items.extend(records.into_iter().map(|record| {
                         Need::Message(Message {
@@ -169,7 +170,7 @@ impl Needs {
             let since = need.since();
             (since.is_none(), since)
         });
-        needs
+        (needs, activity)
     }
 }
 
@@ -182,7 +183,7 @@ fn snapshot(bus: &Bus) -> Result<Snapshot, Failure> {
 
 /// A root member resolves its own owner request by replying to it in the same
 /// store. The reply depends on its originals being acknowledged first.
-fn inbox(inst: &Instance) -> Result<Option<(Vec<Record>, bool)>, Failure> {
+fn inbox(inst: &Instance, activity: &mut Activity) -> Result<Option<(Vec<Record>, bool)>, Failure> {
     let bus = match store::open(&inst.state) {
         Ok(bus) => bus,
         Err(e) if e.code == Code::NotConfigured => return Ok(None),
@@ -202,6 +203,9 @@ fn inbox(inst: &Instance) -> Result<Option<(Vec<Record>, bool)>, Failure> {
                 Err(_) => complete = false,
             }
         }
+    }
+    for record in snap.records.values().rev() {
+        activity.record(&inst.id, record);
     }
     Ok(Some((
         store::list(&snap, &recipient).records,

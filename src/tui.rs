@@ -17,12 +17,27 @@ use crate::address::{self, Instance};
 use crate::runtime::{self, StatusRow};
 use crate::tree;
 
+mod activity;
 mod console;
 mod needs;
 
 const REFRESH: Duration = Duration::from_secs(2);
 const SELECTION: &str = "> ";
 const FOLD_INSTANCE: &str = "~";
+
+fn safe_chars(text: &str) -> impl Iterator<Item = char> {
+    text.chars().filter_map(|c| match c {
+        '\n' => Some(c),
+        '\t' => Some(' '),
+        '\u{061c}'
+        | '\u{200e}'
+        | '\u{200f}'
+        | '\u{202a}'..='\u{202e}'
+        | '\u{2066}'..='\u{2069}' => None,
+        c if c.is_control() => None,
+        _ => Some(c),
+    })
+}
 
 /// Spinner cadence; data is still read only at the chosen refresh interval.
 pub const SPIN_INTERVAL: Duration = Duration::from_millis(500);
@@ -966,7 +981,7 @@ fn draw_tree(
     }
 }
 
-/// Reuse the status rows for the global inbox and for the tree on the left.
+/// Refresh the global panes before scoping the Tree pane.
 fn load_console(
     owner: &mut console::Console,
     one: Option<&Instance>,
