@@ -63,6 +63,10 @@ pub enum MsgCommand {
         json: bool,
     },
     /// Acknowledge records addressed to you (acking twice is a no-op).
+    ///
+    /// Checks every ID before writing. If a write fails after an earlier ack
+    /// commits, the command exits nonzero and reports where it stopped and how
+    /// to retry. Earlier acknowledgements stay committed.
     Ack {
         /// Record IDs (`m<number>`), all addressed to you.
         #[arg(required = true)]
@@ -70,7 +74,7 @@ pub enum MsgCommand {
         /// Acknowledge as this outside caller (default: owner without team context).
         #[arg(long)]
         external: Option<String>,
-        /// Print each ID's outcome and any warning as JSON.
+        /// Print acknowledgement outcomes and any error or warning as JSON.
         #[arg(long)]
         json: bool,
     },
@@ -301,17 +305,31 @@ pub fn msg(instance: Option<&str>, command: MsgCommand, started: Instant) -> Exi
                     .outcomes
                     .last()
                     .filter(|(_, outcome)| *outcome == store::AckOutcome::Uncertain);
-                let (code, json) = if let Some((id, _)) = uncertain {
-                    data["ok"] = false.into();
-                    data["code"] = Code::Error.exit().into();
-                    data["outcome"] = "uncertain".into();
+                let (code, outcome) = if let Some((id, message)) = results.incomplete {
+                    let unattempted = &ids[results.outcomes.len() + 1..];
+                    text.push_str(&format!("error: {message}\n"));
+                    if !unattempted.is_empty() {
+                        text.push_str(&format!("unattempted: {}\n", unattempted.join(", ")));
+                    }
+                    data["id"] = id.into();
+                    data["message"] = message.into();
+                    data["unattempted"] = json!(unattempted);
+                    (Code::Error, "incomplete")
+                } else if let Some((id, _)) = uncertain {
                     data["id"] = id.clone().into();
                     data["store"] = bus.instance.split('/').next().expect("tree ID").into();
-                    (Code::Error, data)
+                    (Code::Error, "uncertain")
                 } else {
-                    (Code::Ok, ok_json("ok", data))
+                    (Code::Ok, "ok")
                 };
-                Ok(Output { json, text, code })
+                data["ok"] = (code == Code::Ok).into();
+                data["code"] = code.exit().into();
+                data["outcome"] = outcome.into();
+                Ok(Output {
+                    json: data,
+                    text,
+                    code,
+                })
             })(),
         ),
     }

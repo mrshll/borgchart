@@ -87,6 +87,10 @@ pub(super) fn publish_new(path: &Path, contents: &[u8]) -> io::Result<Publicatio
             .create_new(true)
             .mode(0o600)
             .open(&tmp)?;
+        #[cfg(feature = "test-support")]
+        if std::env::var_os("BORGCHART_TEST_PUBLISH_WRITE_ERROR").as_deref() == path.file_name() {
+            return Err(io::Error::other("test file write failure"));
+        }
         file.write_all(contents)?;
         file.sync_all()?;
         match fs::hard_link(&tmp, path) {

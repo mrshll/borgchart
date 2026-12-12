@@ -111,6 +111,8 @@ brg msg read m1 --team dev-team-k3f9 --json
 
 The ack file commits the acknowledgement. If brg stops before moving the record, the inbox excludes it and the next ack finishes the move. An acknowledged reply stays in `open/` while any same-recipient message it answers remains open. Repeating an ack returns `already` for that ID. Restricted records have `ack_required: false`: an authorized ack returns `not-required` without creating an ack file. They are readable history labelled “ack not required,” not “recipient acked,” and are excluded from msg waits, unacked counts and pending-work deletion checks. The property never changes when access restrictions change. Settle ordinary unacked work before restricting a recipient. If the file was linked but its directory could not be synced, brg reports uncertain durability with the ID and owning tree. Inspect that message before retrying. If a later move fails, the ack result still reports the committed acknowledgement.
 
+If an ack fails before it commits and an earlier ack in the batch has committed, brg exits 1 with `outcome: incomplete`. JSON gives the earlier outcomes in `acked`, the failed `id`, the reason and retry advice in `message`, and the remaining IDs in `unattempted`. Text reports the same information. Follow the retry advice and rerun the same batch. If all acks were recorded and only the move failed, brg exits 0 with a warning.
+
 **Wait:** `brg msg wait [--external NAME] [--timeout SECONDS] [--full] [--json]` waits for your own inbox or the named outside recipient. Its success JSON is exactly the inbox object above.
 
 ```sh
@@ -200,6 +202,7 @@ These are separate from `brg msg send`'s codes.
 | --- | --- | --- |
 | 0 | `ok`, `committed` | Success |
 | 1 | `error` | I/O or unexpected error |
+| 1 | `incomplete` | An acknowledgement batch stopped after an earlier ack committed |
 | 1 | `uncertain` | A linked acknowledgement's directory could not be synced. Inspect the reported ID in its owning store before retrying |
 | 2 | `usage` | Bad arguments |
 | 3 | `not-configured` | No initialised message store |

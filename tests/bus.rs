@@ -1524,6 +1524,61 @@ fn an_acked_reply_waits_for_all_same_recipient_originals_and_releases_its_chain(
 }
 
 #[test]
+#[cfg(feature = "test-support")]
+fn a_batch_stopped_by_a_write_error_reports_pending_acks_and_can_be_retried() {
+    for json in [true, false] {
+        let f = Fixture::new();
+        let lead = As::Member("lead");
+        for body in ["first", "second", "third"] {
+            assert_eq!(f.publish(&As::Operator, &note("lead", body)).code, 0);
+        }
+
+        let mut args = vec!["msg", "ack", "m1", "m2", "m3"];
+        if json {
+            args.push("--json");
+        }
+        let ack = output(
+            f.command(&lead, &args)
+                .env("BORGCHART_TEST_PUBLISH_WRITE_ERROR", "m2.json")
+                .output()
+                .unwrap(),
+        );
+        assert_eq!(ids(&f.inbox(&lead, &[])), ["m2", "m3"]);
+        assert_eq!(ack.code, 1, "{:?} {}", ack.json, ack.stderr);
+        let diagnostic = if json {
+            assert_eq!(ack.json["ok"], false);
+            assert_eq!(ack.json["outcome"], "incomplete");
+            assert_eq!(ack.json["acked"], json!([{"id": "m1", "outcome": "acked"}]));
+            assert_eq!(ack.json["id"], "m2");
+            assert_eq!(ack.json["unattempted"], json!(["m3"]));
+            ack.json["message"].as_str().unwrap()
+        } else {
+            let text = ack.json.as_str().unwrap();
+            assert!(text.contains("m1: acked"), "{text}");
+            assert!(text.contains("m2") && text.contains("m3"), "{text}");
+            text
+        };
+        assert!(
+            diagnostic.contains("test file write failure"),
+            "{diagnostic}"
+        );
+        assert!(diagnostic.contains("retry"), "{diagnostic}");
+
+        let retried = f.brg(&lead, &["msg", "ack", "m1", "m2", "m3", "--json"], None);
+        assert_eq!(retried.code, 0, "{:?}", retried.json);
+        assert_eq!(
+            retried.json["acked"],
+            json!([
+                {"id": "m1", "outcome": "already"},
+                {"id": "m2", "outcome": "acked"},
+                {"id": "m3", "outcome": "acked"},
+            ])
+        );
+        assert!(ids(&f.inbox(&lead, &[])).is_empty());
+    }
+}
+
+#[test]
 fn linked_records_and_acks_report_uncertain_durability() {
     let f = Fixture::new();
     let send = output(

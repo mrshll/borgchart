@@ -32,6 +32,8 @@ impl AckOutcome {
 pub struct AckResult {
     pub outcomes: Vec<(String, AckOutcome)>,
     pub warning: Option<String>,
+    /// The failed ID and diagnostic if a batch stopped after an earlier commit.
+    pub incomplete: Option<(String, String)>,
 }
 
 /// Acknowledge records as their recipient. All IDs are checked before any
@@ -43,8 +45,12 @@ pub fn ack(bus: &Bus, caller: &Caller, ids: &[String]) -> Result<AckResult, Fail
 /// Acknowledge via the same path, leaving a busy store for the next refresh.
 pub(crate) fn try_ack(bus: &Bus, caller: &Caller, ids: &[String]) -> Result<(), Failure> {
     let result = acknowledge(bus, caller, ids, false)?;
-    if let Some(warning) = result.warning {
-        return Err(Failure::new(Code::Error, warning));
+    if let Some(message) = result
+        .incomplete
+        .map(|(_, message)| message)
+        .or(result.warning)
+    {
+        return Err(Failure::new(Code::Error, message));
     }
     Ok(())
 }
@@ -117,45 +123,40 @@ fn acknowledge(
                 })?;
                 let publication = fsx::publish_new(&bus.paths.ack(id), &bytes)
                     .map_err(|e| Failure::io("cannot write the ack", e))?;
-                Ok((ack, publication))
-            })();
-            let (ack, publication) = match operation {
-                Ok(result) => result,
-                Err(failure) if committed => {
-                    result.warning = Some(format!(
-                        "earlier acknowledgements committed; stopped at {id}: {failure}"
-                    ));
-                    return Ok(result);
+                match publication {
+                    Publication::Created => Ok((ack, None)),
+                    Publication::Exists => Err(read::damage(
+                        &bus.paths,
+                        format!(
+                            "acknowledgement for {id} appeared during publication; run brg msg integrity-check before retrying"
+                        ),
+                    )),
+                    Publication::Uncertain(error) => Ok((ack, Some(error))),
                 }
-                Err(failure) => return Err(failure),
-            };
-            match publication {
-                Publication::Created => {
+            })();
+            match operation {
+                Ok((ack, None)) => {
                     committed = true;
                     point.ack = Some(ack.clone());
                     view.acks.insert(seq, ack);
                     AckOutcome::Acked
                 }
-                Publication::Exists => {
-                    let error = read::damage(
-                        &bus.paths,
-                        format!(
-                            "acknowledgement for {id} appeared during publication; inspect before retrying"
-                        ),
-                    );
-                    if committed {
-                        result.warning =
-                            Some(format!("earlier acknowledgements committed; {error}"));
-                        return Ok(result);
-                    }
-                    return Err(error);
-                }
-                Publication::Uncertain(e) => {
+                Ok((_, Some(e))) => {
                     result.outcomes.push((id.clone(), AckOutcome::Uncertain));
                     result.warning =
                         Some(uncertain("acknowledgement of", id, owning_store(&bus), &e));
                     return Ok(result);
                 }
+                Err(failure) if committed => {
+                    let mut message =
+                        format!("earlier acknowledgements committed; stopped at {id}: {failure}");
+                    if failure.code == Code::Error {
+                        message.push_str("; fix the write error and retry the same command");
+                    }
+                    result.incomplete = Some((id.clone(), message));
+                    return Ok(result);
+                }
+                Err(failure) => return Err(failure),
             }
         };
         result.outcomes.push((id.clone(), outcome));
