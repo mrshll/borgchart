@@ -171,15 +171,19 @@ impl<'a> Screen<'a> {
     }
 
     fn wait(&self, contains: &str) -> String {
+        self.wait_for(contains, |text| text.contains(contains))
+    }
+
+    fn wait_for(&self, description: &str, matches: impl Fn(&str) -> bool) -> String {
         let deadline = std::time::Instant::now() + Duration::from_secs(12);
         loop {
             let text = self.text();
-            if text.contains(contains) {
+            if matches(&text) {
                 return text;
             }
             assert!(
                 std::time::Instant::now() < deadline,
-                "missing {contains:?}:\n{text}"
+                "missing {description:?}:\n{text}"
             );
             std::thread::sleep(Duration::from_millis(75));
         }
@@ -195,8 +199,17 @@ impl<'a> Screen<'a> {
             .unwrap();
     }
 
+    fn paste(&self, text: &str) {
+        self.call(&["set-buffer", "-b", "paste", text]);
+        self.call(&["paste-buffer", "-p", "-d", "-b", "paste", "-t", "screen:"]);
+    }
+
     fn close(&self) {
-        self.keys(&["q"]);
+        self.exit_with("q");
+    }
+
+    fn exit_with(&self, key: &str) {
+        self.keys(&[key]);
         self.env.wait_for("status to return", || {
             !self
                 .env
@@ -513,9 +526,9 @@ fn scoped_owner_map_keeps_both_trees_and_freezes_routes_with_activity() {
     }
     assert!(map.iter().any(|line| line.contains('◀')), "{wide}");
     screen.keys(&["Tab", "Tab"]);
-    screen.wait("◆ team  ● working  ○ idle  ? blocked  Space pause");
+    screen.wait("space:pause");
     screen.keys(&["Space"]);
-    screen.wait("Space resume");
+    screen.wait("space:resume");
     let incoming = roads.send(
         &child,
         &lead,
@@ -526,7 +539,7 @@ fn scoped_owner_map_keeps_both_trees_and_freezes_routes_with_activity() {
     screen.keys(&["Tab", "Tab", "Tab", "r"]);
     screen.wait("> Tree");
     screen.keys(&["Tab"]);
-    let paused = screen.wait("◆ team  ● working  ○ idle  ? blocked  Space resume");
+    let paused = screen.wait("◆ team  ● working  ○ idle  ? blocked  space:resume");
     assert!(!paused.contains("Inspect the old ramp"), "{paused}");
     screen.call(&["resize-window", "-x", "60", "-y", "24"]);
     let narrow = screen.wait("[Map]");
@@ -535,7 +548,7 @@ fn scoped_owner_map_keeps_both_trees_and_freezes_routes_with_activity() {
         "{narrow}"
     );
     screen.keys(&["Tab"]);
-    screen.wait("Space resume traffic");
+    screen.wait("space:resume");
     screen.keys(&["Space"]);
     screen.wait("Inspect the old ramp");
     screen.keys(&["BTab"]);
@@ -593,7 +606,7 @@ fn activity_pause_keeps_traffic_still_while_needs_and_tree_keep_working() {
     let screen = Screen::open(&roads.env, &roads.env.cmd(&["status", "-i"]), "60", "24");
     screen.wait("[Needs you]");
     screen.keys(&["BTab"]);
-    let active = screen.wait("Space pause traffic");
+    let active = screen.wait("space:pause");
     assert!(
         active.contains("[Activity]") && active.contains("newest first") && active.contains("UTC"),
         "{active}"
@@ -603,7 +616,7 @@ fn activity_pause_keeps_traffic_still_while_needs_and_tree_keep_working() {
         "{active}"
     );
     screen.keys(&["Space"]);
-    screen.wait("Space resume traffic");
+    screen.wait("space:resume");
     let incoming = roads.send(
         &east,
         "lead-owl",
@@ -611,7 +624,7 @@ fn activity_pause_keeps_traffic_still_while_needs_and_tree_keep_working() {
         "Inspect the old ramp?",
         &[],
     );
-    screen.keys(&["a", "r", "c", "Enter", "Down", "t"]);
+    screen.keys(&["a", "r", "R", "y", "o", "Enter", "Down", "t"]);
     let paused = screen.wait("needs you 2");
     assert!(
         paused.contains("Keep the bridge open?") && !paused.contains("Inspect the old ramp?"),
@@ -640,13 +653,13 @@ fn activity_pause_keeps_traffic_still_while_needs_and_tree_keep_working() {
     );
     screen.keys(&["BTab", "BTab"]);
     screen.wait("> Tree");
-    screen.keys(&["Space", "a", "r"]);
-    screen.wait("a fold");
+    screen.keys(&["Space", "+", "r"]);
+    screen.wait("-:fold");
     screen.keys(&["Tab", "Tab"]);
-    screen.wait("Space resume traffic");
+    screen.wait("space:resume");
     screen.keys(&["Tab"]);
     screen.wait("> Needs you");
-    screen.keys(&["Space", "Enter"]);
+    screen.keys(&["Space"]);
     screen.wait("From roads-east/lead-owl");
     assert!(screen.wait("Keep the bridge open?").contains(&request));
     screen.keys(&["a"]);
@@ -657,13 +670,13 @@ fn activity_pause_keeps_traffic_still_while_needs_and_tree_keep_working() {
     screen.call(&["resize-window", "-x", "60", "-y", "24"]);
     let narrow = screen.wait("[Activity]");
     assert!(
-        narrow.contains("Space resume traffic") && !narrow.contains("Inspect the old ramp?"),
+        narrow.contains("space:resume") && !narrow.contains("Inspect the old ramp?"),
         "{narrow}"
     );
     screen.keys(&["Space"]);
     let resumed = screen.wait("Inspect the old ramp?");
     assert!(
-        resumed.contains("Space pause traffic") && resumed.contains("Keep the bridge open?"),
+        resumed.contains("space:pause") && resumed.contains("Keep the bridge open?"),
         "{resumed}"
     );
     screen.close();
@@ -829,11 +842,11 @@ fn owner_inbox_resolves_only_same_authors_replies_and_other_callers_leave_them_u
     assert!(screen.wait("From roads-west/lead-owl").contains(&older));
     assert_eq!(roads.record(&west, &older)["acked"], false);
     screen.keys(&["Escape"]);
-    screen.wait("Enter open");
+    screen.wait("enter/space:details");
     screen.keys(&["Down", "Enter"]);
     screen.wait("From roads-east/lead-owl");
     screen.keys(&["Escape"]);
-    screen.wait("Enter open");
+    screen.wait("enter/space:details");
     roads.env.ok(&["msg", "ack", "--team", &west, &older]);
     screen.wait("needs you 2");
     screen.keys(&["a"]);
@@ -1020,36 +1033,46 @@ fn owner_console_preserves_action_target_over_resize_and_refresh() {
 
     // The older block sorts first. Attaching via the detail must use the
     // selected tree even though the other tree has a member with the same ID.
+    screen.keys(&["y"]);
+    screen.wait("clipboard copy requested");
+    assert_eq!(
+        screen.call(&["show-buffer"]),
+        "brg attach roads-west/crew-oak"
+    );
     screen.keys(&["Enter"]);
     screen.wait("brg attach roads-west/crew-oak");
-    screen.keys(&["c"]);
+    screen.keys(&["y"]);
     screen.wait("clipboard copy requested");
     assert_eq!(
         screen.call(&["show-buffer"]),
         "brg attach roads-west/crew-oak"
     );
     screen.keys(&["Escape"]);
-    screen.wait("Enter open");
+    screen.wait("enter/space:details");
     screen.keys(&["Down", "Enter"]);
     screen.wait("After the night test.");
-    screen.keys(&["c"]);
+    screen.keys(&["y"]);
     screen.wait("clipboard copy requested");
     assert_eq!(
         screen.call(&["show-buffer"]),
         "Close north tunnel?\nAfter the night test."
     );
+    screen.keys(&["R"]);
+    screen.wait("To roads-west/lead-owl");
+    screen.keys(&["Escape"]);
+    screen.wait("After the night test.");
     screen.call(&["resize-window", "-x", "60", "-y", "24"]);
     screen.wait("[Needs you]");
     screen.keys(&["Escape"]);
-    screen.wait("Enter open");
+    screen.wait("enter/space:details");
     screen.keys(&["BTab", "BTab", "BTab"]);
     let narrow = screen.wait("Needs you │ [Tree]");
     assert!(
         narrow.contains("needs you 3") && !narrow.contains("Close north tunnel?"),
         "{narrow}"
     );
-    screen.keys(&["a"]);
-    screen.wait("a fold");
+    screen.keys(&["="]);
+    screen.wait("-:fold");
     screen.keys(&["BTab"]);
     let narrow = screen.wait("[Needs you] │ Tree");
     assert!(
@@ -1057,23 +1080,39 @@ fn owner_console_preserves_action_target_over_resize_and_refresh() {
         "{narrow}"
     );
 
-    screen.keys(&["r", "q", "Escape"]);
-    screen.wait("Enter open");
-    assert_eq!(roads.env.row(&west, "lead")["unacked"], 0);
+    screen.keys(&["y"]);
+    screen.wait("clipboard copy requested");
+    assert_eq!(
+        screen.call(&["show-buffer"]),
+        "Close north tunnel?\nAfter the night test."
+    );
     screen.keys(&["r"]);
+    screen.wait_for("refresh returns to the Needs list", |text| {
+        text.contains("enter/space:details") && !text.contains("clipboard copy requested")
+    });
+    assert_eq!(roads.env.row(&west, "lead")["unacked"], 0);
+
+    screen.keys(&["R", "q", "y", "o", "R", "Space"]);
+    screen.wait("qyoR ▏");
+    screen.keys(&["Escape"]);
+    screen.wait("enter/space:details");
+    assert_eq!(roads.env.row(&west, "lead")["unacked"], 0);
+    screen.keys(&["R"]);
     screen.wait("To roads-west/lead-owl");
     roads.env.ok(&["msg", "ack", "--team", &west, &original]);
     screen.wait("needs you 2");
     screen.call(&["resize-window", "-x", "120", "-y", "36"]);
     screen.wait("To roads-west/lead-owl");
-    screen.call(&["send-keys", "-t", "screen:", "-l", "Close after inspection"]);
+    screen.paste("Close after inspection\ny R q o");
+    screen.wait("y R q o▏");
+    assert_eq!(roads.env.row(&west, "lead")["unacked"], 0);
     screen.keys(&["Enter"]);
     screen.wait("m2");
     let reply = roads.record(&west, "m2");
     assert_eq!(reply["to"], "roads-west/lead-owl", "{reply}");
     assert_eq!(reply["from"], "external:owner", "{reply}");
     assert_eq!(reply["reply_to"], serde_json::json!([original]), "{reply}");
-    assert_eq!(reply["body"], "Close after inspection", "{reply}");
+    assert_eq!(reply["body"], "Close after inspection\ny R q o", "{reply}");
     assert_eq!(roads.env.row(&west, "lead")["unacked"], 1);
     assert_eq!(roads.env.row(&east, "lead")["unacked"], 0);
 
@@ -1107,6 +1146,72 @@ fn owner_console_preserves_action_target_over_resize_and_refresh() {
     screen.wait("is no longer at that prompt");
     assert!(roads.env.tmux(&["list-clients"]).is_empty());
     screen.keys(&["Escape"]);
+    screen.close();
+}
+
+#[test]
+fn tree_pages_include_wrapped_blocks_and_keep_selection_when_quiet_rows_fold() {
+    let roads = Roads::new();
+    let template = roads.env.path("templates/roads/template.yaml");
+    let mut roles = fs::read_to_string(&template).unwrap();
+    for index in 0..24 {
+        roles.push_str(&format!(
+            "  parked-{index:02}: {{prompt: scout.md, start: false}}\n"
+        ));
+    }
+    fs::write(template, roles).unwrap();
+    let tree = roads.create("west");
+    roads.env.write("home/fake-agent/codex-trust", "");
+    roads
+        .env
+        .ok(&["create", &format!("{tree}/crew"), "--name", "oak"]);
+    roads.env.wait_for("crew to reach folder trust", || {
+        roads.env.state_of(&tree, "crew") == "blocked"
+    });
+    let screen = Screen::open(
+        &roads.env,
+        &roads.env.cmd(&["status", &tree, "-i"]),
+        "60",
+        "20",
+    );
+    screen.wait("[Needs you]");
+    screen.keys(&["Tab"]);
+    screen.wait("[Tree]");
+    screen.keys(&["=", "+", "g"]);
+    let first_page = screen.wait_for("expanded tree at the first row", |text| {
+        text.contains("│> ") && text.contains("parked-00")
+    });
+    assert!(first_page.contains("brg attach"), "{first_page}");
+    let last_visible = first_page
+        .lines()
+        .filter_map(|line| {
+            line.split_whitespace()
+                .find(|word| word.starts_with("parked-"))
+        })
+        .next_back()
+        .unwrap()
+        .to_owned();
+    let selected = |name: &str| {
+        screen.wait_for(name, |text| {
+            text.lines()
+                .any(|line| line.starts_with("│> ") && line.contains(name))
+        })
+    };
+    screen.keys(&["PageDown"]);
+    selected(&last_visible);
+    screen.keys(&["PageUp"]);
+    selected("lead-owl");
+    screen.keys(&["G"]);
+    selected("scout");
+    screen.call(&["resize-window", "-x", "120", "-y", "36"]);
+    screen.wait("> Tree");
+    selected("scout");
+    screen.keys(&["g", "Down"]);
+    selected("crew-oak");
+    screen.keys(&["-", "-"]);
+    let folded = screen.wait("+/=:expand");
+    assert!(!folded.contains("parked-"), "{folded}");
+    selected("crew-oak");
     screen.close();
 }
 

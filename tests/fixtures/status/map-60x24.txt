@@ -20,5 +20,5 @@ Needs you │ Tree │ [Map] │ Activity
 │                                                          │
 │                                                          │
 ╰──────────────────────────────────────────────────────────╯
-◆ team  ● working  ○ idle  ? blocked  Space pause
-Tab next pane · Shift-Tab previous · q quit
+◆ team  ● working  ○ idle  ? blocked  space:pause
+tab/shift-tab:pane  q:quit

@@ -261,7 +261,7 @@ pub(super) fn open_browser(target: &Target) -> String {
     if Gh::new().is_ok_and(|gh| gh.host == target.host && gh.browse(target)) {
         "Opened PR in browser".into()
     } else {
-        "Cannot open PR in browser. Copy its link with c".into()
+        "Cannot open PR in browser. Copy its link with y".into()
     }
 }
 

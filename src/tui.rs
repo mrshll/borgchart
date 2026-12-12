@@ -710,7 +710,7 @@ fn draw_tree(
     colour: bool,
     spin: Option<usize>,
     focused: bool,
-) {
+) -> usize {
     // The same tree and columns as `brg status`, each team's tree its own.
     let prefixes: Vec<BTreeMap<String, String>> = sections
         .iter()
@@ -941,10 +941,12 @@ fn draw_tree(
     }
     let offset = table_state.offset();
     let mut y = inner.y;
+    let mut visible = 0;
     for (i, &(s, r)) in lines.iter().enumerate().skip(offset) {
-        if y >= inner.bottom() {
+        if y >= inner.bottom() || inner.width == 0 {
             break;
         }
+        visible += 1;
         let selected = table_state.selected() == Some(i);
         let row_y = y;
         y = y.saturating_add(1 + continuations[i].len() as u16);
@@ -991,6 +993,7 @@ fn draw_tree(
             Rect::new(x, row_y, inner.right().saturating_sub(x), 1),
         );
     }
+    visible
 }
 
 /// Refresh the global panes before scoping the Tree pane.
@@ -1118,12 +1121,18 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
         }
         let lines = entries(&sections, headers);
         // The list can shrink on a refresh.
-        if table_state.selected().is_some_and(|s| s >= lines.len()) {
+        if owner_mode {
+            table_state.select(
+                (!lines.is_empty())
+                    .then(|| table_state.selected().unwrap_or(0).min(lines.len() - 1)),
+            );
+        } else if table_state.selected().is_some_and(|s| s >= lines.len()) {
             table_state.select(Some(lines.len().saturating_sub(1)));
         }
         let note = (headers && sections.is_empty()).then(address::known);
         let map_step = Instant::now();
         let mut map_timeout = None;
+        let mut tree_page = 0;
         if let Err(e) = terminal.draw(|f| {
             if let Some(owner) = &mut owner {
                 let rows: Vec<_> = sections.iter().flat_map(|s| s.rows.clone()).collect();
@@ -1140,7 +1149,7 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
                     } else {
                         &mut unfocused
                     };
-                    draw_tree(
+                    tree_page = draw_tree(
                         f,
                         area,
                         &title,
@@ -1202,6 +1211,17 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
                     continue;
                 }
                 console::Input::Tree => None,
+                console::Input::MoveTree(movement) => {
+                    if let Some(selected) = table_state.selected() {
+                        table_state.select(Some(movement.target(
+                            selected,
+                            lines.len().saturating_sub(1),
+                            tree_page,
+                        )));
+                    }
+                    message.clear();
+                    continue;
+                }
                 console::Input::Attach(blocked) => match blocked.target() {
                     Ok(inst) => Some((inst, blocked.member)),
                     Err(e) => {
@@ -1232,9 +1252,17 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
                 KeyCode::Char('k') | KeyCode::Up => {
                     table_state.select(Some(selected.saturating_sub(1)))
                 }
-                KeyCode::Char('a') => {
+                KeyCode::Char('a') if !owner_mode => {
                     all = !all;
                     reload(one, all, headers, &mut sections, &mut table_state);
+                    message.clear();
+                }
+                KeyCode::Char('-' | '+' | '=') if owner_mode => {
+                    let show_all = key.code != KeyCode::Char('-');
+                    if all != show_all {
+                        all = show_all;
+                        reload(one, all, headers, &mut sections, &mut table_state);
+                    }
                     message.clear();
                 }
                 KeyCode::Char('r') => {
@@ -1246,6 +1274,9 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
                     message.clear();
                 }
                 KeyCode::Enter => {
+                    if owner_mode && tree_page == 0 {
+                        continue 'interactive;
+                    }
                     let Some(&(s, r)) = lines.get(selected) else {
                         continue 'interactive;
                     };

@@ -66,14 +66,14 @@ fn a_refreshed_head_keeps_the_selected_review_and_invalidates_its_confirmation()
     let other = review("roads/tunnels", "Inspect east ramp");
     publish(&mut console, vec![original.clone(), other.clone()], false);
     show_confirmation(&mut console, &original);
-    assert!(render(&mut console, size, "").contains("y confirm merge"));
+    assert!(render(&mut console, size, "").contains("y:merge"));
 
     let mut changed = original.clone();
     changed.head = "99cd413a699767f1e37719fea9150e31788b8afe".into();
     publish(&mut console, vec![other, changed.clone()], false);
     let text = render(&mut console, size, "");
     assert!(
-        text.contains("PR changed") && !text.contains("y confirm merge"),
+        text.contains("PR changed") && !text.contains("y:merge"),
         "{text}"
     );
     assert!(
@@ -117,7 +117,7 @@ fn a_complete_refresh_removes_the_incomplete_notice_and_preserves_action_feedbac
         let text = render(&mut console, size, "");
         assert!(!text.contains("reviews may be missing"), "{text}");
         assert!(
-            text.contains("Repair west pier") && text.contains("Tab next pane"),
+            text.contains("Repair west pier") && text.contains("tab/shift-tab:pane"),
             "{text}"
         );
     }

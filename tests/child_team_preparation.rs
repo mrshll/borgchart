@@ -731,7 +731,8 @@ fn nested_status_screens_keep_healthy_members_visible_when_a_child_team_becomes_
             });
             keys(&["C-b", "d"]);
             env.wait_for("detach to nested status", || {
-                env.tmux(&["list-clients"]).trim().is_empty() && screen().contains("Enter attach")
+                env.tmux(&["list-clients"]).trim().is_empty()
+                    && screen().contains(&format!("back from {lead}"))
             });
             keys(&["q"]);
         }

@@ -148,13 +148,16 @@ messages, members observed blocked for at least two minutes across all trees,
 and [GitHub pull requests ready for your review](cli.md#owner-console-reviews).
 Tab and Shift-Tab cycle through Needs you, Tree,
 [Map](cli.md#owner-console-map) and [Activity](cli.md#owner-console-activity).
-A named team limits only the Tree pane. In Needs you, j/k or the arrow keys
-move, Enter opens the selected need, and Escape returns. Use a to acknowledge a message, r to
-compose a reply to its author, or t to attach to a blocked member. Enter
-sends a reply and Escape cancels it. Detach with the tmux prefix, then d.
+A named team limits only the Tree pane. In Needs you, Enter or Space shows
+details for the selected need. Esc or q returns from details, and Esc in the
+list selects the first need. From the list or details, press a to acknowledge
+a message, R to compose a reply to its author, or t to attach to a blocked
+member. Enter sends a reply and Esc cancels it. Detach with the tmux prefix,
+then d. Press r to refresh from the list or details.
 
-Use c to copy the message text, attach command or pull request link. The terminal must allow
-OSC 52 clipboard writes. This works over SSH. If running inside tmux, enable
+Use y to copy the full message text, attach command or pull request link
+from the list or details. The terminal must allow OSC 52 clipboard writes.
+This works over SSH. If running inside tmux, enable
 `set -s set-clipboard on` and use a terminal with OSC 52 support.
 
 The root lead sends an owner request with

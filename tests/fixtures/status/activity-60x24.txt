@@ -20,5 +20,5 @@ Needs you │ Tree │ Map │ [Activity]
 │                                                          │
 │                                                          │
 ╰──────────────────────────────────────────────────────────╯
-Space pause traffic · newest first · UTC
-Tab next pane · Shift-Tab previous · q quit
+space:pause  newest first · UTC
+tab/shift-tab:pane  q:quit
