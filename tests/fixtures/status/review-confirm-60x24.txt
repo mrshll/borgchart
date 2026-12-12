@@ -20,5 +20,5 @@ borgchart    needs you 2  nothing running
 │                                                          │
 │                                                          │
 ╰──────────────────────────────────────────────────────────╯
-y confirm merge · n or Esc cancel
-Tab next pane · Shift-Tab previous · q quit
+y:merge
+n/esc/q:cancel

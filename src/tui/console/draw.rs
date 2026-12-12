@@ -12,7 +12,11 @@ use crate::runtime;
 use crate::tree::Tone;
 
 use super::{Confirmation, Console, Modal, Need, Pane};
-use crate::tui::{all_hint, safe_chars, summary_line, tone_style};
+use crate::tui::{safe_chars, summary_line, tone_style};
+
+const PAGE_KEYS: &str = "g/G  pgup/dn  ^u/^d";
+const SWITCH_KEYS: &str = "tab/shift-tab:switch";
+const PANE_KEYS: &str = "tab/shift-tab:switch  q:quit";
 
 impl Console {
     pub(in crate::tui) fn draw(
@@ -78,7 +82,7 @@ impl Console {
             self.draw_activity(frame, activity, colour);
         }
         if let Some(modal) = &mut self.modal {
-            draw_modal(frame, left, modal, colour);
+            (self.detail_page, self.detail_last) = draw_modal(frame, left, modal, colour);
         }
 
         let mut summary = summary_line(rows, colour);
@@ -120,52 +124,87 @@ impl Console {
         } else {
             "pause"
         };
-        let keys = match &self.modal {
-            Some(Modal::Reply(..)) => "Enter send · Esc cancel".into(),
+        let movement = || {
+            let full = format!("j/k:move  {PAGE_KEYS}  {PANE_KEYS}");
+            if full.len() <= usize::from(footer.width) {
+                full
+            } else {
+                format!("j/k:move  {PAGE_KEYS}  tab:switch  q:quit")
+            }
+        };
+        let (keys, more) = match &self.modal {
+            Some(Modal::Reply(..)) => ("enter:send  esc:cancel".into(), String::new()),
             Some(Modal::Merge(confirmation)) => {
-                if confirmation.stale {
-                    "PR changed · n or Esc back".into()
+                let scope = if confirmation.stale {
+                    "PR changed"
                 } else if confirmation.drawn_at.is_some() {
-                    "y confirm merge · n or Esc cancel".into()
+                    "y:merge"
                 } else {
-                    "Widen or enlarge to confirm · n or Esc cancel".into()
-                }
-            }
-            Some(Modal::Detail(need, _)) => {
-                let browser = if matches!(need, Need::Review(_)) {
-                    "b browser · "
-                } else {
-                    ""
+                    "Widen or enlarge to confirm"
                 };
-                format!("j/k scroll · Esc back · {browser}{}", action_hint(need))
+                (scope.into(), "n/esc/q:cancel".into())
             }
-            None if self.focus == Pane::Tree => format!(
-                "j/k move · Enter attach/expand · {} · r refresh",
-                all_hint(all)
+            Some(Modal::Detail(..)) if self.detail_page == 0 => {
+                ("esc/q:back  r:refresh".into(), SWITCH_KEYS.into())
+            }
+            Some(Modal::Detail(need, _)) => (
+                format!(
+                    "esc/q:back  {}  r:refresh{}",
+                    action_hint(need),
+                    if matches!(need, Need::Blocked(_)) {
+                        "  prefix+d:detach"
+                    } else {
+                        ""
+                    }
+                ),
+                if self.detail_last > 0 {
+                    format!("j/k:scroll  {PAGE_KEYS}  {SWITCH_KEYS}")
+                } else {
+                    SWITCH_KEYS.into()
+                },
             ),
-            None if self.focus == Pane::Map => {
-                format!("◆ team  ● working  ○ idle  ? blocked  Space {traffic_action}")
+            None if self.focus == Pane::Tree => {
+                let fold = if all { "-:fold" } else { "+/=:expand" };
+                (
+                    format!("enter:attach/expand  {fold}  r:refresh  prefix+d:detach"),
+                    movement(),
+                )
             }
-            None if self.focus == Pane::Activity => {
-                format!("Space {traffic_action} traffic · newest first · UTC")
-            }
-            None => self.selected().map_or_else(String::new, |need| {
-                format!("j/k move · Enter open · {}", action_hint(need))
-            }),
+            None if self.focus == Pane::Map => (
+                format!("◆ team  ● working  ○ idle  ? blocked  space:{traffic_action}"),
+                PANE_KEYS.into(),
+            ),
+            None if self.focus == Pane::Activity => (
+                format!("space:{traffic_action}  newest first · UTC"),
+                PANE_KEYS.into(),
+            ),
+            None => self.selected().filter(|_| self.needs_page > 0).map_or_else(
+                || ("r:refresh".into(), PANE_KEYS.into()),
+                |need| {
+                    (
+                        format!(
+                            "enter:details  {}  r:refresh{}",
+                            action_hint(need),
+                            if matches!(need, Need::Blocked(_)) {
+                                "  prefix+d:detach"
+                            } else {
+                                ""
+                            }
+                        ),
+                        movement(),
+                    )
+                },
+            ),
         };
         let second = if !notice.is_empty() {
             safe(notice).lines().next().unwrap_or_default().to_owned()
-        } else if matches!(self.modal, Some(Modal::Reply(..))) {
-            String::new()
-        } else if !wide && !self.needs.unavailable.is_empty() {
+        } else if self.modal.is_none() && !wide && !self.needs.unavailable.is_empty() {
             format!(
-                "Tab pane · q quit · Inbox unavailable: {}",
+                "{PANE_KEYS}  Inbox unavailable: {}",
                 self.needs.unavailable.join(", ")
             )
-        } else if self.focus == Pane::Tree {
-            "Tab/Shift-Tab pane · q quit · detach prefix then d".into()
         } else {
-            "Tab next pane · Shift-Tab previous · q quit".into()
+            more
         };
         frame.render_widget(
             Paragraph::new(vec![Line::raw(keys), Line::raw(second)]),
@@ -177,6 +216,7 @@ impl Console {
     fn draw_needs(&mut self, frame: &mut Frame, area: Rect, wide: bool, colour: bool) {
         let block = panel("Needs you", self.focus == Pane::Needs, colour);
         let mut inner = block.inner(area);
+        self.needs_page = 0;
         frame.render_widget(block, area);
         if let Some(notice) = self.reviews.notice
             && !inner.is_empty()
@@ -197,12 +237,14 @@ impl Console {
         }
         let height = if wide { 1 } else { 2 };
         let visible = usize::from(inner.height.saturating_sub(1) / height);
-        if visible == 0 {
+        if visible == 0 || inner.width == 0 {
             return;
         }
+        self.needs_page = visible;
         self.offset = self
             .offset
             .min(self.selected)
+            .min(self.needs.items.len().saturating_sub(visible))
             .max((self.selected + 1).saturating_sub(visible));
         let widths = [
             Constraint::Length(6),
@@ -346,13 +388,13 @@ fn row(frame: &mut Frame, area: Rect, widths: [Constraint; 4], cells: [String; 4
 
 fn action_hint(need: &Need) -> &'static str {
     match need {
-        Need::Message(_) => "a ack · r reply · c copy",
-        Need::Blocked(_) => "t attach · c copy",
-        Need::Review(_) => "m merge · c copy",
+        Need::Message(_) => "e:done  R:reply  y:copy",
+        Need::Blocked(_) => "t:attach  y:copy",
+        Need::Review(_) => "o:open  y:copy  m:merge",
     }
 }
 
-fn draw_modal(frame: &mut Frame, area: Rect, modal: &mut Modal, colour: bool) {
+fn draw_modal(frame: &mut Frame, area: Rect, modal: &mut Modal, colour: bool) -> (usize, usize) {
     frame.render_widget(Clear, area);
     let (title, text, scroll) = match modal {
         Modal::Detail(Need::Message(m), scroll) => (
@@ -402,17 +444,18 @@ fn draw_modal(frame: &mut Frame, area: Rect, modal: &mut Modal, colour: bool) {
         ),
         Modal::Merge(confirmation) => {
             draw_confirmation(frame, area, confirmation, colour);
-            return;
+            return (0, 0);
         }
     };
     let panel = panel(title, true, colour);
     let inner = panel.inner(area);
     frame.render_widget(panel, area);
+    if inner.is_empty() {
+        return (0, 0);
+    }
     let lines = wrap(&text, usize::from(inner.width));
-    let limit = lines
-        .len()
-        .saturating_sub(usize::from(inner.height))
-        .min(usize::from(u16::MAX)) as u16;
+    let height = usize::from(inner.height);
+    let limit = lines.len().saturating_sub(height);
     let offset = match scroll {
         Some(scroll) => {
             *scroll = (*scroll).min(limit);
@@ -420,7 +463,9 @@ fn draw_modal(frame: &mut Frame, area: Rect, modal: &mut Modal, colour: bool) {
         }
         None => limit,
     };
-    frame.render_widget(Paragraph::new(lines).scroll((offset, 0)), inner);
+    let visible: Vec<_> = lines.into_iter().skip(offset).take(height).collect();
+    frame.render_widget(Paragraph::new(visible), inner);
+    (height, limit)
 }
 
 fn draw_confirmation(frame: &mut Frame, area: Rect, confirmation: &mut Confirmation, colour: bool) {
@@ -571,6 +616,7 @@ mod tests {
             true,
         );
         let mut terminal = Terminal::new(TestBackend::new(120, 36)).unwrap();
+        let lines = crate::tui::entries(&sections, true);
         let render = |terminal: &mut Terminal<TestBackend>, console: &mut Console| {
             paint(terminal, |frame| {
                 console.draw(frame, &rows, false, "", true, |f, area, focused| {
@@ -579,7 +625,7 @@ mod tests {
                         area,
                         "Tree",
                         &sections,
-                        true,
+                        &lines,
                         &mut TableState::default(),
                         None,
                         true,

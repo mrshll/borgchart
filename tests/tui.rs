@@ -215,16 +215,12 @@ fn status_i_attaches_detaches_and_quits() {
 
     let folded = || {
         let s = screen();
-        s.contains("└─ ▸ 1 stopped")
-            && s.contains("a show all")
-            && !s.contains("scout")
-            && !s.contains("spare-parked")
+        s.contains("└─ ▸ 1 stopped") && !s.contains("scout") && !s.contains("spare-parked")
     };
     let expanded = || {
         let s = screen();
-        s.contains("a fold")
-            && s.lines()
-                .any(|l| l.contains("scout") && l.contains("not created"))
+        s.lines()
+            .any(|l| l.contains("scout") && l.contains("not created"))
             && s.lines()
                 .any(|l| l.contains("spare-parked") && l.contains("stopped"))
             && !s.contains("▸ 1 stopped")
@@ -244,13 +240,13 @@ fn status_i_attaches_detaches_and_quits() {
         || selected().contains("watcher"),
         dump,
     );
-    tmux(&private, &outer, &["send-keys", "-t", "=o:", "a"]);
+    tmux(&private, &outer, &["send-keys", "-t", "=o:", "+"]);
     wait("the hidden role and stopped member shown", expanded, dump);
     // The 2 s refresh keeps it.
     std::thread::sleep(Duration::from_millis(2500));
     assert!(expanded(), "{}", dump());
     assert!(selected().contains("watcher"), "{}", dump());
-    tmux(&private, &outer, &["send-keys", "-t", "=o:", "a"]);
+    tmux(&private, &outer, &["send-keys", "-t", "=o:", "-"]);
     wait(
         "the role hidden and the stopped member folded",
         folded,
@@ -921,7 +917,7 @@ fn watch_tabs(all: bool) {
 
 #[test]
 fn status_i_clears_old_output_when_alternate_screen_is_disabled() {
-    clears_old_output("-i", "q quit");
+    clears_old_output("-i", "[Needs you]");
 }
 
 #[test]

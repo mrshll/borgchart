@@ -32,5 +32,5 @@ borgchart    needs you 2  nothing running
 │                                                                  ││                                                  │
 │                                                                  ││                                                  │
 ╰──────────────────────────────────────────────────────────────────╯╰──────────────────────────────────────────────────╯
-j/k move · Enter open · m merge · c copy
-Tab next pane · Shift-Tab previous · q quit
+enter:details  o:open  y:copy  m:merge  r:refresh
+j/k:move  g/G  pgup/dn  ^u/^d  tab/shift-tab:switch  q:quit
