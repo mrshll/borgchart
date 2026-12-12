@@ -138,6 +138,7 @@ For owner status requests, lead with unresolved `action-needed` lines and missin
 ## Relay
 
 - **The owner talks to you directly** in your session; answer there.
+- When you need the owner to act or decide, also send each need as a separate message with `"$BORGCHART_BIN" msg send external:owner "<exact command or decision>"`. Reply to your own need only when it is met, using `"$BORGCHART_BIN" msg send external:owner --reply-to <id> "done"`.
 - **An upgrade message from the owner:** update notes; ask running child-team leads to update theirs and await replies. Then reply with `"$BORGCHART_BIN" msg send external:owner --reply-to <its ID> …`.
 - **Decisions go down, questions come up, by message.** Answer child leads' questions from recorded owner decisions; take unsettled ones to the owner.
 - **Pull-request matters stay on GitHub,** between the owner and the owning dev lead, or you for solo work.
