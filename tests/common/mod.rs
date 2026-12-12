@@ -352,10 +352,10 @@ rm -rf -- "$dir"
     /// tmux's global options up to the command (`capture-pane -S -20` names
     /// no socket) and allows only `-L name`, `-S path`, `-f file` and `-C`,
     /// each a separate argument: any other would need a full option parser
-    /// to tell what follows it. Four exact vendor read queries without a
+    /// to tell what follows it. Five exact vendor read queries without a
     /// socket flag may use a verified private `$TMUX` socket, pinned with
-    /// `-S`; all other socketless calls are refused. A refusal exits 2 and adds a line to
-    /// the directory's refusal record.
+    /// `-S`. All other socketless calls are refused. A refusal exits 2 and
+    /// adds a line to the directory's refusal record.
     fn write_guard(&self) {
         let canon = self.path.to_str().unwrap();
         let literal = self.dir.path().to_str().unwrap();
@@ -431,6 +431,7 @@ if [ -z "$server" ]; then
     case $target in *[!0-9]*) refuse "socketless target" ;; esac
     case $5 in
       '#{{session_name}}:#{{window_id}}.#{{pane_id}}'|'#{{client_termtype}}	#{{allow-passthrough}}	#{{focus-events}}	#{{pane_top}}	#{{pane_left}}	#{{status}}	#{{status-position}}	#{{window_bigger}}') query=1 ;;
+      '#{{client_termtype}}	#{{allow-passthrough}}	#{{focus-events}}	#{{pane_top}}	#{{pane_left}}	#{{status}}	#{{status-position}}	#{{window_bigger}}	#{{client_control_mode}}') query=1 ;;
     esac
   fi
   [ -n "$query" ] || refuse "no -L or -S; not an exact vendor read query"

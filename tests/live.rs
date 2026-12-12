@@ -24,7 +24,7 @@
 //! under the system temp directory. No tool approval is ever answered: one
 //! that appears ends its case BLOCKED.
 //!
-//! The separate cold seating probe uses Codex `gpt-6.2-astra medium` and a
+//! The separate cold seating probe uses Codex `gpt-6.3-astra medium` and a
 //! real `brg-seat route` quota/app-server call. It requires that model and
 //! an existing `$HOME/.local/state`, where it creates and removes a private
 //! temporary cache. Its evidence is separate from the matrix.
@@ -214,6 +214,8 @@ fn private_socketless_vendor_reads_remain_isolated() {
         }
         cmd.args(args).output().unwrap()
     };
+    let claude_format = "#{client_termtype}\t#{allow-passthrough}\t#{focus-events}\t#{pane_top}\t#{pane_left}\t#{status}\t#{status-position}\t#{window_bigger}\t#{client_control_mode}";
+    let claude_read = ["display-message", "-p", "-t", "%0", claude_format];
     for args in [
         vec!["show", "-Av", "mouse"],
         vec!["show", "-gv", "focus-events"],
@@ -276,6 +278,9 @@ fn private_socketless_vendor_reads_remain_isolated() {
         );
         private.clear_refused();
     }
+    assert_eq!(query(Some(&outside), &claude_read).status.code(), Some(2));
+    private.clear_refused();
+    let extra_field = format!("{claude_format}\t#{{pane_id}}");
     for args in [
         vec!["kill-server"],
         vec!["show", "-Av", "mouse", ";", "kill-server"],
@@ -294,6 +299,7 @@ fn private_socketless_vendor_reads_remain_isolated() {
             "#{session_name}:#{window_id}.#{pane_id}",
         ],
         vec!["-f", "/dev/null", "show", "-Av", "mouse"],
+        vec!["display-message", "-p", "-t", "%0", &extra_field],
     ] {
         assert_eq!(
             query(Some(&tmux_env), &args).status.code(),
@@ -317,6 +323,12 @@ fn private_socketless_vendor_reads_remain_isolated() {
             .status()
             .unwrap()
             .success()
+    );
+    let out = query(Some(&tmux_env), &claude_read);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
     );
 }
 
