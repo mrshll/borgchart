@@ -145,9 +145,10 @@ Delete needs `--force` for unacked messages to the team's kept members, unacked 
 
 Outside a team, `brg status -i` opens **Needs you**. It shows unacked owner
 messages and members observed blocked for at least two minutes across all
-trees. Tab and Shift-Tab switch between Needs you and Tree. A named team limits
-the Tree pane. In Needs you, j/k or the arrow keys move, Enter opens the
-selected need, and Escape returns. Use a to acknowledge a message, r to
+trees. Tab and Shift-Tab cycle through Needs you, Tree and
+[Activity](cli.md#owner-console-activity). A named team limits only the Tree
+pane. In Needs you, j/k or the arrow keys move, Enter opens the selected need,
+and Escape returns. Use a to acknowledge a message, r to
 compose a reply to its author, or t to attach to a blocked member. Enter
 sends a reply and Escape cancels it. Detach with the tmux prefix, then d.
 

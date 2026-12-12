@@ -92,14 +92,8 @@ impl Traffic {
             label(&self.from, label_width),
             label(&self.to, label_width),
         );
-        line.push_span(Span::styled(
-            route,
-            if newest {
-                tone_style(Tone::Team, colour)
-            } else {
-                Style::default()
-            },
-        ));
+        let route_tone = if newest { Tone::Team } else { Tone::Busy };
+        line.push_span(Span::styled(route, tone_style(route_tone, colour)));
         if width.saturating_sub(line.width()) > 2 {
             line.push_span(Span::raw("  "));
             line.push_span(Span::styled(

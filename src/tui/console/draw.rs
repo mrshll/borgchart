@@ -533,7 +533,11 @@ mod tests {
             from: "roads-west/span-east/crew-ash".into(),
             to: "roads-west/lead-owl".into(),
             reply_to: Vec::new(),
-            body: "Pier\tA\r\n橋\u{2028}B\u{001b}\u{0085}\u{202e}C".to_owned() + &"橋".repeat(500),
+            // The ASCII byte beyond the visible preview puts byte 1024 inside a wide character.
+            body: "Pier\tA\r\n橋\u{2028}B\u{001b}\u{0085}\u{202e}C".to_owned()
+                + &"橋".repeat(50)
+                + "."
+                + &"橋".repeat(450),
         };
         console.activity.record("roads-west", &record);
         console.activity.record(
@@ -581,5 +585,53 @@ mod tests {
                 assert!(!rows[5].contains("橋"), "{screen}");
             }
         }
+    }
+
+    #[test]
+    fn activity_keeps_the_64_newest_publications_across_trees() {
+        let mut console = Console {
+            focus: Pane::Activity,
+            ..Console::default()
+        };
+        let midnight = parse_utc("2026-01-01T00:00:00Z").unwrap();
+        // Fill the history before publishing times on both sides of its cutoff.
+        for (index, second) in (3..67).rev().chain([0, 1, 2, 69, 68, 67]).enumerate() {
+            let direction = if second % 2 == 0 { "east" } else { "west" };
+            let tree = format!("roads-{direction}");
+            let seq = (index / 2 + 1) as u64;
+            console.activity.record(
+                &tree,
+                &Record {
+                    ack_required: true,
+                    schema: SCHEMA,
+                    id: format!("m{seq}"),
+                    seq,
+                    at: format_utc(midnight + Duration::from_secs(second)),
+                    from: format!("{tree}/crew-{direction}"),
+                    to: format!("{tree}/lead-owl"),
+                    reply_to: Vec::new(),
+                    body: format!("Pier survey {second:02}"),
+                },
+            );
+        }
+
+        let mut terminal = Terminal::new(TestBackend::new(90, 80)).unwrap();
+        let screen = paint(&mut terminal, |frame| {
+            console.draw(frame, &[], false, "", false, |_, _, _| {
+                panic!("Tree is hidden")
+            });
+        });
+        let traffic: Vec<_> = screen.lines().filter(|row| row.contains(" → ")).collect();
+        assert_eq!(traffic.len(), 64);
+        assert!(
+            traffic[0].contains("00:01:09 crew-west → lead-owl  Pier survey 69"),
+            "newest row: {}",
+            traffic[0]
+        );
+        assert!(
+            traffic[63].contains("00:00:06 crew-east → lead-owl  Pier survey 06"),
+            "oldest row: {}",
+            traffic[63]
+        );
     }
 }

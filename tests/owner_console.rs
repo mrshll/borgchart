@@ -569,13 +569,18 @@ fn owner_inbox_resolves_only_same_authors_replies_and_other_callers_leave_them_u
         rendered.contains("Inbox unavailable: roads-closed"),
         "{rendered}"
     );
-    let west_at = rendered.find("Close north tunnel?").unwrap();
-    let east_at = rendered.find("Inspect east pier?").unwrap();
+    let needs = rendered
+        .lines()
+        .skip(2)
+        .take(10)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let west_at = needs.find("Close north tunnel?").unwrap();
+    let east_at = needs.find("Inspect east pier?").unwrap();
     assert!(
-        west_at < east_at && rendered.contains("Different author"),
+        west_at < east_at && needs.contains("Different author"),
         "{rendered}"
     );
-    let needs = rendered.lines().take(12).collect::<Vec<_>>().join("\n");
     assert!(
         !needs.contains("Closed last week") && !needs.contains("Other inbox"),
         "{rendered}"
