@@ -159,6 +159,13 @@ fn missing_ps_during_a_pane_read_keeps_other_trees_fresh() {
     env.write("unavailable-panes", "");
     roads.send(&west, "lead-owl", "external:owner", "Survey the pier?", &[]);
     screen.keys(&["r"]);
+    let tree = screen.wait("Survey the pier?");
+    assert!(
+        tree.lines()
+            .any(|row| row.contains("lead-owl") && row.contains("idle")),
+        "{tree}"
+    );
+    screen.show_needs();
     let fresh = screen.wait_for(
         "another tree's request after a pane listing fails",
         |text| {
@@ -166,11 +173,11 @@ fn missing_ps_during_a_pane_read_keeps_other_trees_fresh() {
                 && needs_rows(text).any(|row| row.contains("Survey the pier?"))
         },
     );
-    assert!(
-        fresh
-            .lines()
-            .any(|row| row.contains("lead-owl") && row.contains("idle")),
-        "{fresh}"
+    assert_eq!(
+        needs_rows(&fresh)
+            .filter(|row| row.contains("Survey the pier?"))
+            .count(),
+        1
     );
     assert_eq!(env.state_of(&east, "lead"), "idle");
     screen.close();
@@ -206,15 +213,14 @@ fn stalled_refresh_keeps_keys_live_and_only_a_landed_pass_clears_age() {
     gate.arm("stalled", "capture-pane");
     let pid = gate.entered("stalled");
     let passes = gate.passes();
-    let earlier = roads.send(
+    let incoming = roads.send(
         &tree,
         "lead-owl",
         "external:owner",
         "Check the bridge?",
         &[],
     );
-    roads.set_message_time(&tree, &earlier, "2026-01-01T12:00:00Z");
-    screen.keys(&["Tab"]);
+    roads.set_message_time(&tree, &incoming, "2026-01-01T12:00:03Z");
     screen.wait("> Tree");
 
     let scout_expanded = |text: &str| {
@@ -234,11 +240,9 @@ fn stalled_refresh_keeps_keys_live_and_only_a_landed_pass_clears_age() {
     screen.wait_for("quiet scout folded again", |text| {
         text.contains("> Tree") && !scout_expanded(text)
     });
-    screen.keys(&["+", "r", "r", "r", "Tab", "Space"]);
-    screen.wait("space:resume");
-    screen.keys(&["Escape"]);
+    screen.keys(&["+", "r", "r", "r", "Tab"]);
     screen.wait("> Needs you");
-    screen.keys(&["j", "R"]);
+    screen.keys(&["R"]);
     screen.wait("To roads-east/lead-owl");
     screen.paste("Keep the ramp open");
     screen.wait("Keep the ramp open▏");
@@ -293,21 +297,18 @@ fn stalled_refresh_keeps_keys_live_and_only_a_landed_pass_clears_age() {
     );
     screen.call(&["resize-window", "-x", "120", "-y", "36"]);
     let recovered_wide = screen.wait_for("wide recovered draft", |text| {
-        text.contains("╭ Map ") && text.contains("Keep the ramp open▏")
+        text.lines().any(|row| row.chars().count() == 120) && text.contains("Keep the ramp open▏")
     });
     assert!(!recovered_wide.contains("s old"), "{recovered_wide}");
     screen.keys(&["Escape"]);
-    screen.wait_for(
-        "selection follows the request and the tree stays unfolded",
-        |text| {
-            scout_expanded(text)
-                && text
-                    .lines()
-                    .any(|line| line.starts_with("│>") && line.contains("Inspect the ramp?"))
-        },
-    );
+    screen.wait_for("selection follows the request", |text| {
+        text.lines()
+            .any(|line| line.starts_with("│>") && line.contains("Inspect the ramp?"))
+    });
     screen.keys(&["BTab"]);
-    screen.wait("space:resume");
+    screen.wait_for("Tree stays unfolded and Activity catches up", |text| {
+        scout_expanded(text) && text.contains("Check the bridge?")
+    });
     let next = gate.entered("automatic");
     assert!(
         released.elapsed() >= Duration::from_secs(2),
@@ -338,6 +339,8 @@ fn explicit_writes_attach_and_quit_cancel_the_pass_before_resolutions() {
     roads.set_message_time(&tree, &manual, "2026-01-01T12:00:03Z");
     let (gate, screen) = ReadGate::open(env, Some(&tree));
     screen.wait("needs you 3");
+    screen.keys(&["Tab"]);
+    screen.wait("> Needs you");
     gate.arm("before-ack", "list-windows");
     let before_ack = gate.entered("before-ack");
     let resolution = roads.send(
@@ -350,7 +353,7 @@ fn explicit_writes_attach_and_quit_cancel_the_pass_before_resolutions() {
 
     gate.arm("before-detail", "list-windows");
     let ack = Instant::now();
-    screen.keys(&["G", "e"]);
+    screen.keys(&["g", "e"]);
     let after_ack = screen.wait(&format!("acknowledged {tree} {manual}"));
     gate.assert_cancelled("before-ack", before_ack, ack);
     let before_detail = gate.entered("before-detail");
@@ -462,6 +465,8 @@ fn stale_blocked_selection_cannot_attach_to_a_replacement_start() {
 
     let (gate, screen) = ReadGate::open(env, Some(&tree));
     screen.wait("needs you 1");
+    screen.keys(&["Tab"]);
+    screen.wait("> Needs you");
     gate.arm("old-start", "capture-pane");
     screen.keys(&["r"]);
     let pid = gate.entered("old-start");

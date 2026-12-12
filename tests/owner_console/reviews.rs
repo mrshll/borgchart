@@ -128,13 +128,15 @@ fn github_results_and_merge_update_needs_while_local_reads_fail() {
     let roads = Roads::new();
     let env = &roads.env;
     let tree = roads.create("east");
-    roads.send(&tree, "lead-owl", "external:owner", "Survey the pier?", &[]);
+    let local = roads.send(&tree, "lead-owl", "external:owner", "Survey the pier?", &[]);
+    roads.set_message_time(&tree, &local, "2025-01-01T00:00:00Z");
     let gh = Reviews::install(env);
     let review = pull("roads/bridges", "Repair west pier", passing());
     gh.search_page(std::slice::from_ref(&review), true);
     gh.exact(&review);
     env.write("home/reviews/search-mode", "hold\n");
     let (gate, screen) = ReadGate::with_command(env, gh.command(&["status", "-i"]));
+    screen.show_needs();
     screen.wait("needs you 1");
     gate.arm("failed-local", "list-windows");
     gate.entered("failed-local");
@@ -153,6 +155,9 @@ fn github_results_and_merge_update_needs_while_local_reads_fail() {
         needs_rows(&wide).any(|row| row.starts_with('>') && row.contains("Survey the pier?")),
         "{wide}"
     );
+    let mut rows = needs_rows(&wide);
+    assert!(rows.any(|row| row.contains("Repair west pier")));
+    assert!(rows.any(|row| row.contains("Survey the pier?")));
     assert!(rustix::process::test_kill_process(held).is_ok());
     screen.call(&["resize-window", "-x", "60", "-y", "24"]);
     screen.wait("[Needs you]");
@@ -202,11 +207,12 @@ fn github_results_and_merge_update_needs_while_local_reads_fail() {
 fn reviews_open_the_selected_repository_and_show_the_full_confirmation_at_both_sizes() {
     let env = Env::new();
     let gh = Reviews::install(&env);
-    gh.search(&[
-        pull("roads/bridges", "Repair west pier", passing()),
-        pull("roads/tunnels", "Inspect east ramp", Value::Null),
-    ]);
+    let bridges = pull("roads/bridges", "Repair west pier", passing());
+    let mut tunnels = pull("roads/tunnels", "Inspect east ramp", Value::Null);
+    tunnels["timelineItems"] = bridges["timelineItems"].clone();
+    gh.search(&[bridges, tunnels]);
     let screen = Screen::open(&env, &gh.command(&["status", "-i"]), "120", "36");
+    screen.show_needs();
     let wide = screen.wait("needs you 2");
     assert_eq!(
         wide,
@@ -215,14 +221,14 @@ fn reviews_open_the_selected_repository_and_show_the_full_confirmation_at_both_s
     screen.call(&["set-option", "-s", "set-clipboard", "on"]);
     screen.call(&["set-buffer", "clipboard sentinel"]);
     screen.keys(&["BTab"]);
-    screen.wait("╭ > Activity");
+    screen.wait("╭ Activity");
     screen.keys(&["y", "o", "Tab"]);
     screen.wait("╭ > Needs you");
     let buffer = screen.call(&["show-buffer"]);
     let actions = gh.calls("actions");
     assert!(
         buffer == "clipboard sentinel" && actions.is_empty(),
-        "Activity left clipboard {buffer:?} and review actions {actions:?}"
+        "Tree left clipboard {buffer:?} and review actions {actions:?}"
     );
     let open_and_yank = |repo: &str| {
         screen.keys(&["o"]);
@@ -262,7 +268,11 @@ fn reviews_open_the_selected_repository_and_show_the_full_confirmation_at_both_s
         include_str!("../fixtures/status/review-confirm-120x36.txt")
     );
     screen.call(&["resize-window", "-x", "60", "-y", "24"]);
-    let narrow_confirm = screen.wait("[Needs you]");
+    let narrow_confirm = screen.wait_for("60-column merge confirmation", |text| {
+        text.contains("y:merge")
+            && text.lines().any(|line| line.chars().count() == 60)
+            && text.lines().count() == 24
+    });
     assert_eq!(
         narrow_confirm,
         include_str!("../fixtures/status/review-confirm-60x24.txt")
@@ -294,6 +304,7 @@ fn confirmation_refuses_a_changed_or_unreadable_review_and_merges_only_the_shown
     let original = pull("roads/bridges", "Repair west pier", passing());
     gh.search(std::slice::from_ref(&original));
     let screen = Screen::open(&env, &gh.command(&["status", "-i"]), "60", "24");
+    screen.show_needs();
     screen.wait("Repair west pier");
     let mut changed = original.clone();
     changed["headRefOid"] = NEW_HEAD.into();
@@ -437,7 +448,7 @@ fn only_an_outside_interactive_caller_queries_reviews() {
 }
 
 #[test]
-fn missing_auth_and_failed_search_leave_the_other_panes_usable() {
+fn missing_auth_and_failed_search_leave_tree_usable() {
     let env = Env::new();
     let gh = Reviews::install(&env);
     gh.search(&[pull("roads/bridges", "Repair west pier", passing())]);
@@ -445,6 +456,7 @@ fn missing_auth_and_failed_search_leave_the_other_panes_usable() {
     missing.env("PATH", env.tmux.bin());
     for (width, height) in [("120", "36"), ("60", "24")] {
         let screen = Screen::open(&env, &missing, width, height);
+        screen.show_needs();
         let text = screen.wait("Install gh");
         assert!(
             text.contains("needs you 0") && text.contains("tab/shift-tab:switch"),
@@ -463,6 +475,7 @@ fn missing_auth_and_failed_search_leave_the_other_panes_usable() {
     ] {
         env.write("home/reviews/search-mode", mode);
         let screen = Screen::open(&env, &gh.command(&["status", "-i"]), "120", "36");
+        screen.show_needs();
         let text = screen.wait(notice);
         assert_eq!(text.matches(notice).count(), 1, "{text}");
         assert!(
@@ -474,7 +487,7 @@ fn missing_auth_and_failed_search_leave_the_other_panes_usable() {
         screen.keys(&["Tab"]);
         assert!(screen.wait("prefix+d:detach").contains("> Tree"));
         screen.keys(&["r", "Tab"]);
-        screen.wait("> Map");
+        screen.wait("> Needs you");
         screen.close();
     }
     assert_eq!(gh.calls("reads"), "search\nsearch\n");
@@ -497,20 +510,26 @@ fn paging_needs_uses_visible_rows_and_detail_scroll_clamps_after_resize() {
     let gh = Reviews::install(&env);
     let mut pulls: Vec<_> = (0..20)
         .map(|i| {
-            pull(
-                &format!("roads/span-{i:02}"),
-                &format!("Inspect span {i:02}"),
-                Value::Null,
-            )
+            let title = if i == 19 {
+                format!("Inspect span {i:02}")
+            } else {
+                format!("Inspect span {i:02} after reopening the west ramp")
+            };
+            pull(&format!("roads/span-{i:02}"), &title, Value::Null)
         })
         .collect();
+    let timeline = pulls[0]["timelineItems"].clone();
+    for review in &mut pulls {
+        review["timelineItems"] = timeline.clone();
+    }
     let body: Vec<_> = (0..60)
         .map(|line| format!("Deck inspection line {line:02}"))
         .collect();
     pulls[19]["body"] = body.join("\n").into();
     gh.search_page(&pulls, true);
-    for (width, height) in [("120", "36"), ("60", "24")] {
+    for (width, height) in [("120", "24"), ("60", "24")] {
         let screen = Screen::open(&env, &gh.command(&["status", "-i"]), width, height);
+        screen.show_needs();
         let text = screen.wait("reviews may be missing");
         assert_eq!(text.matches("reviews may be missing").count(), 1, "{text}");
         assert!(
@@ -524,14 +543,15 @@ fn paging_needs_uses_visible_rows_and_detail_scroll_clamps_after_resize() {
                     .any(|line| line.starts_with("│>") && line.contains(&repo))
             })
         };
-        // Wide has six one-line rows and narrow has eight two-line rows
-        // after reserving the heading and the incomplete-search notice.
-        let page = if width == "120" { 6 } else { 8 };
+        // The first page fits sixteen lines, with two lines per long title at 60 columns.
+        let page = if width == "120" { 16 } else { 8 };
         screen.keys(&["PageDown"]);
         selected(page - 1);
         screen.keys(&["C-d"]);
-        selected(page - 1 + page / 2);
-        screen.keys(&["C-u", "PageUp"]);
+        selected((page - 1 + page / 2).min(19));
+        screen.keys(&["g", "PageDown"]);
+        selected(page - 1);
+        screen.keys(&["PageUp"]);
         selected(0);
         screen.keys(&["G"]);
         let text = selected(19);
@@ -564,9 +584,9 @@ fn paging_needs_uses_visible_rows_and_detail_scroll_clamps_after_resize() {
         first_line(first_at(top_rows.len() / 2));
         screen.keys(&["G"]);
         screen.wait(last_line);
-        screen.call(&["resize-window", "-x", "60", "-y", "24"]);
+        screen.call(&["resize-window", "-x", "60", "-y", "18"]);
         let narrow = screen.wait_for("narrow review detail after resize", |text| {
-            text.contains("[Needs you]") && !detail_rows(text).is_empty()
+            text.lines().count() == 18 && !detail_rows(text).is_empty()
         });
         let narrow_end = end_offset(&narrow);
         screen.keys(&["G", "Down"]);
@@ -575,7 +595,7 @@ fn paging_needs_uses_visible_rows_and_detail_scroll_clamps_after_resize() {
         first_line(first_at(narrow_end - 1));
         screen.call(&["resize-window", "-x", "120", "-y", "36"]);
         let wide = screen.wait_for("wide detail clamped to its end", |text| {
-            !text.contains("[Needs you]") && detail_rows(text).last() == Some(&last_line.as_str())
+            text.lines().count() == 36 && detail_rows(text).last() == Some(&last_line.as_str())
         });
         let wide_end = end_offset(&wide);
         first_line(first_at(wide_end));
@@ -627,6 +647,7 @@ fn truncated_review_pages_leave_verified_rows_and_show_one_notice() {
         env.write("home/reviews/search-mode", mode);
         for (width, height) in [("120", "36"), ("60", "24")] {
             let screen = Screen::open(&env, &gh.command(&["status", "-i"]), width, height);
+            screen.show_needs();
             let text = screen.wait("reviews may be missing");
             assert_eq!(text.matches("reviews may be missing").count(), 1, "{text}");
             assert!(
@@ -649,6 +670,7 @@ fn the_callers_forced_colour_does_not_corrupt_review_json() {
     let mut command = gh.command(&["status", "-i"]);
     command.env("CLICOLOR_FORCE", "1");
     let screen = Screen::open(&env, &command, "60", "24");
+    screen.show_needs();
     screen.wait("Repair west pier");
     screen.close();
     assert_eq!(gh.calls("all"), "called\n");
@@ -673,6 +695,7 @@ fn search_excludes_duplicate_nodes_and_ambiguous_repository_numbers() {
         pull("roads/ramps", "Repair east ramp", Value::Null),
     ]);
     let screen = Screen::open(&env, &gh.command(&["status", "-i"]), "120", "36");
+    screen.show_needs();
     let text = screen.wait("Repair east ramp");
     assert!(
         text.contains("needs you 1") && !text.contains("record"),
@@ -715,6 +738,7 @@ fn opening_a_review_returns_promptly_and_leaves_the_browser_running() {
         env.write("home/reviews/browse-mode", &format!("{mode}\n"));
         gh.search(&[pull("roads/bridges", "Repair west pier", passing())]);
         let screen = Screen::open(&env, &gh.command(&["status", "-i"]), "120", "36");
+        screen.show_needs();
         screen.wait("Repair west pier");
         screen.keys(&["Enter"]);
         screen.wait("A new deck inspection.");
@@ -743,6 +767,7 @@ fn browser_launcher_errors_are_safe_and_a_timed_out_launcher_is_reaped() {
     let launcher = Browser(&gh);
     gh.search(&[pull("roads/bridges", "Repair west pier", passing())]);
     let screen = Screen::open(&env, &gh.command(&["status", "-i"]), "60", "24");
+    screen.show_needs();
     screen.wait("Repair west pier");
     screen.call(&["set-option", "-s", "set-clipboard", "on"]);
     screen.keys(&["Enter"]);
@@ -825,6 +850,7 @@ fn search_omits_drafts_pending_failed_unknown_and_incomplete_review_evidence() {
     pulls.extend([missing, good, absent]);
     gh.search(&pulls);
     let screen = Screen::open(&env, &gh.command(&["status", "-i"]), "120", "36");
+    screen.show_needs();
     let text = screen.wait("Inspect east ramp");
     assert!(
         text.contains("needs you 2") && text.contains("Repair west pier"),
@@ -843,6 +869,7 @@ fn merge_needs_a_visible_confirmation_and_uses_only_an_allowed_method() {
     gh.search(std::slice::from_ref(&pr));
     gh.exact(&pr);
     let screen = Screen::open(&env, &gh.command(&["status", "-i"]), "60", "24");
+    screen.show_needs();
     screen.wait("Repair west pier");
     screen.call(&["set-option", "-s", "set-clipboard", "on"]);
     screen.call(&["set-buffer", "clipboard sentinel"]);
@@ -913,7 +940,7 @@ fn closing_the_console_ends_its_in_flight_review_read() {
     let gh = Reviews::install(&env);
     env.write("home/reviews/search-mode", "hang\n");
     let screen = Screen::open(&env, &gh.command(&["status", "-i"]), "120", "36");
-    screen.wait("> Needs you");
+    screen.wait("> Tree");
     env.wait_for("fake gh to stall", || !gh.calls("child").trim().is_empty());
     let pid = gh.calls("child").trim().parse::<i32>().unwrap();
     screen.close();

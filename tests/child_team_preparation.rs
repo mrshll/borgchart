@@ -594,12 +594,10 @@ fn nested_status_screens_keep_healthy_members_visible_when_a_child_team_becomes_
             if watch {
                 text
             } else {
-                // The 52 right columns belong to Map and Activity.
                 text.lines()
-                    .skip(12)
-                    .take(26)
-                    .flat_map(|line| line.chars().take(168).chain(['\n']))
-                    .collect()
+                    .take_while(|line| !line.starts_with("╭ Activity "))
+                    .collect::<Vec<_>>()
+                    .join("\n")
             }
         };
         let cmd = env.cmd(&args);
@@ -638,9 +636,9 @@ fn nested_status_screens_keep_healthy_members_visible_when_a_child_team_becomes_
             .unwrap();
         assert!(out.status.success(), "{}", both(&out));
         if !watch {
-            env.wait_for("owner console", || screen().contains("> Needs you"));
-            keys(&["Tab"]);
-            env.wait_for("Tree has focus", || screen().contains("> Tree"));
+            env.wait_for("owner console opens on Tree", || {
+                screen().contains("> Tree")
+            });
         }
         let copy_name = copy.rsplit('/').next().unwrap();
         env.wait_for("nested screen", || {

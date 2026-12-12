@@ -395,20 +395,15 @@ struct Section {
     header: String,
     rows: Vec<StatusRow>,
     tree: Vec<StatusRow>,
-    unavailable: bool,
 }
 
 impl Section {
     fn from_status(inst: Instance, rows: Result<Vec<StatusRow>, String>, all: bool) -> Self {
-        let unavailable = rows.is_err();
         let (header, rows) = match rows {
             Ok(rows) => (runtime::header_as(&inst, true), rows),
             Err(e) => (format!("{}: {e}", inst.id), Vec::new()),
         };
-        Self {
-            unavailable,
-            ..Self::new(inst, header, rows, all)
-        }
+        Self::new(inst, header, rows, all)
     }
 
     fn new(inst: Instance, header: String, rows: Vec<StatusRow>, all: bool) -> Self {
@@ -417,7 +412,6 @@ impl Section {
             header,
             rows,
             tree: Vec::new(),
-            unavailable: false,
         };
         section.refold(all);
         section
@@ -1043,7 +1037,7 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
     let (mut sections, mut terminal) = match &mut owner {
         Some(owner) => {
             let terminal = interactive_terminal(true)?;
-            match owner.load(one, colour) {
+            match owner.load(one) {
                 Ok(sections) => (sections, terminal),
                 Err(error) => {
                     restore_interactive(true);
@@ -1068,7 +1062,6 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
     let mut refresh = console::Refresh::new();
     let mut redraw = true;
     let mut animate = false;
-    let mut map_at = None;
     let mut age_at = None;
     let mut lines = Vec::new();
     let (mut tree_height, mut tree_rows) = (0, Vec::new());
@@ -1085,7 +1078,7 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
                 replace_sections(new, headers, &mut sections, &mut table_state);
                 redraw = true;
             }
-            refresh.start_due(owner, one, colour);
+            refresh.start_due(one);
         } else if last.elapsed() >= REFRESH {
             reload(one, all, headers, &mut sections, &mut table_state);
             last = Instant::now();
@@ -1100,11 +1093,7 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
             last_spin = now;
             redraw = true;
         }
-        if !owner_mode
-            || redraw
-            || map_at.is_some_and(|at| now >= at)
-            || age_at.is_some_and(|at| now >= at)
-        {
+        if !owner_mode || redraw || age_at.is_some_and(|at| now >= at) {
             redraw = false;
             age_at = owner.as_ref().map(|owner| owner.next_age(now));
             lines = entries(&sections, headers);
@@ -1123,34 +1112,26 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
                 if let Some(owner) = &mut owner {
                     let rows: Vec<_> = sections.iter().flat_map(|s| s.rows.clone()).collect();
                     let empty_note = owner.empty_note.clone();
-                    map_at = owner
-                        .draw(f, &rows, all, &message, colour, |f, area, focused| {
-                            let title = if headers {
-                                format!("{}Tree", if focused { "> " } else { "" })
-                            } else {
-                                let header = sections.first().map_or(title.as_str(), |s| &s.header);
-                                format!("{}Tree · {header}", if focused { "> " } else { "" })
-                            };
-                            let mut unfocused = table_state.with_selected(None);
-                            let state = if focused {
-                                &mut table_state
-                            } else {
-                                &mut unfocused
-                            };
-                            (tree_height, tree_rows) = draw_tree(
-                                f,
-                                area,
-                                &title,
-                                &sections,
-                                &lines,
-                                state,
-                                empty_note.as_deref(),
-                                colour,
-                                animate.then_some(spin),
-                                focused,
-                            );
-                        })
-                        .map(|timeout| now + timeout);
+                    owner.draw(f, &rows, all, &message, colour, |f, area| {
+                        let title = if headers {
+                            "> Tree".to_owned()
+                        } else {
+                            let header = sections.first().map_or(title.as_str(), |s| &s.header);
+                            format!("> Tree · {header}")
+                        };
+                        (tree_height, tree_rows) = draw_tree(
+                            f,
+                            area,
+                            &title,
+                            &sections,
+                            &lines,
+                            &mut table_state,
+                            empty_note.as_deref(),
+                            colour,
+                            animate.then_some(spin),
+                            true,
+                        );
+                    });
                 } else {
                     draw(
                         f,
@@ -1177,7 +1158,7 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
         if animate {
             timeout = timeout.min(SPIN_INTERVAL.saturating_sub(last_spin.elapsed()));
         }
-        for at in [map_at, age_at].into_iter().flatten() {
+        if let Some(at) = age_at {
             timeout = timeout.min(at.saturating_duration_since(Instant::now()));
         }
         let polled = event::poll(timeout).map_err(|e| e.to_string());

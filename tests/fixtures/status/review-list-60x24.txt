@@ -1,11 +1,11 @@
 borgchart    needs you 2  nothing running
-[Needs you] │ Tree │ Map │ Activity
+Tree │ [Needs you]
 ╭ > Needs you ─────────────────────────────────────────────╮
-│ age  kind           tree / repo                          │
-│>46m  review         roads/bridges                        │
-│      #42 Repair west pier                                │
-│ 46m  review         roads/tunnels                        │
-│      #42 Inspect east ramp                               │
+│ age   kind      tree / repo    text                      │
+│>46m   review    roads/bridges  #42 Repair west pier      │
+│ 46m   review    roads/tunnels  #42 Inspect east ramp     │
+│                                                          │
+│                                                          │
 │                                                          │
 │                                                          │
 │                                                          │

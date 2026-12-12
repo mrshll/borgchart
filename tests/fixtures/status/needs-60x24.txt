@@ -1,13 +1,13 @@
-borgchart    needs you 2  ! 1 alert  · 6 idle
-[Needs you] │ Tree │ Map │ Activity
+borgchart    needs you 3  ! 1 alert  · 1 idle
+Tree │ [Needs you]
 ╭ > Needs you ─────────────────────────────────────────────╮
-│ age  kind           tree / repo                          │
-│>38m  message        roads-west                           │
-│      Approve bridge detour?                              │
-│ 20m  folder trust   roads-west                           │
-│      crew-oak                                            │
-│                                                          │
-│                                                          │
+│ age   kind      tree / repo          text                │
+│>10m   review    westbound…k-repairs  #1234               │
+│  Replace the deck before the first frost on the westboun…│
+│ 20m   blocked   roads-wes…nspection                      │
+│  crew-oak · folder trust                                 │
+│ 38m   message   roads-wes…nspection                      │
+│  Approve bridge detour?                                  │
 │                                                          │
 │                                                          │
 │                                                          │
@@ -20,5 +20,5 @@ borgchart    needs you 2  ! 1 alert  · 6 idle
 │                                                          │
 │                                                          │
 ╰──────────────────────────────────────────────────────────╯
-enter:details  e:done  R:reply  y:copy  r:refresh
+enter:details  o:open  y:copy  m:merge  r:refresh
 j/k:move  g/G  pgup/dn  ^u/^d  tab/shift-tab:switch  q:quit

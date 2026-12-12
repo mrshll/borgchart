@@ -174,6 +174,12 @@ impl<'a> Screen<'a> {
         self.wait_for(contains, |text| text.contains(contains))
     }
 
+    fn show_needs(&self) {
+        self.wait("[Tree]");
+        self.keys(&["Tab"]);
+        self.wait("[Needs you]");
+    }
+
     fn wait_for(&self, description: &str, matches: impl Fn(&str) -> bool) -> String {
         let deadline = std::time::Instant::now() + Duration::from_secs(12);
         loop {
@@ -291,17 +297,28 @@ fn owner_panes_see_publication_after_status_on_the_next_refresh() {
     roads.env.wait_for("the second status read", || {
         roads.env.path("gates/second.waiting").exists()
     });
-    let first = screen.text();
+    let first_tree = screen.wait("Survey the pier?");
+    screen.show_needs();
+    let first_needs = screen.wait_for("the first request in Needs you", |text| {
+        refresh::needs_rows(text).any(|row| row.contains("Survey the pier?"))
+    });
     roads.env.write("gates/second.go", "");
-    let second = screen.wait("Inspect the ramp?");
+    let second_needs = screen.wait("Inspect the ramp?");
+    screen.keys(&["BTab"]);
+    let second_tree = screen.wait("lead-owl → owner  Inspect the ramp?");
     screen.close();
-    assert!(
-        first.contains("needs you 1") && !first.contains("Inspect the ramp?"),
-        "{first}"
-    );
-    assert_eq!(first.matches("Survey the pier?").count(), 2, "{first}");
-    assert!(second.contains("needs you 2"), "{second}");
-    assert_eq!(second.matches("Inspect the ramp?").count(), 2, "{second}");
+    for frame in [first_tree, first_needs] {
+        assert!(
+            frame.contains("needs you 1") && !frame.contains("Inspect the ramp?"),
+            "{frame}"
+        );
+    }
+    for frame in [second_tree, second_needs] {
+        assert!(
+            frame.contains("needs you 2") && frame.contains("Inspect the ramp?"),
+            "{frame}"
+        );
+    }
 }
 
 #[test]
@@ -336,12 +353,17 @@ fn owner_panes_discard_a_snapshot_when_the_same_tree_name_gets_a_new_store() {
     roads.env.wait_for("the next status read", || {
         roads.env.path("gates/second.waiting").exists()
     });
-    let frame = screen.text();
+    let tree_frame = screen.wait("Inspect the ramp?");
+    screen.show_needs();
+    let needs_frame = screen.wait_for("the replacement request in Needs you", |text| {
+        refresh::needs_rows(text).any(|row| row.contains("Inspect the ramp?"))
+    });
     roads.env.write("gates/second.go", "");
     screen.close();
-    assert!(!frame.contains("Survey the pier?"), "{frame}");
-    assert_eq!(frame.matches("Inspect the ramp?").count(), 2, "{frame}");
-    assert!(frame.contains("Inbox unavailable: roads-east"), "{frame}");
+    for frame in [tree_frame, needs_frame] {
+        assert!(!frame.contains("Survey the pier?"), "{frame}");
+        assert!(frame.contains("Inbox unavailable: roads-east"), "{frame}");
+    }
     fs::remove_file(damaged_record).unwrap();
     assert_eq!(roads.record(&tree, &new)["acked"], false);
 }
@@ -413,13 +435,15 @@ fn outside_activity_shows_published_traffic_across_trees_without_exposing_it_els
         "{busy}"
     );
     drop(lock);
-    let wide = screen.wait("needs you 2");
+    let wide = screen.wait_for("both readable trees in Activity", |text| {
+        text.contains("needs you 2") && text.contains("West bridge survey")
+    });
     let activity: String = wide
         .lines()
-        .skip(22)
-        .take(12)
-        .map(|line| line.chars().skip(68).chain(['\n']).collect::<String>())
-        .collect();
+        .skip_while(|line| !line.starts_with("╭ Activity "))
+        .take_while(|line| !line.starts_with('╰'))
+        .collect::<Vec<_>>()
+        .join("\n");
     assert!(
         activity.lines().next().unwrap().starts_with("╭ Activity "),
         "{wide}"
@@ -440,7 +464,7 @@ fn outside_activity_shows_published_traffic_across_trees_without_exposing_it_els
     }
     assert!(!wide.contains("Closed survey"), "{wide}");
     assert!(
-        wide.lines().nth(12).unwrap().contains("Tree · roads-east"),
+        wide.lines().nth(2).unwrap().contains("Tree · roads-east"),
         "{wide}"
     );
     assert!(!wide.contains("Tree · roads-west"), "{wide}");
@@ -474,9 +498,7 @@ fn outside_activity_shows_published_traffic_across_trees_without_exposing_it_els
         let screen = Screen::open(&roads.env, &command, "120", "36");
         let rendered = screen.wait("q quit");
         assert!(
-            !rendered.contains("╭ Map ")
-                && !rendered.contains("Activity")
-                && !rendered.contains(member_text),
+            !rendered.contains("Activity") && !rendered.contains(member_text),
             "{rendered}"
         );
         screen.close();
@@ -499,185 +521,78 @@ fn outside_activity_shows_published_traffic_across_trees_without_exposing_it_els
 }
 
 #[test]
-fn scoped_owner_map_keeps_both_trees_and_freezes_routes_with_activity() {
+fn owner_opens_on_tree_and_switches_to_needs_at_every_size() {
     let roads = Roads::new();
-    let east = roads.create("east");
-    let west = roads.create("west");
-    roads
-        .env
-        .ok(&["create", &format!("{east}/span"), "--name", "fir"]);
-    let child = format!("{east}/span-fir");
-    roads.env.ok(&["up", &child]);
-    let lead = roads.env.member(&child, "lead");
-    let initial = roads.send(&east, "lead-owl", "external:owner", "Check the deck?", &[]);
-    let mut command = roads.env.cmd(&["status", &east, "-i"]);
-    command.env("NO_COLOR", "1");
-    let screen = Screen::open(&roads.env, &command, "120", "36");
-    let wide = screen.wait("Check the deck?");
-    let map: Vec<_> = wide
+    let template = roads.env.path("templates/roads/template.yaml");
+    let mut roles = fs::read_to_string(&template).unwrap();
+    for index in 0..20 {
+        roles.push_str(&format!(
+            "  parked-{index:02}: {{prompt: scout.md, start: false}}\n"
+        ));
+    }
+    fs::write(template, roles).unwrap();
+    let tree = roads.create("east");
+    roads.send(&tree, "lead-owl", "external:owner", "Survey the pier?", &[]);
+    let command = roads.env.cmd(&["status", "-i"]);
+    let screen = Screen::open(&roads.env, &command, "200", "60");
+    let initial = screen.wait("Survey the pier?");
+    assert!(initial.contains("needs you 1"), "{initial}");
+    assert!(initial.contains("> Tree"), "{initial}");
+    assert!(initial.contains("╭ Activity "), "{initial}");
+    assert!(!initial.contains("> Needs you"), "{initial}");
+
+    screen.keys(&["Tab"]);
+    let needs = screen.wait("enter:details");
+    assert!(
+        needs.contains("needs you 1") && needs.contains("Survey the pier?"),
+        "{needs}"
+    );
+    assert!(!needs.contains("╭ Activity "), "{needs}");
+
+    screen.call(&["resize-window", "-t", "screen:", "-x", "60", "-y", "24"]);
+    screen.keys(&["BTab"]);
+    let narrow_tree = screen.wait("lead-owl → owner  Survey the pier?");
+    assert!(narrow_tree.contains("> Tree"), "{narrow_tree}");
+    screen.keys(&["+", "g"]);
+    let expanded = screen.wait("parked-00");
+    let last_visible = expanded
         .lines()
-        .skip(2)
-        .take(20)
-        .map(|line| line.chars().skip(68).collect::<String>())
-        .collect();
-    assert!(map[0].starts_with("╭ Map "), "{wide}");
-    for label in [east.as_str(), west.as_str(), "span-fir", "owner"] {
-        assert!(map.iter().any(|line| line.contains(label)), "{wide}");
-    }
-    assert!(map.iter().any(|line| line.contains('◀')), "{wide}");
-    screen.keys(&["Tab", "Tab"]);
-    screen.wait("space:pause");
-    screen.keys(&["Space"]);
-    screen.wait("space:resume");
-    let incoming = roads.send(
-        &child,
-        &lead,
-        &format!("{east}/lead-owl"),
-        "Inspect the old ramp",
-        &[],
-    );
-    screen.keys(&["Tab", "Tab", "Tab", "r"]);
-    screen.wait("> Tree");
-    screen.keys(&["Tab"]);
-    let paused = screen.wait("◆ team  ● working  ○ idle  ? blocked  space:resume");
-    assert!(!paused.contains("Inspect the old ramp"), "{paused}");
-    screen.call(&["resize-window", "-x", "60", "-y", "24"]);
-    let narrow = screen.wait("[Map]");
-    assert!(
-        narrow.contains("roads-west") && narrow.contains("owner") && !narrow.contains("╭ Tree"),
-        "{narrow}"
-    );
-    screen.keys(&["Tab"]);
-    screen.wait("space:resume");
-    screen.keys(&["Space"]);
-    screen.wait("Inspect the old ramp");
-    screen.keys(&["BTab"]);
-    let resumed = screen.wait("[Map]");
-    assert!(
-        resumed.contains("◀") && !resumed.contains("owner"),
-        "{resumed}"
-    );
-    screen.close();
-    assert!(!roads.record(&east, &initial)["acked"].as_bool().unwrap());
-    assert!(!roads.record(&east, &incoming)["acked"].as_bool().unwrap());
-}
-
-#[test]
-fn idle_owner_map_repaints_routes_between_data_refreshes() {
-    let roads = Roads::new();
-    let east = roads.create("east");
-    let mut command = roads.env.cmd(&["status", "-i"]);
-    command.env("NO_COLOR", "").env("COLORTERM", "truecolor");
-    let screen = Screen::open(&roads.env, &command, "60", "24");
-    screen.wait("[Needs you]");
-    screen.keys(&["Tab", "Tab"]);
-    screen.wait("[Map]");
-    let deadline = std::time::Instant::now() + Duration::from_millis(3500);
-    let sent = roads.send(&east, "lead-owl", "external:traffic", "Check the deck", &[]);
-    let (r, g, b) = borgchart::tree::palette::BUSY;
-    let teal_marker = format!("\x1b[38;2;{r};{g};{b}m◀");
-    loop {
-        let painted = screen.call(&["capture-pane", "-p", "-e", "-t", "screen:"]);
-        if painted
-            .lines()
-            .any(|line| line.contains(&teal_marker) && line.contains("↗ traffic"))
-        {
-            break;
-        }
-        assert!(std::time::Instant::now() < deadline, "{painted:?}");
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    assert!(screen.text().contains("· 1 idle"));
-    screen.close();
-    assert_eq!(roads.record(&east, &sent)["acked"], false);
-}
-
-#[test]
-fn activity_pause_keeps_traffic_still_while_needs_and_tree_keep_working() {
-    let roads = Roads::new();
-    let east = roads.create("east");
-    let request = roads.send(
-        &east,
+        .take_while(|row| !row.starts_with("╭ Activity "))
+        .filter_map(|row| row.split_once("parked-").map(|(_, rest)| &rest[..2]))
+        .last()
+        .unwrap();
+    screen.keys(&["PageDown"]);
+    let member = format!("parked-{last_visible}");
+    screen.wait_for("Tree page advances to the bottom visible row", |text| {
+        text.lines()
+            .any(|row| row.starts_with("│>") && row.contains(&member))
+    });
+    screen.keys(&["g", "-", "Space"]);
+    roads.send(
+        &tree,
         "lead-owl",
-        "external:owner",
-        "Keep the bridge open?",
+        "external:traffic",
+        "The deck is open",
         &[],
     );
-    let screen = Screen::open(&roads.env, &roads.env.cmd(&["status", "-i"]), "60", "24");
-    screen.wait("[Needs you]");
-    screen.keys(&["BTab"]);
-    let active = screen.wait("space:pause");
+    screen.keys(&["r"]);
+    assert!(screen.wait("The deck is open").contains("> Tree"));
+    screen.call(&["resize-window", "-t", "screen:", "-x", "60", "-y", "10"]);
+    let short = screen.wait("Activity hidden");
     assert!(
-        active.contains("[Activity]") && active.contains("newest first") && active.contains("UTC"),
-        "{active}"
+        short.contains("> Tree") && short.contains("lead-owl"),
+        "{short}"
     );
-    assert!(
-        active.contains("Keep the bridge open?") && !active.contains("╭ Needs you "),
-        "{active}"
-    );
-    screen.keys(&["Space"]);
-    screen.wait("space:resume");
-    let incoming = roads.send(
-        &east,
-        "lead-owl",
-        "external:owner",
-        "Inspect the old ramp?",
-        &[],
-    );
-    screen.keys(&["e", "R", "Enter", "Down", "t"]);
-    let paused = screen.wait("needs you 2");
-    assert!(
-        paused.contains("Keep the bridge open?") && !paused.contains("Inspect the old ramp?"),
-        "{paused}"
-    );
-    assert!(!paused.contains("╭ Reply "), "{paused}");
-    assert_eq!(roads.record(&east, &request)["acked"], false);
-    assert!(roads.env.tmux(&["list-clients"]).is_empty());
-
-    screen.call(&["resize-window", "-x", "120", "-y", "36"]);
-    let wide = screen.wait("╭ > Activity ");
-    assert!(
-        wide.lines().nth(22).unwrap().contains("╭ > Activity "),
-        "{wide}"
-    );
-    assert!(wide.contains("Inspect the old ramp?"), "{wide}"); // The Needs you pane refreshed.
-    assert!(
-        !wide
-            .lines()
-            .skip(22)
-            .any(|line| line.contains("Inspect the old ramp?")),
-        "{wide}"
-    );
-    screen.keys(&["BTab", "BTab"]);
-    screen.wait("> Tree");
-    screen.keys(&["Space", "+", "r"]);
-    screen.wait("-:fold");
-    screen.keys(&["Tab", "Tab"]);
-    screen.wait("space:resume");
+    screen.keys(&["Down"]);
+    screen.wait_for("member selected in short Tree", |text| {
+        text.lines()
+            .any(|row| row.starts_with("│>") && row.contains("lead-owl"))
+    });
     screen.keys(&["Tab"]);
     screen.wait("> Needs you");
-    assert_eq!(roads.record(&east, &request)["acked"], false);
-    assert_eq!(roads.record(&east, &incoming)["acked"], false);
     screen.keys(&["Space"]);
-    screen.wait("From roads-east/lead-owl");
-    assert!(screen.wait("Keep the bridge open?").contains(&request));
-    screen.keys(&["e"]);
-    screen.wait("needs you 1");
-    assert_eq!(roads.record(&east, &request)["acked"], true);
-    assert_eq!(roads.record(&east, &incoming)["acked"], false);
-    screen.keys(&["BTab"]);
-    screen.call(&["resize-window", "-x", "60", "-y", "24"]);
-    let narrow = screen.wait("[Activity]");
-    assert!(
-        narrow.contains("space:resume") && !narrow.contains("Inspect the old ramp?"),
-        "{narrow}"
-    );
-    screen.keys(&["Space"]);
-    let resumed = screen.wait("Inspect the old ramp?");
-    assert!(
-        resumed.contains("space:pause") && resumed.contains("Keep the bridge open?"),
-        "{resumed}"
-    );
+    screen.wait("esc/q:back");
+    screen.keys(&["Escape"]);
     screen.close();
 }
 
@@ -732,6 +647,9 @@ fn owner_inbox_resolves_only_same_authors_replies_and_other_callers_leave_them_u
         "Different author",
         &[&newer],
     );
+    roads.set_message_time(&west, &older, "2026-01-03T00:00:00Z");
+    roads.set_message_time(&east, &newer, "2026-01-02T00:00:00Z");
+    roads.set_message_time(&east, &unrelated, "2026-01-01T00:00:00Z");
     roads.send(
         &east,
         "lead-owl",
@@ -799,6 +717,7 @@ fn owner_inbox_resolves_only_same_authors_replies_and_other_callers_leave_them_u
     );
     assert_eq!(roads.record(&east, &done)["acked"], false);
     drop(blocked_ack);
+    screen.keys(&["Tab"]);
     let rendered = screen.wait("needs you 3");
     assert!(
         rendered.contains("Inbox unavailable: roads-closed"),
@@ -813,7 +732,7 @@ fn owner_inbox_resolves_only_same_authors_replies_and_other_callers_leave_them_u
     let west_at = needs.find("Close north tunnel?").unwrap();
     let east_at = needs.find("Inspect east pier?").unwrap();
     assert!(
-        west_at < east_at && needs.contains("Different author"),
+        west_at < east_at && east_at < needs.find("Different author").unwrap(),
         "{rendered}"
     );
     assert!(
@@ -837,7 +756,7 @@ fn owner_inbox_resolves_only_same_authors_replies_and_other_callers_leave_them_u
 
     // Opening a request leaves it unread. When the west request disappears,
     // the selected east request must stay selected rather than its neighbour.
-    screen.keys(&["Enter"]);
+    screen.keys(&["g", "Enter"]);
     assert!(screen.wait("From roads-west/lead-owl").contains(&older));
     assert_eq!(roads.record(&west, &older)["acked"], false);
     screen.keys(&["Escape"]);
@@ -943,8 +862,11 @@ fn named_child_tree_keeps_its_descendants_and_attaches_with_the_cross_tree_inbox
         "120",
         "36",
     );
-    screen.wait("Survey the west pier?");
+    let initial = screen.wait("Survey the west pier?");
+    assert!(initial.contains("> Tree"), "{initial}");
     screen.keys(&["Tab"]);
+    assert!(screen.wait("> Needs you").contains("Survey the west pier?"));
+    screen.keys(&["BTab"]);
     let visible = screen.wait("> Tree");
     assert!(
         visible.contains("lead-fir") && visible.contains(&nested_lead),
@@ -954,9 +876,8 @@ fn named_child_tree_keeps_its_descendants_and_attaches_with_the_cross_tree_inbox
         assert!(
             !visible
                 .lines()
-                .skip(12)
-                .take(22)
-                .any(|line| { line.chars().take(68).collect::<String>().contains(outside) }),
+                .take_while(|line| !line.starts_with("╭ Activity "))
+                .any(|line| line.contains(outside)),
             "{visible}"
         );
     }
@@ -985,13 +906,20 @@ fn owner_console_preserves_action_target_over_resize_and_refresh() {
         "Close north tunnel?\nAfter the night test.",
         &[],
     );
-    roads.send(
+    let east_request = roads.send(
         &east,
         "lead-owl",
         "external:owner",
         "Survey the east pier?",
         &[],
     );
+    let now = SystemTime::now();
+    roads.set_message_time(
+        &west,
+        &original,
+        &borgchart::bus::time::format_utc(now - Duration::from_secs(10)),
+    );
+    roads.set_message_time(&east, &east_request, &borgchart::bus::time::format_utc(now));
     roads.env.write("home/fake-agent/codex-trust", "");
     roads
         .env
@@ -1018,21 +946,13 @@ fn owner_console_preserves_action_target_over_resize_and_refresh() {
         wide.contains("! 2 alerts") && wide.contains("Tree") && wide.contains("folder trust"),
         "{wide}"
     );
-    assert!(
-        wide.lines()
-            .nth(2)
-            .unwrap()
-            .chars()
-            .skip(68)
-            .collect::<String>()
-            .starts_with("╭ Map "),
-        "{wide}"
-    );
+    screen.keys(&["Tab"]);
+    screen.wait("> Needs you");
     screen.call(&["set-option", "-s", "set-clipboard", "on"]);
 
-    // The older block sorts first. Attaching via the detail must use the
+    // The older block sorts last. Attaching via the detail must use the
     // selected tree even though the other tree has a member with the same ID.
-    screen.keys(&["y"]);
+    screen.keys(&["G", "y"]);
     screen.wait("clipboard copy requested");
     assert_eq!(
         screen.call(&["show-buffer"]),
@@ -1048,7 +968,7 @@ fn owner_console_preserves_action_target_over_resize_and_refresh() {
     );
     screen.keys(&["Escape"]);
     screen.wait("enter:details");
-    screen.keys(&["Down", "Enter"]);
+    screen.keys(&["Up", "Enter"]);
     screen.wait("After the night test.");
     screen.keys(&["y"]);
     screen.wait("clipboard copy requested");
@@ -1064,16 +984,16 @@ fn owner_console_preserves_action_target_over_resize_and_refresh() {
     screen.wait("[Needs you]");
     screen.keys(&["Escape"]);
     screen.wait("enter:details");
-    screen.keys(&["BTab", "BTab", "BTab"]);
-    let narrow = screen.wait("Needs you │ [Tree]");
+    screen.keys(&["BTab"]);
+    let narrow = screen.wait("[Tree] │ Needs you");
     assert!(
-        narrow.contains("needs you 3") && !narrow.contains("Close north tunnel?"),
+        narrow.contains("needs you 3") && narrow.contains("Close north tunnel?"),
         "{narrow}"
     );
     screen.keys(&["="]);
     screen.wait("-:fold");
     screen.keys(&["BTab"]);
-    let narrow = screen.wait("[Needs you] │ Tree");
+    let narrow = screen.wait("Tree │ [Needs you]");
     assert!(
         narrow.contains("Close north tunnel?") && !narrow.contains("> Tree"),
         "{narrow}"
@@ -1117,7 +1037,7 @@ fn owner_console_preserves_action_target_over_resize_and_refresh() {
     assert_eq!(roads.env.row(&east, "lead")["unacked"], 0);
 
     // Both trees have a crew-oak. The sustained block belongs to the west.
-    screen.keys(&["Up", "Enter"]);
+    screen.keys(&["G", "Enter"]);
     screen.wait("brg attach roads-west/crew-oak");
     screen.keys(&["t"]);
     screen.wait("Trust and continue");
@@ -1191,6 +1111,8 @@ exec {guard} "$@"
         std::env::join_paths([bin, "/usr/bin".into(), "/bin".into()]).unwrap(),
     );
     let screen = Screen::open(env, &command, "60", "24");
+    screen.wait("[Tree]");
+    screen.keys(&["Tab"]);
     let list = || {
         screen.wait_for("visible blocked Needs row", |text| {
             text.contains("│>") && text.contains("crew-oak") && text.contains("enter:details")
@@ -1294,8 +1216,8 @@ fn tree_folding_keeps_the_selected_team_when_rows_above_it_disappear() {
     let east = roads.create("east");
     let west = roads.create("west");
     let screen = Screen::open(&roads.env, &roads.env.cmd(&["status", "-i"]), "60", "24");
-    screen.wait("[Needs you]");
-    screen.keys(&["Tab", "=", "g"]);
+    screen.wait("[Tree]");
+    screen.keys(&["=", "g"]);
     let expanded = screen.wait("parked-03");
     let header_index = |text: &str, team: &str| {
         text.lines()
@@ -1321,7 +1243,7 @@ fn tree_folding_keeps_the_selected_team_when_rows_above_it_disappear() {
 }
 
 #[test]
-fn escape_returns_from_each_passive_or_tree_pane_to_the_selected_need() {
+fn escape_returns_from_tree_to_the_selected_need_and_clears_feedback() {
     let roads = Roads::new();
     let tree = roads.create("east");
     let first = roads.send(
@@ -1342,32 +1264,20 @@ fn escape_returns_from_each_passive_or_tree_pane_to_the_selected_need() {
     roads.set_message_time(&tree, &second, "2026-01-02T00:00:00Z");
     let screen = Screen::open(&roads.env, &roads.env.cmd(&["status", "-i"]), "60", "24");
     screen.wait("needs you 2");
-    screen.keys(&["Down"]);
+    screen.keys(&["Tab", "Down"]);
     let second_selected = |text: &str| {
         text.lines()
-            .zip(text.lines().skip(1))
-            .any(|(row, preview)| row.starts_with("│>") && preview.contains("Inspect the deck?"))
+            .any(|row| row.starts_with("│>") && row.contains("Survey the inlet?"))
     };
     screen.wait_for("second need selected", second_selected);
-    for (keys, pane) in [
-        (&["Tab"][..], "[Tree]"),
-        (&["Tab", "Tab"][..], "[Map]"),
-        (&["BTab"][..], "[Activity]"),
-    ] {
-        screen.keys(keys);
-        screen.wait(pane);
-        if pane == "[Tree]" {
-            screen.keys(&["Enter"]);
-            screen.wait("is a team; select one of its members");
-        }
-        screen.keys(&["Escape"]);
-        let needs = screen.wait("[Needs you]");
-        assert!(second_selected(&needs), "{needs}");
-        assert!(!needs.contains("select one of its members"), "{needs}");
-    }
+    screen.keys(&["Tab", "Enter"]);
+    screen.wait("is a team; select one of its members");
+    screen.keys(&["Escape"]);
+    let needs = screen.wait_for("selected need after Escape", second_selected);
+    assert!(!needs.contains("select one of its members"), "{needs}");
     screen.keys(&["Enter"]);
     screen.wait_for("selected message detail", |text| {
-        text.contains("╭ > Message") && text.contains("Inspect the deck?")
+        text.contains("╭ > Message") && text.contains("Survey the inlet?")
     });
     screen.keys(&["Escape"]);
     screen.wait_for("selected need after closing detail", second_selected);

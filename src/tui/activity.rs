@@ -16,12 +16,11 @@ use super::{safe_chars, tone_style};
 const HISTORY: usize = 64;
 const PREVIEW_BYTES: usize = 1024;
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub(super) struct Activity {
     rows: BTreeMap<(SystemTime, Reverse<String>, u64), Traffic>,
 }
 
-#[derive(Clone)]
 struct Traffic {
     clock: String,
     from: String,
@@ -124,6 +123,9 @@ fn endpoint(address: &str) -> String {
 }
 
 pub(super) fn label(name: &str, width: usize) -> String {
+    if width == 0 {
+        return String::new();
+    }
     let span = Span::raw(name);
     if span.width() <= width {
         return name.to_owned();
