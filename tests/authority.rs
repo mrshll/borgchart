@@ -445,11 +445,17 @@ fn root_rollout_checks_recorded_live_authority_and_preserves_other_boundaries() 
     let peer_helper = format!("{peer}/{}", env.member(&peer, "helper"));
     let child = prepared_copy(&env, &peer, "dev");
     env.ok(&["up", &child]);
-    let refuse = |mut cmd: Command| {
+    let refuse = |mut cmd: Command, reason: &str| {
         let out = cmd.output().unwrap();
-        assert!(!out.status.success(), "{cmd:?}: {}", both(&out));
+        let error = both(&out);
+        assert!(
+            !out.status.success() && error.contains(reason),
+            "{cmd:?}: expected {reason}: {error}"
+        );
     };
     let check = ["up", "--check-caller"];
+    let root_required = "latest running start of a recorded root lead";
+    refuse(env.cmd(&check), root_required);
     let tpl = env.path("templates/oncall/template.yaml");
     let original = fs::read_to_string(&tpl).unwrap();
     fs::write(
@@ -461,24 +467,29 @@ fn root_rollout_checks_recorded_live_authority_and_preserves_other_boundaries() 
     assert!(env.row(&own, "helper")["parent"].is_null());
     member_ok(&env, &own, "lead", &check);
     for (tree, role) in [(&own, "helper"), (&child, "lead")] {
-        refuse(member_cmd(&env, tree, role, 0, &check));
-        refuse(member_cmd(&env, tree, role, 0, &["up", &peer]));
+        refuse(member_cmd(&env, tree, role, 0, &check), root_required);
+        member_refused(&env, tree, role, &["up", &peer]);
     }
-    refuse(member_cmd(
-        &env,
-        &own,
-        "helper",
-        0,
-        &["msg", "send", &peer_helper, "Hello"],
-    ));
+    refuse(
+        member_cmd(
+            &env,
+            &own,
+            "helper",
+            0,
+            &["msg", "send", &peer_helper, "Hello"],
+        ),
+        "cross-tree messages require parentless vendor members",
+    );
     for key in [
         "BORGCHART_TEAM",
         "BORGCHART_MEMBER",
         "BORGCHART_INCARNATION",
     ] {
-        let mut cmd = member_cmd(&env, &own, "lead", 0, &check);
-        cmd.env_remove(key);
-        refuse(cmd);
+        for args in [check, ["up", &peer]] {
+            let mut cmd = member_cmd(&env, &own, "lead", 0, &args);
+            cmd.env_remove(key);
+            refuse(cmd, "incomplete member context");
+        }
     }
     let meta = env.path(&format!("state/{own}/start.json"));
     let saved = fs::read(&meta).unwrap();
@@ -486,8 +497,8 @@ fn root_rollout_checks_recorded_live_authority_and_preserves_other_boundaries() 
     let lead = env.member(&own, "lead");
     state["members"].as_object_mut().unwrap().remove(&lead);
     fs::write(&meta, state.to_string()).unwrap();
-    refuse(member_cmd(&env, &own, "lead", 0, &check));
-    refuse(member_cmd(&env, &own, "lead", 0, &["up", &peer]));
+    refuse(member_cmd(&env, &own, "lead", 0, &check), root_required);
+    member_refused(&env, &own, "lead", &["up", &peer]);
     fs::write(&meta, saved).unwrap();
 
     for args in [
@@ -495,13 +506,16 @@ fn root_rollout_checks_recorded_live_authority_and_preserves_other_boundaries() 
         vec!["up", &peer, "--resume"],
         vec!["stop", &peer],
         vec!["stop", &own],
-        vec!["msg", "list", "--team", &peer],
     ] {
-        refuse(member_cmd(&env, &own, "lead", 0, &args));
+        member_refused(&env, &own, "lead", &args);
     }
+    refuse(
+        member_cmd(&env, &own, "lead", 0, &["msg", "list", "--team", &peer]),
+        &format!("can't act on team `{peer}`"),
+    );
     env.ok(&["stop", &peer_helper]);
     for verb in ["start", "delete"] {
-        refuse(member_cmd(&env, &own, "lead", 0, &[verb, &peer_helper]));
+        member_refused(&env, &own, "lead", &[verb, &peer_helper]);
     }
     assert_eq!(env.state_of(&peer, "helper"), "stopped");
     let gate = env.path("stop-gate");
@@ -520,23 +534,32 @@ fn root_rollout_checks_recorded_live_authority_and_preserves_other_boundaries() 
         .unwrap();
     fs::write(gate, "").unwrap();
     let stopped = stop.wait_with_output().unwrap();
-    assert!(!during_stop.status.success(), "{}", both(&during_stop));
+    assert!(
+        !during_stop.status.success() && both(&during_stop).contains("is stopping"),
+        "{}",
+        both(&during_stop)
+    );
     assert!(stopped.status.success(), "{}", both(&stopped));
-    refuse(member_cmd(&env, &own, "lead", 0, &["up", &peer]));
+    refuse(
+        member_cmd(&env, &own, "lead", 0, &["up", &peer]),
+        "isn't running",
+    );
     let template_dir = tpl.parent().unwrap().to_str().unwrap();
-    refuse(member_cmd(
+    member_refused(
         &env,
         &own,
         "lead",
-        0,
         &["up", &peer, "--template", template_dir],
-    ));
-    refuse(member_cmd(&env, &own, "lead", 0, &["delete", &peer]));
+    );
+    member_refused(&env, &own, "lead", &["delete", &peer]);
     assert_eq!(env.state_of(&peer, "lead"), "stopped");
     env.ok(&["stop", &format!("{own}/{lead}")]);
     env.ok(&["start", &format!("{own}/{lead}")]);
-    refuse(member_cmd(&env, &own, "lead", 0, &check));
-    refuse(member_cmd(&env, &own, "lead", 0, &["up", &own]));
+    refuse(
+        member_cmd(&env, &own, "lead", 0, &check),
+        "start is incomplete, replaced or stopped",
+    );
+    member_refused(&env, &own, "lead", &["up", &own]);
     let latest = member_cmd(&env, &own, "lead", 1, &check).output().unwrap();
     assert!(latest.status.success(), "{}", both(&latest));
 }
@@ -595,6 +618,161 @@ exec tmux "$@"
             .lines()
             .all(|name| name != format!("brg-{peer}"))
     );
+}
+
+fn plugin_rollout() -> (Env, String, String) {
+    let env = department();
+    let own = env.create("oncall", "work/a");
+    env.write(
+        "templates/oncall/template.yaml",
+        "plugins:\n  bell: {process: [bell-watch]}\nroles:\n  lead: {prompt: lead.md}\n",
+    );
+    script(&env.path("bin/bell-watch"), "#!/bin/sh\nexec sleep 600\n");
+    let peer = env.create("oncall", "work/b");
+    (env, own, peer)
+}
+
+#[test]
+fn root_rollout_leaves_the_last_live_plugin_running() {
+    let (env, own, peer) = plugin_rollout();
+    let session = format!("=brg-{peer}:");
+    let plugin_pane = || {
+        env.tmux(&[
+            "list-panes",
+            "-s",
+            "-t",
+            &session,
+            "-F",
+            "#{window_name} #{pane_id} #{pane_dead}",
+        ])
+    };
+    env.ok(&["stop", &format!("{peer}/{}", env.member(&peer, "lead"))]);
+    let before = plugin_pane();
+    assert!(
+        before.starts_with("_bell %") && before.trim_end().ends_with(" 0"),
+        "{before}"
+    );
+    assert_eq!(before.lines().count(), 1, "{before}");
+
+    let tpl = "templates/oncall/template.yaml";
+    let roles = "roles:\n  lead: {prompt: lead.md, start: false}\n";
+    script(
+        &env.path("bin/bell-watch"),
+        "#!/bin/sh\n# Updated program.\nexec sleep 600\n",
+    );
+    for plugins in [
+        "plugins:\n  bell: {process: [bell-watch]}\n",
+        "plugins:\n  bell: {process: [bell-watch, updated]}\n",
+        "plugins:\n  bell: {actions: {ring: bell-watch}}\n",
+        "",
+    ] {
+        env.write(tpl, &format!("{plugins}{roles}"));
+        let out = member_cmd(&env, &own, "lead", 0, &["up", &peer])
+            .output()
+            .unwrap();
+        assert_eq!(plugin_pane(), before, "{plugins:?}: {}", both(&out));
+        assert!(!out.status.success(), "{plugins:?}: {}", both(&out));
+        let error = both(&out);
+        assert!(
+            error.contains("last live window") && error.contains(&format!("brg up {peer}")),
+            "{error}"
+        );
+    }
+    env.write(
+        tpl,
+        &format!("plugins:\n  bell: {{process: [bell-watch]}}\n{roles}"),
+    );
+    env.ok(&["up", &peer]);
+    let after = plugin_pane();
+    assert!(
+        after.starts_with("_bell %") && after.trim_end().ends_with(" 0"),
+        "{after}"
+    );
+    assert_ne!(after, before);
+}
+
+#[test]
+fn root_rollout_cannot_recreate_a_session_that_disappears_during_plugin_launch() {
+    let (env, own, peer) = plugin_rollout();
+    script(
+        &env.path("bin/bell-watch"),
+        "#!/bin/sh\n# Updated program.\nexec sleep 600\n",
+    );
+    let shim = env.path("drop-session/tmux");
+    fs::create_dir(shim.parent().unwrap()).unwrap();
+    let marker = env.path("peer-vanished");
+    // After plugin shutdown, drop the session before brg can launch its replacement.
+    // Both calls still go through the PrivateTmux guard.
+    script(
+        &shim,
+        &format!(
+            r#"#!/bin/sh
+PATH=${{PATH#*:}}
+export PATH
+if [ "$3" = kill-window ]; then
+    tmux "$@" || exit 1
+    tmux "$1" "$2" kill-session -t "=brg-{peer}" || exit 1
+    touch "{marker}"
+    exit
+fi
+exec tmux "$@"
+"#,
+            marker = marker.display(),
+        ),
+    );
+    let mut cmd = member_cmd(&env, &own, "lead", 0, &["up", &peer]);
+    let original_path = cmd
+        .get_envs()
+        .find(|(k, _)| *k == "PATH")
+        .unwrap()
+        .1
+        .unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(shim.parent().unwrap().to_path_buf())
+            .chain(std::env::split_paths(original_path)),
+    )
+    .unwrap();
+    let out = cmd.env("PATH", path).output().unwrap();
+    assert!(marker.exists(), "{}", both(&out));
+    let sessions = env.tmux(&["list-sessions", "-F", "#{session_name}"]);
+    assert!(
+        sessions.lines().any(|name| name == format!("brg-{own}")),
+        "{sessions}"
+    );
+    assert!(
+        sessions.lines().all(|name| name != format!("brg-{peer}")),
+        "{sessions}"
+    );
+    assert!(
+        !out.status.success() && both(&out).contains("cannot start `_bell`"),
+        "{}",
+        both(&out)
+    );
+}
+
+#[test]
+fn up_handles_stray_member_metadata_like_other_lifecycle_commands() {
+    let env = department();
+    let team = env.create("oncall", "work/a");
+    for key in ["BORGCHART_NOTES", "BORGCHART_ROLE", "BORGCHART_PARENT"] {
+        env.ok(&["stop", &team]);
+        let out = env.cmd(&["up", &team]).env(key, "stray").output().unwrap();
+        assert!(out.status.success(), "{key}: {}", both(&out));
+        env.wait_for("owner up starts the stopped team", || {
+            env.state_of(&team, "lead") == "idle"
+        });
+
+        let check = env
+            .cmd(&["up", "--check-caller"])
+            .env(key, "stray")
+            .output()
+            .unwrap();
+        assert!(
+            !check.status.success() && both(&check).contains("incomplete member context"),
+            "{key}: {}",
+            both(&check)
+        );
+    }
 }
 
 #[test]

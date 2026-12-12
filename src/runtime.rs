@@ -1202,6 +1202,7 @@ fn start_members(
 
     // Whole-team starts reconcile plugin processes after member IDs are known.
     if full {
+        let reconcile_target = reconcile.then_some(inst.id.as_str());
         let removed: Vec<_> = meta
             .plugins
             .keys()
@@ -1210,7 +1211,14 @@ fn start_members(
             .collect();
         for name in removed {
             let window = format!("_{name}");
-            stop_plugin_window(&tmux, &meta, &session, &window, &mut notes)?;
+            stop_plugin_window(
+                &tmux,
+                &meta,
+                &session,
+                &window,
+                reconcile_target,
+                &mut notes,
+            )?;
             state::remove_if_exists(&state.exec_file(&window))
                 .map_err(|e| format!("cannot remove plugin launch file for `{name}`: {e}"))?;
             state::remove_if_exists(&state.plugin_env_file(&name))
@@ -1223,7 +1231,14 @@ fn start_members(
             let window = format!("_{name}");
             let entry = &meta.plugins[name];
             let Some((argv, cwd)) = launch::process_argv(plugin, entry.dir.as_deref()) else {
-                if stop_plugin_window(&tmux, &meta, &session, &window, &mut notes)? {
+                if stop_plugin_window(
+                    &tmux,
+                    &meta,
+                    &session,
+                    &window,
+                    reconcile_target,
+                    &mut notes,
+                )? {
                     plugin_changes.insert(name.clone(), "updated".into());
                 }
                 state::remove_if_exists(&state.exec_file(&window))
@@ -1275,7 +1290,14 @@ fn start_members(
                         continue;
                     }
                 }
-                stop_plugin_window(&tmux, &meta, &session, &window, &mut notes)?;
+                stop_plugin_window(
+                    &tmux,
+                    &meta,
+                    &session,
+                    &window,
+                    reconcile_target,
+                    &mut notes,
+                )?;
             }
             let result = start_window(
                 &tmux, &brg, state, &mut meta, &session, &window, !reconcile, &spec,
@@ -2754,12 +2776,11 @@ pub fn start(inst: Instance, member: &str, resume: bool) -> Result<UpOutcome, St
 
 /// `brg up <team> [--template <path>] [--resume]`.
 pub fn up(inst: Instance, template: Option<&Path>, resume: bool) -> Result<UpOutcome, String> {
-    let caller = context::caller(None).map_err(|e| e.message)?;
     let children = if template.is_none()
         && !resume
         && !inst.id.contains('/')
         && inst.record.parent.is_none()
-        && matches!(caller, context::Caller::Member { .. })
+        && has_member_context()
         && is_current_root_lead()?
     {
         ChildTeams::ReconcileRoot
@@ -4138,6 +4159,7 @@ fn stop_plugin_window(
     meta: &Meta,
     session: &str,
     window: &str,
+    reconcile_target: Option<&str>,
     notes: &mut Vec<String>,
 ) -> Result<bool, String> {
     if tmux.window(session, window).is_none() {
@@ -4151,6 +4173,16 @@ fn stop_plugin_window(
     else {
         return Ok(false);
     };
+    let plugin = window.trim_start_matches('_');
+    if let Some(team) = reconcile_target
+        && !rows
+            .iter()
+            .any(|p| p.session == session && p.window_id != pane.window_id && !p.dead)
+    {
+        return Err(format!(
+            "stopping plugin `{plugin}` would close the last live window of team `{team}`; ask the owner to run `brg up {team}`"
+        ));
+    }
     let procs = pane_processes(
         &server,
         rows.iter()
@@ -4159,7 +4191,7 @@ fn stop_plugin_window(
     );
     server.act(&["kill-window", "-t", &pane.pane_id])?;
     if let Some(note) = end_pane_processes(procs) {
-        notes.push(format!("plugin {}: {note}", window.trim_start_matches('_')));
+        notes.push(format!("plugin {plugin}: {note}"));
     }
     Ok(true)
 }

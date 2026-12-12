@@ -158,9 +158,11 @@ enum Command {
     /// its subtree, using its latest running start. A current root lead can
     /// also use plain `up <team>` on a running top-level team. That applies
     /// changes to its running child teams and skips saved stop snapshots.
+    /// If a plugin change would close a team's last live window, ask the
+    /// owner to run `brg up <team>`.
     /// Members that start use current files and configuration.
     Up {
-        /// `<team>` or `<team>/<child-team>`.
+        /// `<team>` or `<team>/<child-team>`. Required unless using `--check-caller`.
         #[arg(add = crate::complete::instances(), required_unless_present = "check_caller")]
         target: Option<String>,
         /// Check a member's root lead permission for make up without changing state.
