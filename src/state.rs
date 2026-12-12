@@ -2,13 +2,14 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::config_snapshot::ConfigSnapshot;
+use crate::{lifecycle, registry};
 
 /// Overrides for tests and unusual setups.
 pub const ENV_STATE_HOME: &str = "BORGCHART_STATE_HOME";
@@ -271,6 +272,11 @@ pub fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         ensure_dir(parent)?;
     }
+    replace_private_file(path, contents)
+}
+
+/// Atomically replace a private file within an existing directory.
+fn replace_private_file(path: &Path, contents: &[u8]) -> io::Result<()> {
     let tmp = path.with_extension("tmp");
     let _ = fs::remove_file(&tmp);
     let mut file = fs::OpenOptions::new()
@@ -289,35 +295,112 @@ struct BlockObservation {
     since: String,
 }
 
-/// Observe a known state of this start's pane. The caller holds the team's
-/// lifecycle lock when writing, from before it reads the pane.
-pub(crate) fn observe_block(
-    state: &StateDir,
-    member: &str,
-    start_id: &str,
-    blocked: bool,
-    can_write: bool,
-) -> Option<String> {
-    let path = state.member_dir(member).join("blocked.json");
-    if !blocked {
-        if can_write {
-            let _ = remove_if_exists(&path);
-        }
-        return None;
-    }
-    let existing = fs::read(&path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<BlockObservation>(&bytes).ok())
-        .filter(|r| r.start_id == start_id && crate::bus::time::parse_utc(&r.since).is_some());
-    if existing.is_some() || !can_write {
-        return existing.map(|r| r.since);
-    }
-    let record = BlockObservation {
-        start_id: start_id.into(),
-        since: crate::bus::time::utc_now(),
+/// The exact block record before a pane read. Keep the file open so an atomic
+/// replacement cannot reuse its inode, even if both timestamps are identical.
+pub(crate) struct BlockSnapshot {
+    path: PathBuf,
+    before: Option<BlockFile>,
+}
+
+struct BlockFile {
+    _file: fs::File,
+    identity: (u64, u64),
+    bytes: Vec<u8>,
+}
+
+fn read_block_file(path: &Path) -> io::Result<Option<BlockFile>> {
+    let mut file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
     };
-    write_private(&path, &serde_json::to_vec(&record).ok()?).ok()?;
-    Some(record.since)
+    let meta = file.metadata()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(Some(BlockFile {
+        _file: file,
+        identity: (meta.dev(), meta.ino()),
+        bytes,
+    }))
+}
+
+fn block_since(file: Option<&BlockFile>, start_id: &str) -> Option<String> {
+    let record: BlockObservation = serde_json::from_slice(&file?.bytes).ok()?;
+    (record.start_id == start_id && crate::bus::time::parse_utc(&record.since).is_some())
+        .then_some(record.since)
+}
+
+impl BlockSnapshot {
+    pub(crate) fn read(state: &StateDir, member: &str) -> Option<Self> {
+        let path = state.member_dir(member).join("blocked.json");
+        let before = read_block_file(&path).ok()?;
+        Some(Self { path, before })
+    }
+
+    fn matches(&self, current: Option<&BlockFile>) -> bool {
+        match (self.before.as_ref(), current) {
+            (None, None) => true,
+            (Some(before), Some(current)) => {
+                before.identity == current.identity && before.bytes == current.bytes
+            }
+            _ => false,
+        }
+    }
+
+    /// Apply a known pane reading. A newer record wins over a delayed sample.
+    pub(crate) fn observe(
+        self,
+        state: &StateDir,
+        start: &lifecycle::Incarnation,
+        blocked: bool,
+    ) -> Option<String> {
+        if !blocked && self.before.is_none() {
+            return None;
+        }
+        let latest = read_block_file(&self.path).ok()?;
+        if blocked && let Some(since) = block_since(latest.as_ref(), &start.incarnation) {
+            return Some(since);
+        }
+        if !self.matches(latest.as_ref()) {
+            return None;
+        }
+
+        let _lock = lifecycle::try_observe(state)?;
+        // Delete unregisters a team before removing its directory. A member
+        // delete can also leave files behind after persisting its tombstone.
+        if !registry::load().ok()?.instances.contains_key(&state.id) {
+            return None;
+        }
+        let team = registry::read_instance(state).ok()?;
+        if team.id != state.id
+            || team.stopping
+            || team.role_of(&start.member).is_none()
+            || start.ended_at.is_some()
+            || lifecycle::load_incarnation(state, &start.member)
+                .ok()?
+                .as_ref()
+                != Some(start)
+        {
+            return None;
+        }
+        let latest = read_block_file(&self.path).ok()?;
+        if blocked && let Some(since) = block_since(latest.as_ref(), &start.incarnation) {
+            return Some(since);
+        }
+        if !self.matches(latest.as_ref()) {
+            return None;
+        }
+        if !blocked {
+            let _ = remove_if_exists(&self.path);
+            return None;
+        }
+        let record = BlockObservation {
+            start_id: start.incarnation.clone(),
+            since: crate::bus::time::utc_now(),
+        };
+        replace_private_file(&self.path, &serde_json::to_vec(&record).ok()?).ok()?;
+        Some(record.since)
+    }
 }
 
 /// Open (creating if needed) a member's send-lock file without following

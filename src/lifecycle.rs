@@ -3,6 +3,7 @@
 
 use std::fs::{self, File};
 use std::io;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -179,22 +180,24 @@ fn lock_file(path: &Path) -> io::Result<File> {
 }
 
 /// The team's lifecycle lock in its state folder, held by `start`
-/// and `stop` while they change anything. Status also tries this lock without
-/// waiting and can hold it across the team's member observations.
+/// and `stop` while they change anything. Status tries it without waiting
+/// only to update a block record after observing a pane.
 pub fn lock_state(state: &StateDir) -> Result<File, String> {
     let path = state.lifecycle_lock();
     lock_file(&path).map_err(|e| format!("cannot lock {}: {e}", path.display()))
 }
 
-/// Status can use the existing lifecycle lock to order observations without
-/// making a reader wait for a start or stop. A reader can still show status
-/// if the lock can't be taken.
+/// Try the lifecycle lock for a status update without waiting or creating it.
 pub(crate) fn try_observe(state: &StateDir) -> Option<File> {
-    let path = state.lifecycle_lock();
-    if !path.is_file() {
+    use rustix::fs::OFlags;
+    let file = File::options()
+        .read(true)
+        .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
+        .open(state.lifecycle_lock())
+        .ok()?;
+    if !file.metadata().ok()?.is_file() {
         return None;
     }
-    let file = state::open_lock(&path).ok()?;
     file.try_lock().ok()?;
     Some(file)
 }

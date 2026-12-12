@@ -4480,8 +4480,6 @@ fn status_with_counts(
 ) -> Result<Vec<StatusRow>, String> {
     let v = validated(inst)?;
     let state = &inst.state;
-    // Order pane observations with other readers and with changes of start.
-    let observation_lock = lifecycle::try_observe(state);
     let session = state.session();
     let tmux = tmux_for(state);
     let windows = tmux.windows(&session);
@@ -4641,23 +4639,28 @@ fn status_with_counts(
                         .as_deref()
                         .and_then(claude_remote_control_url);
                 }
-                let observed_pane = incarnation
-                    .as_ref()
-                    .ok()
-                    .and_then(Option::as_ref)
-                    .filter(|inc| inc.member == *id)
+                let observed_start =
+                    incarnation
+                        .as_ref()
+                        .ok()
+                        .and_then(Option::as_ref)
+                        .filter(|inc| {
+                            inc.member == *id
+                                && !inst.record.stopping
+                                && row.liveness == Some(Liveness::Alive)
+                                && inc.pane.as_ref().is_some_and(|pane| {
+                                    w.pid == Some(pane.pane_pid)
+                                        && pane.session == session
+                                        && pane.window == *id
+                                })
+                        });
+                let before = observed_start.and_then(|_| state::BlockSnapshot::read(state, id));
+                let observed = observed_start
                     .and_then(|inc| inc.pane.as_ref())
-                    .filter(|pane| {
-                        !inst.record.stopping
-                            && row.liveness == Some(Liveness::Alive)
-                            && w.pid == Some(pane.pane_pid)
-                            && pane.session == session
-                            && pane.window == *id
+                    .and_then(|pane| {
+                        tmux.with_socket(&pane.socket)
+                            .capture_with_title(&pane.pane_id, pane.pane_pid)
                     });
-                let observed = observed_pane.and_then(|pane| {
-                    tmux.with_socket(&pane.socket)
-                        .capture_with_title(&pane.pane_id, pane.pane_pid)
-                });
                 let fallback_screen;
                 let (title, screen) = if let Some((title, screen)) = &observed {
                     (title, screen)
@@ -4670,15 +4673,10 @@ fn status_with_counts(
                         let reading = rules.read(title, screen);
                         if observed.is_some()
                             && reading.state != State::Unknown
-                            && let Some(start_id) = row.start_id.as_deref()
+                            && let (Some(start), Some(before)) = (observed_start, before)
                         {
-                            row.blocked_since = state::observe_block(
-                                state,
-                                id,
-                                start_id,
-                                reading.state == State::Blocked,
-                                observation_lock.is_some(),
-                            );
+                            row.blocked_since =
+                                before.observe(state, start, reading.state == State::Blocked);
                         }
                         row.state = reading.state.as_str().into();
                         row.rule = reading.rule;
@@ -4828,7 +4826,6 @@ fn status_with_counts(
         }
         rows.push(row);
     }
-    drop(observation_lock);
     for (name, member) in
         plugin_targets(inst, &v).filter(|(name, _)| v.team.plugins[*name].process.is_some())
     {
