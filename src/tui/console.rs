@@ -26,12 +26,15 @@ const STALE_AFTER: Duration = REFRESH.saturating_mul(2);
 
 pub(super) struct Console {
     focus: Pane,
+    needs_visited: bool,
     activity: Activity,
     needs: Needs,
     reviews: ReviewInbox,
     selected: usize,
     offset: usize,
     needs_page: usize,
+    needs_page_up: usize,
+    needs_page_down: usize,
     detail_page: usize,
     detail_last: usize,
     modal: Option<Modal>,
@@ -149,12 +152,15 @@ impl Default for Console {
     fn default() -> Self {
         Self {
             focus: Pane::Tree,
+            needs_visited: false,
             activity: Activity::default(),
             needs: Needs::default(),
             reviews: ReviewInbox::default(),
             selected: 0,
             offset: 0,
             needs_page: 0,
+            needs_page_up: 0,
+            needs_page_down: 0,
             detail_page: 0,
             detail_last: 0,
             modal: None,
@@ -230,6 +236,14 @@ impl Console {
         self.needs.items.get(self.selected)
     }
 
+    fn show_needs(&mut self) {
+        self.focus = Pane::Needs;
+        if !self.needs_visited {
+            self.select_need(0);
+            self.needs_visited = true;
+        }
+    }
+
     fn select_need(&mut self, index: usize) {
         self.selected = index.min(self.needs.items.len().saturating_sub(1));
         self.offset = self.offset.min(self.selected);
@@ -299,10 +313,10 @@ impl Console {
         }
         if matches!(code, KeyCode::Tab | KeyCode::BackTab) && unmodified_or_shift(key.modifiers) {
             self.modal = None;
-            self.focus = match self.focus {
-                Pane::Tree => Pane::Needs,
-                Pane::Needs => Pane::Tree,
-            };
+            match self.focus {
+                Pane::Tree => self.show_needs(),
+                Pane::Needs => self.focus = Pane::Tree,
+            }
             notice.clear();
             return Input::Handled;
         }
@@ -321,7 +335,16 @@ impl Console {
                 *scroll = movement.target(*scroll, self.detail_last, self.detail_page);
             } else {
                 let last = self.needs.items.len().saturating_sub(1);
-                self.selected = movement.target(self.selected, last, self.needs_page);
+                self.selected = match movement {
+                    Movement::Page(direction) if self.needs_page > 0 => {
+                        if direction < 0 {
+                            self.needs_page_up
+                        } else {
+                            self.needs_page_down
+                        }
+                    }
+                    other => other.target(self.selected, last, self.needs_page),
+                };
             }
             notice.clear();
             return Input::Handled;
@@ -332,7 +355,7 @@ impl Console {
             return Input::Handled;
         }
         if code == KeyCode::Esc && self.focus != Pane::Needs {
-            self.focus = Pane::Needs;
+            self.show_needs();
             notice.clear();
             return Input::Handled;
         }

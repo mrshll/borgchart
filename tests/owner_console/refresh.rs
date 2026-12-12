@@ -334,9 +334,9 @@ fn explicit_writes_attach_and_quit_cancel_the_pass_before_resolutions() {
         &[],
     );
     let detail = roads.send(&tree, "lead-owl", "external:owner", "Open the ramp?", &[]);
-    roads.set_message_time(&tree, &original, "2026-01-01T12:00:01Z");
+    roads.set_message_time(&tree, &original, "2026-01-01T12:00:03Z");
     roads.set_message_time(&tree, &detail, "2026-01-01T12:00:02Z");
-    roads.set_message_time(&tree, &manual, "2026-01-01T12:00:03Z");
+    roads.set_message_time(&tree, &manual, "2026-01-01T12:00:01Z");
     let (gate, screen) = ReadGate::open(env, Some(&tree));
     screen.wait("needs you 3");
     screen.keys(&["Tab"]);
@@ -353,7 +353,7 @@ fn explicit_writes_attach_and_quit_cancel_the_pass_before_resolutions() {
 
     gate.arm("before-detail", "list-windows");
     let ack = Instant::now();
-    screen.keys(&["g", "e"]);
+    screen.keys(&["G", "e"]);
     let after_ack = screen.wait(&format!("acknowledged {tree} {manual}"));
     gate.assert_cancelled("before-ack", before_ack, ack);
     let before_detail = gate.entered("before-detail");

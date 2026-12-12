@@ -155,12 +155,24 @@ fn github_results_and_merge_update_needs_while_local_reads_fail() {
         needs_rows(&wide).any(|row| row.starts_with('>') && row.contains("Survey the pier?")),
         "{wide}"
     );
-    let mut rows = needs_rows(&wide);
-    assert!(rows.any(|row| row.contains("Repair west pier")));
-    assert!(rows.any(|row| row.contains("Survey the pier?")));
+    let review_at = needs_rows(&wide).position(|row| row.contains("Repair west pier"));
+    let message_at = needs_rows(&wide).position(|row| row.contains("Survey the pier?"));
+    assert!(
+        matches!((review_at, message_at), (Some(review), Some(message)) if review < message),
+        "expected the review before the message within Needs you\n{wide}"
+    );
     assert!(rustix::process::test_kill_process(held).is_ok());
     screen.call(&["resize-window", "-x", "60", "-y", "24"]);
-    screen.wait("[Needs you]");
+    screen.wait_for(
+        "60×24 Needs list with the review and selected message",
+        |text| {
+            needs_panel_fills_frame(text, 60, 24)
+                && needs_rows(text).any(|row| row.contains("Repair west pier"))
+                && needs_rows(text)
+                    .any(|row| row.starts_with('>') && row.contains("Survey the pier?"))
+                && text.contains("enter:details")
+        },
+    );
     screen.keys(&["r", "r", "g", "m"]);
     screen.wait("y:merge");
     screen.keys(&["y"]);
@@ -201,6 +213,77 @@ fn github_results_and_merge_update_needs_while_local_reads_fail() {
     });
     assert!(recovered.contains("needs you 1"), "{recovered}");
     screen.close();
+}
+
+#[test]
+fn first_needs_visit_starts_at_the_top_after_reviews_and_local_updates_in_tree() {
+    for key in ["Tab", "BTab", "Escape"] {
+        let roads = Roads::new();
+        let env = &roads.env;
+        let tree = roads.create("east");
+        let original = roads.send(&tree, "lead-owl", "external:owner", "Survey the pier?", &[]);
+        roads.set_message_time(&tree, &original, "2026-01-01T00:00:00Z");
+        let gh = Reviews::install(env);
+        let pulls: Vec<_> = (0..20)
+            .map(|i| {
+                let mut review = pull(
+                    &format!("roads/span-{i:02}"),
+                    &format!("Inspect span {i:02} after reopening the west ramp"),
+                    Value::Null,
+                );
+                review["timelineItems"]["nodes"][2]["createdAt"] =
+                    format!("2026-06-01T00:00:{:02}Z", 59 - i).into();
+                review
+            })
+            .collect();
+        gh.search(&pulls);
+        env.write("home/reviews/search-mode", "hold\n");
+        let screen = Screen::open(env, &gh.command(&["status", "-i"]), "60", "24");
+        let tree_ready = |count| {
+            screen.wait_for(&format!("Tree with {count} needs"), |text| {
+                text.contains("> Tree") && text.contains(&format!("needs you {count} "))
+            })
+        };
+        tree_ready(1);
+        env.write("home/reviews/search-release", "");
+        tree_ready(1 + pulls.len());
+        let request = roads.send(&tree, "lead-owl", "external:owner", "Check the deck?", &[]);
+        roads.set_message_time(&tree, &request, "2026-03-01T00:00:00Z");
+        screen.keys(&["r"]);
+        tree_ready(1 + pulls.len() + 1);
+
+        screen.keys(&[key]);
+        let first = screen.wait("enter:details");
+        println!("{key} first visit\n{first}");
+        let first_need = needs_rows(&first).nth(1);
+        assert!(
+            first_need.is_some_and(|row| row.starts_with('>') && row.contains("roads/span-00")),
+            "{first}"
+        );
+
+        let selected_second = |text: &str| {
+            needs_rows(text).any(|row| row.starts_with('>') && row.contains("roads/span-01"))
+        };
+        screen.keys(&["Down"]);
+        screen.wait_for("second newest review selected", selected_second);
+        screen.keys(&["Tab"]);
+        tree_ready(1 + pulls.len() + 1);
+        let update = roads.send(&tree, "lead-owl", "external:owner", "Check the ramp?", &[]);
+        roads.set_message_time(&tree, &update, "2026-12-31T00:00:00Z");
+        screen.keys(&["r"]);
+        tree_ready(1 + pulls.len() + 2);
+        screen.keys(&[key]);
+        let resumed = screen.wait("enter:details");
+        println!("{key} return\n{resumed}");
+        assert!(selected_second(&resumed), "{resumed}");
+        assert!(
+            needs_rows(&resumed)
+                .nth(1)
+                .is_some_and(|row| row.contains("Check the ramp?")),
+            "{resumed}"
+        );
+        screen.close();
+    }
 }
 
 #[test]
@@ -624,6 +707,101 @@ fn paging_needs_uses_visible_rows_and_detail_scroll_clamps_after_resize() {
         screen.wait("[Needs you]");
         screen.call(&["resize-window", "-x", "60", "-y", "24"]);
         selected(19);
+        screen.close();
+    }
+}
+
+#[test]
+fn paging_needs_keeps_overlap_when_rows_wrap_or_a_label_widens() {
+    for (case, key, start, end, total) in [
+        ("mixed down", "PageDown", 0, 32, 33),
+        ("mixed up", "PageUp", 32, 0, 33),
+        ("wide labels down", "PageDown", 0, 39, 40),
+        ("wide labels up", "PageUp", 39, 0, 40),
+        ("one row down", "PageDown", 0, 2, 3),
+        ("one row up", "PageUp", 2, 0, 3),
+    ] {
+        let reflow = case.starts_with("wide labels");
+        let tiny = total == 3;
+        let roads = Roads::new();
+        let env = &roads.env;
+        let gh = Reviews::install(env);
+        gh.search_page(&[], reflow);
+        let east = roads.create("east");
+        let west = reflow.then(|| roads.create("west-bridge-inspection"));
+        for i in 0..total {
+            let tree = west.as_ref().filter(|_| i % 12 == 11).unwrap_or(&east);
+            let body = if reflow {
+                format!("Span {i:02} check the deck ramp")
+            } else if tiny || (key == "PageDown" && i >= 17) || (key == "PageUp" && i < 16) {
+                format!("Span {i:02} after reopening the west ramp")
+            } else {
+                format!("Span {i:02}")
+            };
+            let id = roads.send(tree, "lead-owl", "external:owner", &body, &[]);
+            roads.set_message_time(tree, &id, &format!("2026-06-01T00:00:{:02}Z", 59 - i));
+        }
+        let screen = Screen::open(
+            env,
+            &gh.command(&["status", "-i"]),
+            "60",
+            if tiny { "9" } else { "24" },
+        );
+        screen.show_needs();
+        if reflow {
+            screen.wait("reviews may be missing");
+        }
+        let number = |row: &str| {
+            let (_, suffix) = row.split_once("Span ")?;
+            suffix.get(..2)?.parse::<usize>().ok()
+        };
+        let selected = |text: &str| {
+            needs_rows(text)
+                .skip_while(|row| !row.starts_with('>'))
+                .take(2)
+                .find_map(number)
+        };
+        let visible = |text: &str| needs_rows(text).filter_map(number).collect::<Vec<_>>();
+        screen.keys(&[if start == 0 { "g" } else { "G" }]);
+        let mut frame = screen.wait_for(case, |text| selected(text) == Some(start));
+        let mut current = start;
+        let mut seen = vec![false; total];
+        for _ in 0..total {
+            let page = visible(&frame);
+            println!("{case}: selected {current:02}, visible {page:?}");
+            assert!(page.contains(&current), "{frame}");
+            if tiny {
+                assert_eq!(page, [current], "{frame}");
+            }
+            for &row in &page {
+                seen[row] = true;
+            }
+            if current == end {
+                break;
+            }
+            screen.keys(&[key]);
+            let next = screen.wait_for(case, |text| {
+                selected(text).is_some_and(|target| target != current)
+            });
+            let target = selected(&next).unwrap();
+            assert!(
+                (key == "PageDown" && target > current) || (key == "PageUp" && target < current),
+                "{frame}\n{next}"
+            );
+            let next_page = visible(&next);
+            if tiny {
+                assert_eq!(current.abs_diff(target), 1, "{frame}\n{next}");
+            } else {
+                assert!(
+                    next_page.iter().any(|row| page.contains(row)),
+                    "{case} lost overlap from {page:?} to {next_page:?}\n{frame}\n{next}"
+                );
+            }
+            current = target;
+            frame = next;
+        }
+        assert_eq!(current, end, "{case}\n{frame}");
+        assert!(seen.into_iter().all(|row| row), "{case} skipped rows");
         screen.close();
     }
 }

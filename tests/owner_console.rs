@@ -115,6 +115,14 @@ struct Screen<'a> {
     socket: String,
 }
 
+fn needs_panel_fills_frame(text: &str, width: usize, height: usize) -> bool {
+    text.lines().count() == height
+        && text.contains("Tree │ [Needs you]")
+        && text.lines().rev().nth(2).is_some_and(|border| {
+            border.starts_with('╰') && border.ends_with('╯') && border.chars().count() == width
+        })
+}
+
 impl<'a> Screen<'a> {
     fn open(env: &'a Env, cmd: &Command, width: &str, height: &str) -> Self {
         let screen = Self {
@@ -567,7 +575,7 @@ fn owner_opens_on_tree_and_switches_to_needs_at_every_size() {
         text.lines()
             .any(|row| row.starts_with("│>") && row.contains(&member))
     });
-    screen.keys(&["g", "-", "Space"]);
+    screen.keys(&["g", "-"]);
     roads.send(
         &tree,
         "lead-owl",
@@ -575,7 +583,6 @@ fn owner_opens_on_tree_and_switches_to_needs_at_every_size() {
         "The deck is open",
         &[],
     );
-    screen.keys(&["r"]);
     assert!(screen.wait("The deck is open").contains("> Tree"));
     screen.call(&["resize-window", "-t", "screen:", "-x", "60", "-y", "10"]);
     let short = screen.wait("Activity hidden");
@@ -602,21 +609,24 @@ fn owner_inbox_resolves_only_same_authors_replies_and_other_callers_leave_them_u
     let east = roads.create("east");
     let west = roads.create("west");
     let closed = roads.create("closed");
-    let older = roads.send(
+    let west_request = roads.send(
         &west,
         "lead-owl",
         "external:owner",
         "Close north tunnel?",
         &[],
     );
-    let newer = roads.send(
+    let east_request = roads.send(
         &east,
         "lead-owl",
         "external:owner",
         "Inspect east pier?",
         &[],
     );
-    assert_eq!(older, newer, "the requests must share a local ID");
+    assert_eq!(
+        west_request, east_request,
+        "the requests must share a local ID"
+    );
     let acknowledged = roads.send(&east, "lead-owl", "external:owner", "Closed last week", &[]);
     roads
         .env
@@ -645,17 +655,17 @@ fn owner_inbox_resolves_only_same_authors_replies_and_other_callers_leave_them_u
         "scout-fox",
         "external:owner",
         "Different author",
-        &[&newer],
+        &[&east_request],
     );
-    roads.set_message_time(&west, &older, "2026-01-03T00:00:00Z");
-    roads.set_message_time(&east, &newer, "2026-01-02T00:00:00Z");
+    roads.set_message_time(&west, &west_request, "2026-01-03T00:00:00Z");
+    roads.set_message_time(&east, &east_request, "2026-01-02T00:00:00Z");
     roads.set_message_time(&east, &unrelated, "2026-01-01T00:00:00Z");
     roads.send(
         &east,
         "lead-owl",
         "external:traffic",
         "Other inbox",
-        &[&newer],
+        &[&east_request],
     );
     roads.send(
         &closed,
@@ -757,19 +767,25 @@ fn owner_inbox_resolves_only_same_authors_replies_and_other_callers_leave_them_u
     // Opening a request leaves it unread. When the west request disappears,
     // the selected east request must stay selected rather than its neighbour.
     screen.keys(&["g", "Enter"]);
-    assert!(screen.wait("From roads-west/lead-owl").contains(&older));
-    assert_eq!(roads.record(&west, &older)["acked"], false);
+    assert!(
+        screen
+            .wait("From roads-west/lead-owl")
+            .contains(&west_request)
+    );
+    assert_eq!(roads.record(&west, &west_request)["acked"], false);
     screen.keys(&["Escape"]);
     screen.wait("enter:details");
     screen.keys(&["Down", "Enter"]);
     screen.wait("From roads-east/lead-owl");
     screen.keys(&["Escape"]);
     screen.wait("enter:details");
-    roads.env.ok(&["msg", "ack", "--team", &west, &older]);
+    roads
+        .env
+        .ok(&["msg", "ack", "--team", &west, &west_request]);
     screen.wait("needs you 2");
     screen.keys(&["e"]);
     screen.wait("needs you 1");
-    assert_eq!(roads.record(&east, &newer)["acked"], true);
+    assert_eq!(roads.record(&east, &east_request)["acked"], true);
     assert_eq!(roads.record(&east, &unrelated)["acked"], false);
 
     screen.keys(&["Tab", "r"]);
@@ -981,7 +997,11 @@ fn owner_console_preserves_action_target_over_resize_and_refresh() {
     screen.keys(&["Escape"]);
     screen.wait("After the night test.");
     screen.call(&["resize-window", "-x", "60", "-y", "24"]);
-    screen.wait("[Needs you]");
+    screen.wait_for("60×24 Needs detail for the west message", |text| {
+        needs_panel_fills_frame(text, 60, 24)
+            && text.contains("After the night test.")
+            && text.contains("esc/q:back")
+    });
     screen.keys(&["Escape"]);
     screen.wait("enter:details");
     screen.keys(&["BTab"]);

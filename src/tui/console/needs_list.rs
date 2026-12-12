@@ -35,8 +35,13 @@ impl Console {
         let mut offset = self.offset.clamp(first, self.selected) - first;
         let fit = |offset: usize| fitting(rows[offset..].iter(), height, label_cap, text_end);
         let (mut count, mut label_width) = fit(offset);
+        let (above, _) = fitting(rows[..=selected].iter().rev(), height, label_cap, text_end);
+        let (below, _) = fit(selected);
+        // Start each fit at the current selection so it can overlap the next
+        // page. Take one step when the selection uses the entire page.
+        self.needs_page_up = self.selected.saturating_sub((above - 1).max(1));
+        self.needs_page_down = (self.selected + (below - 1).max(1)).min(self.needs.items.len() - 1);
         if selected >= offset + count {
-            let (above, _) = fitting(rows[..=selected].iter().rev(), height, label_cap, text_end);
             offset = selected + 1 - above;
             (count, label_width) = fit(offset);
         } else if end == self.needs.items.len() && offset + count == rows.len() {
