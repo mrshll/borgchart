@@ -17,12 +17,27 @@ use crate::address::{self, Instance};
 use crate::runtime::{self, StatusRow};
 use crate::tree;
 
+mod activity;
 mod console;
 mod needs;
 
 const REFRESH: Duration = Duration::from_secs(2);
 const SELECTION: &str = "> ";
 const FOLD_INSTANCE: &str = "~";
+
+fn safe_chars(text: &str) -> impl Iterator<Item = char> {
+    text.chars().filter_map(|c| match c {
+        '\n' => Some(c),
+        '\t' => Some(' '),
+        '\u{061c}'
+        | '\u{200e}'
+        | '\u{200f}'
+        | '\u{202a}'..='\u{202e}'
+        | '\u{2066}'..='\u{2069}' => None,
+        c if c.is_control() => None,
+        _ => Some(c),
+    })
+}
 
 /// Spinner cadence; data is still read only at the chosen refresh interval.
 pub const SPIN_INTERVAL: Duration = Duration::from_millis(500);
@@ -382,6 +397,14 @@ struct Section {
 }
 
 impl Section {
+    fn from_status(inst: Instance, rows: Result<Vec<StatusRow>, String>, all: bool) -> Self {
+        let (header, rows) = match rows {
+            Ok(rows) => (runtime::header_as(&inst, true), rows),
+            Err(e) => (format!("{}: {e}", inst.id), Vec::new()),
+        };
+        Self::new(inst, header, rows, all)
+    }
+
     fn new(inst: Instance, header: String, rows: Vec<StatusRow>, all: bool) -> Self {
         let tree_rows = runtime::display_rows(&rows);
         let tree = if all {
@@ -402,20 +425,17 @@ impl Section {
 /// every team, one whose status fails shows its error as its header.
 /// `all` shows every row, including roles that a terminal usually hides.
 fn load(one: Option<&Instance>, all: bool) -> Result<Vec<Section>, String> {
-    let section = |inst: Instance, rows: Result<Vec<StatusRow>, String>| {
-        let (header, rows) = match rows {
-            Ok(rows) => (runtime::header_as(&inst, true), rows),
-            Err(e) => (format!("{}: {e}", inst.id), Vec::new()),
-        };
-        Section::new(inst, header, rows, all)
-    };
     match one {
-        Some(inst) => Ok(vec![section(inst.clone(), Ok(runtime::status(inst)?))]),
+        Some(inst) => Ok(vec![Section::from_status(
+            inst.clone(),
+            Ok(runtime::status(inst)?),
+            all,
+        )]),
         None => Ok(address::every()?
             .into_iter()
             .map(|inst| {
                 let rows = runtime::status(&inst);
-                section(inst, rows)
+                Section::from_status(inst, rows, all)
             })
             .collect()),
     }
@@ -966,14 +986,16 @@ fn draw_tree(
     }
 }
 
-/// Reuse the status rows for the global inbox and for the tree on the left.
+/// Refresh the global panes before scoping the Tree pane.
 fn load_console(
     owner: &mut console::Console,
     one: Option<&Instance>,
     all: bool,
 ) -> Result<Vec<Section>, String> {
-    let mut sections = load(None, all)?;
-    owner.refresh(&sections);
+    let mut sections = owner.refresh(address::every()?.into_iter().map(|inst| {
+        let (rows, messages) = runtime::status_with_messages(&inst, true);
+        (Section::from_status(inst, rows, all), messages)
+    }));
     if let Some(inst) = one {
         if let Some(index) = sections.iter().position(|s| s.inst.id == inst.id) {
             return Ok(vec![sections.swap_remove(index)]);

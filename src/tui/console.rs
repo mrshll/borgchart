@@ -1,4 +1,4 @@
-//! The outside caller's Needs you and Tree panes share one terminal and focus.
+//! The outside caller's Needs you, Tree and Activity panes share one focus.
 
 use std::io::{self, Write};
 use std::time::SystemTime;
@@ -7,17 +7,37 @@ use crate::runtime::{self, SendError};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::Section;
+use super::activity::Activity;
 use super::needs::{Blocked, Message, Need, Needs};
 
 mod draw;
 
 pub(super) struct Console {
-    tree_focused: bool,
+    focus: Pane,
+    activity: Activity,
+    paused: Option<Activity>,
     needs: Needs,
     selected: usize,
     offset: usize,
     modal: Option<Modal>,
     refreshed: SystemTime,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pane {
+    Needs,
+    Tree,
+    Activity,
+}
+
+impl Pane {
+    fn next(self, backwards: bool) -> Self {
+        match (self, backwards) {
+            (Self::Activity, false) | (Self::Tree, true) => Self::Needs,
+            (Self::Needs, false) | (Self::Activity, true) => Self::Tree,
+            (Self::Tree, false) | (Self::Needs, true) => Self::Activity,
+        }
+    }
 }
 
 enum Modal {
@@ -36,7 +56,9 @@ pub(super) enum Input {
 impl Default for Console {
     fn default() -> Self {
         Self {
-            tree_focused: false,
+            focus: Pane::Needs,
+            activity: Activity::default(),
+            paused: None,
             needs: Needs::default(),
             selected: 0,
             offset: 0,
@@ -47,9 +69,21 @@ impl Default for Console {
 }
 
 impl Console {
-    pub(super) fn refresh(&mut self, sections: &[Section]) {
+    pub(super) fn refresh(
+        &mut self,
+        load: impl Iterator<Item = (Section, Option<runtime::StatusMessages>)>,
+    ) -> Vec<Section> {
+        let mut next = Needs::default();
+        let mut activity = Activity::default();
+        let sections: Vec<_> = load
+            .map(|(section, messages)| {
+                next.read_inbox(&section.inst, messages, &mut activity);
+                section
+            })
+            .collect();
         self.refreshed = SystemTime::now();
-        let next = Needs::collect(sections, self.refreshed);
+        next.finish(&sections, self.refreshed);
+        self.activity = activity;
         let index = self.selected().and_then(|selected| {
             next.items
                 .iter()
@@ -58,6 +92,7 @@ impl Console {
         self.selected =
             index.unwrap_or_else(|| self.selected.min(next.items.len().saturating_sub(1)));
         self.needs = next;
+        sections
     }
 
     fn selected(&self) -> Option<&Need> {
@@ -118,12 +153,27 @@ impl Console {
         }
         if matches!(code, KeyCode::Tab | KeyCode::BackTab) {
             self.modal = None;
-            self.tree_focused = !self.tree_focused;
+            self.focus = self
+                .focus
+                .next(code == KeyCode::BackTab || key.modifiers.contains(KeyModifiers::SHIFT));
             notice.clear();
             return Input::Handled;
         }
-        if self.tree_focused {
-            return Input::Tree;
+        match self.focus {
+            Pane::Tree => return Input::Tree,
+            Pane::Activity => {
+                return match code {
+                    KeyCode::Char('q') | KeyCode::Esc => Input::Quit,
+                    KeyCode::Char(' ') => {
+                        if self.paused.take().is_none() {
+                            self.paused = Some(self.activity.clone());
+                        }
+                        Input::Handled
+                    }
+                    _ => Input::Handled,
+                };
+            }
+            Pane::Needs => {}
         }
         if code == KeyCode::Char('q') {
             return Input::Quit;

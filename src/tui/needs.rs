@@ -8,9 +8,9 @@ use crate::bus::outcome::{Code, Failure};
 use crate::bus::record::{Draft, Recipient, Record};
 use crate::bus::store::{self, Bus, Snapshot, WaitSnapshot};
 use crate::bus::time::parse_utc;
-use crate::runtime::{self, SendError, SendOutcome, StatusRow};
+use crate::runtime::{self, SendError, SendOutcome, StatusMessages, StatusRow};
 
-use super::Section;
+use super::{Section, activity::Activity};
 
 const TO_OWNER: &str = "external:owner";
 const BLOCK_AGE: Duration = Duration::from_secs(120);
@@ -138,38 +138,41 @@ pub(super) struct Needs {
 }
 
 impl Needs {
-    pub(super) fn collect(sections: &[Section], now: SystemTime) -> Self {
-        let mut needs = Self::default();
-        for section in sections {
-            let inst = &section.inst;
-            match inbox(inst) {
-                Ok(Some((records, complete))) => {
-                    needs.items.extend(records.into_iter().map(|record| {
-                        Need::Message(Message {
-                            tree: inst.id.clone(),
-                            record,
-                        })
-                    }));
-                    if !complete {
-                        needs.unavailable.push(inst.id.clone());
-                    }
+    pub(super) fn read_inbox(
+        &mut self,
+        inst: &Instance,
+        observed: Option<StatusMessages>,
+        activity: &mut Activity,
+    ) {
+        match inbox(inst, observed, activity) {
+            Ok(Some((records, complete))) => {
+                self.items.extend(records.into_iter().map(|record| {
+                    Need::Message(Message {
+                        tree: inst.id.clone(),
+                        record,
+                    })
+                }));
+                if !complete {
+                    self.unavailable.push(inst.id.clone());
                 }
-                Ok(None) => {}
-                Err(_) => needs.unavailable.push(inst.id.clone()),
             }
+            Ok(None) => {}
+            Err(_) => self.unavailable.push(inst.id.clone()),
         }
-        needs.items.extend(
+    }
+
+    pub(super) fn finish(&mut self, sections: &[Section], now: SystemTime) {
+        self.items.extend(
             sections
                 .iter()
                 .flat_map(|s| &s.rows)
                 .filter_map(|row| Blocked::observed(row, now).map(Need::Blocked)),
         );
         // Per-store order is already by sequence. Keep it for equal timestamps.
-        needs.items.sort_by_cached_key(|need| {
+        self.items.sort_by_cached_key(|need| {
             let since = need.since();
             (since.is_none(), since)
         });
-        needs
     }
 }
 
@@ -182,31 +185,51 @@ fn snapshot(bus: &Bus) -> Result<Snapshot, Failure> {
 
 /// A root member resolves its own owner request by replying to it in the same
 /// store. The reply depends on its originals being acknowledged first.
-fn inbox(inst: &Instance) -> Result<Option<(Vec<Record>, bool)>, Failure> {
+fn inbox(
+    inst: &Instance,
+    observed: Option<StatusMessages>,
+    activity: &mut Activity,
+) -> Result<Option<(Vec<Record>, bool)>, Failure> {
     let bus = match store::open(&inst.state) {
         Ok(bus) => bus,
         Err(e) if e.code == Code::NotConfigured => return Ok(None),
         Err(e) => return Err(e),
     };
-    let mut snap = snapshot(&bus)?;
+    // A status observation is for display. Pending resolutions always
+    // start from a fresh read and take the usual validating write path.
+    let observed = observed
+        .and_then(|messages| messages.for_store(&bus))
+        .filter(|snap| resolution_ids(snap, |author| root_author(&bus, author)).is_empty());
+    let (snap, complete) = match observed {
+        Some(snap) => (snap, true),
+        None => resolve(&bus)?,
+    };
     let recipient = Recipient::External(OWNER.into());
-    let mut complete = snap.healthy();
-    if complete {
-        let ids = resolution_ids(&snap, |author| root_author(&bus, author));
-        if !ids.is_empty() {
-            complete = store::try_ack(&bus, &caller(), &ids).is_ok();
-            // Some writes may have succeeded even on error. If the next read
-            // is busy, keep the readable inbox until another refresh.
-            match snapshot(&bus) {
-                Ok(new) => snap = new,
-                Err(_) => complete = false,
-            }
-        }
+    for record in snap.records.values().rev() {
+        activity.record(&inst.id, record);
     }
     Ok(Some((
         store::list(&snap, &recipient).records,
         complete && snap.healthy(),
     )))
+}
+
+fn resolve(bus: &Bus) -> Result<(Snapshot, bool), Failure> {
+    let mut snap = snapshot(bus)?;
+    let mut complete = snap.healthy();
+    if complete {
+        let ids = resolution_ids(&snap, |author| root_author(bus, author));
+        if !ids.is_empty() {
+            complete = store::try_ack(bus, &caller(), &ids).is_ok();
+            // Some writes may have succeeded even on error. If the next read
+            // is busy, keep the readable inbox until another refresh.
+            match snapshot(bus) {
+                Ok(new) => snap = new,
+                Err(_) => complete = false,
+            }
+        }
+    }
+    Ok((snap, complete))
 }
 
 fn root_author(bus: &Bus, author: &str) -> bool {

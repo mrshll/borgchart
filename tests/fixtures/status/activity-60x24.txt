@@ -1,0 +1,24 @@
+borgchart    needs you 2  ! 1 alert  · 1 idle
+Needs you │ Tree │ [Activity]
+╭ > Activity ──────────────────────────────────────────────╮
+│ 11:59:57 crew-oak → lead-owl  Tunnel lights passed the ni│
+│ 11:22:00 lead-owl → owner  Approve bridge detour? After t│
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+╰──────────────────────────────────────────────────────────╯
+Space pause traffic · newest first · UTC
+Tab next pane · Shift-Tab previous · q quit
