@@ -15,6 +15,7 @@ use super::outcome::{Code, Failure};
 pub const ENV_MEMBER: &str = "BORGCHART_MEMBER";
 /// A unique ID for one start of one member.
 pub const ENV_INCARNATION: &str = "BORGCHART_INCARNATION";
+pub(crate) const OWNER: &str = "owner";
 
 const MEMBER_ONLY_ENV: [&str; 5] = [
     ENV_MEMBER,
@@ -133,9 +134,7 @@ pub fn caller_from(
             Code::Usage,
             format!("`--external {name}`: names match [a-z][a-z0-9_-]{{0,31}}"),
         )),
-        None if instance.is_none() => Ok(Caller::External {
-            name: "owner".into(),
-        }),
+        None if instance.is_none() => Ok(Caller::External { name: OWNER.into() }),
         None => Ok(Caller::Operator),
     }
 }

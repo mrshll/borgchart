@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::time::{Duration, Instant};
 
-use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::event::{
+    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEventKind, KeyModifiers,
+};
 use ratatui::layout::{Constraint, Layout, Margin, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -14,6 +16,9 @@ use ratatui::widgets::{Block, BorderType, Cell, Clear, Paragraph, Row, Table, Ta
 use crate::address::{self, Instance};
 use crate::runtime::{self, StatusRow};
 use crate::tree;
+
+mod console;
+mod needs;
 
 const REFRESH: Duration = Duration::from_secs(2);
 const SELECTION: &str = "> ";
@@ -640,6 +645,45 @@ fn draw(
         Constraint::Length(2),
     ])
     .areas(frame.area());
+    draw_tree(
+        frame,
+        top,
+        title,
+        sections,
+        headers,
+        table_state,
+        note,
+        colour,
+        spin,
+        false,
+    );
+    let help = Line::from(format!(
+        "j/k move · enter attach/expand (detach: tmux prefix, then d) · {} · r refresh · q quit",
+        all_hint(all),
+    ))
+    .style(tone_style(tree::Tone::Faded, colour));
+    let every: Vec<StatusRow> = sections.iter().flat_map(|s| s.rows.clone()).collect();
+    let summary = summary_line(&every, colour);
+    frame.render_widget(Paragraph::new(summary), band);
+    frame.render_widget(
+        Paragraph::new(vec![Line::from(message.to_string()), help]),
+        bottom,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_tree(
+    frame: &mut ratatui::Frame,
+    top: Rect,
+    title: &str,
+    sections: &[Section],
+    headers: bool,
+    table_state: &mut TableState,
+    note: Option<&str>,
+    colour: bool,
+    spin: Option<usize>,
+    focused: bool,
+) {
     // The same tree and columns as `brg status`, each team's tree its own.
     let prefixes: Vec<BTreeMap<String, String>> = sections
         .iter()
@@ -849,7 +893,14 @@ fn draw(
         .block(
             Block::bordered()
                 .border_type(BorderType::Rounded)
-                .border_style(tone_style(tree::Tone::Faded, colour))
+                .border_style(tone_style(
+                    if focused {
+                        tree::Tone::Team
+                    } else {
+                        tree::Tone::Faded
+                    },
+                    colour,
+                ))
                 .title(Span::styled(
                     format!(" {title} "),
                     Style::default().add_modifier(Modifier::BOLD),
@@ -913,18 +964,30 @@ fn draw(
             Rect::new(x, row_y, inner.right().saturating_sub(x), 1),
         );
     }
-    let help = Line::from(format!(
-        "j/k move · enter attach/expand (detach: tmux prefix, then d) · {} · r refresh · q quit",
-        all_hint(all),
-    ))
-    .style(tone_style(tree::Tone::Faded, colour));
-    let every: Vec<StatusRow> = sections.iter().flat_map(|s| s.rows.clone()).collect();
-    let summary = summary_line(&every, colour);
-    frame.render_widget(Paragraph::new(summary), band);
-    frame.render_widget(
-        Paragraph::new(vec![Line::from(message.to_string()), help]),
-        bottom,
-    );
+}
+
+/// Reuse the status rows for the global inbox and for the tree on the left.
+fn load_console(
+    owner: &mut console::Console,
+    one: Option<&Instance>,
+    all: bool,
+) -> Result<Vec<Section>, String> {
+    let mut sections = load(None, all)?;
+    owner.refresh(&sections);
+    if let Some(inst) = one {
+        if let Some(index) = sections.iter().position(|s| s.inst.id == inst.id) {
+            return Ok(vec![sections.swap_remove(index)]);
+        }
+        return Ok(load(one, all).unwrap_or_else(|error| {
+            vec![Section::new(
+                inst.clone(),
+                format!("{}: {error}", inst.id),
+                Vec::new(),
+                all,
+            )]
+        }));
+    }
+    Ok(sections)
 }
 
 /// `brg status -i`. With no team, every team, each under its
@@ -932,7 +995,12 @@ fn draw(
 pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
     let colour = tree::colour_wanted(true);
     let mut all = false;
-    let mut sections = load(one, all)?;
+    let mut owner = matches!(crate::bus::context::caller(None), Ok(c) if c == needs::caller())
+        .then(console::Console::default);
+    let mut sections = match &mut owner {
+        Some(owner) => load_console(owner, one, all)?,
+        None => load(one, all)?,
+    };
     let headers = one.is_none();
     // One team: the same header line as `brg status` on a terminal (the
     // team and its working folder) as the title.
@@ -942,18 +1010,20 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
     };
     let mut table_state = TableState::default().with_selected(Some(0));
     let mut message = String::new();
-    let mut terminal = ratatui::try_init().map_err(|e| format!("cannot start the screen: {e}"))?;
-    // Alternate-screen entry may leave old terminal contents visible.
-    if let Err(e) = terminal.clear() {
-        ratatui::restore();
-        return Err(format!("cannot clear the screen: {e}"));
-    }
+    let owner_mode = owner.is_some();
+    let mut terminal = interactive_terminal(owner_mode)?;
     let mut last = Instant::now();
     let mut last_spin = Instant::now();
     let mut spin: usize = 0;
-    let result = loop {
+    let result = 'interactive: loop {
         if last.elapsed() >= REFRESH {
-            reload(one, all, headers, &mut sections, &mut table_state);
+            if let Some(owner) = &mut owner {
+                if let Ok(new) = load_console(owner, one, all) {
+                    replace_sections(new, headers, &mut sections, &mut table_state);
+                }
+            } else {
+                reload(one, all, headers, &mut sections, &mut table_state);
+            }
             last = Instant::now();
         }
         let animate = colour && working(&sections);
@@ -968,18 +1038,48 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
         }
         let note = (headers && sections.is_empty()).then(address::known);
         if let Err(e) = terminal.draw(|f| {
-            draw(
-                f,
-                &title,
-                &sections,
-                headers,
-                &mut table_state,
-                &message,
-                note.as_deref(),
-                colour,
-                animate.then_some(spin),
-                all,
-            )
+            if let Some(owner) = &mut owner {
+                let rows: Vec<_> = sections.iter().flat_map(|s| s.rows.clone()).collect();
+                owner.draw(f, &rows, all, &message, colour, |f, area, focused| {
+                    let title = if headers {
+                        format!("{}Tree", if focused { "> " } else { "" })
+                    } else {
+                        let header = sections.first().map_or(title.as_str(), |s| &s.header);
+                        format!("{}Tree · {header}", if focused { "> " } else { "" })
+                    };
+                    let mut unfocused = table_state.with_selected(None);
+                    let state = if focused {
+                        &mut table_state
+                    } else {
+                        &mut unfocused
+                    };
+                    draw_tree(
+                        f,
+                        area,
+                        &title,
+                        &sections,
+                        headers,
+                        state,
+                        note.as_deref(),
+                        colour,
+                        animate.then_some(spin),
+                        focused,
+                    );
+                });
+            } else {
+                draw(
+                    f,
+                    &title,
+                    &sections,
+                    headers,
+                    &mut table_state,
+                    &message,
+                    note.as_deref(),
+                    colour,
+                    animate.then_some(spin),
+                    all,
+                );
+            }
         }) {
             break Err(e.to_string());
         }
@@ -993,83 +1093,143 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
             Ok(false) => continue,
             Ok(true) => {}
         }
-        let Ok(Event::Key(key)) = event::read() else {
-            continue;
+        let key = match event::read() {
+            Ok(Event::Key(key)) if key.kind == KeyEventKind::Press => key,
+            Ok(Event::Paste(text)) => {
+                if let Some(owner) = &mut owner {
+                    owner.paste(&text, &mut message);
+                }
+                continue;
+            }
+            _ => continue,
         };
-        if key.kind != KeyEventKind::Press {
-            continue;
-        }
-        let selected = table_state.selected().unwrap_or(0);
-        match key.code {
-            KeyCode::Char('q') | KeyCode::Esc => break Ok(()),
-            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => break Ok(()),
-            KeyCode::Char('j') | KeyCode::Down => {
-                if !lines.is_empty() {
-                    table_state.select(Some((selected + 1).min(lines.len() - 1)));
-                }
-            }
-            KeyCode::Char('k') | KeyCode::Up => {
-                table_state.select(Some(selected.saturating_sub(1)))
-            }
-            KeyCode::Char('a') => {
-                all = !all;
-                reload(one, all, headers, &mut sections, &mut table_state);
-                message.clear();
-            }
-            KeyCode::Char('r') => {
-                reload(one, all, headers, &mut sections, &mut table_state);
-                message.clear();
-            }
-            KeyCode::Enter => {
-                let Some(&(s, r)) = lines.get(selected) else {
-                    continue;
-                };
-                let section = &sections[s];
-                let Some(row) = r.map(|r| &section.tree[r]) else {
-                    message = format!("{} is a team; select one of its members", section.inst.id);
-                    continue;
-                };
-                if is_fold(row) {
-                    all = true;
-                    reload(one, all, headers, &mut sections, &mut table_state);
-                    message.clear();
+        let blocked_target = if let Some(owner) = &mut owner {
+            match owner.key(key, &mut message) {
+                console::Input::Quit => break Ok(()),
+                console::Input::Handled => continue,
+                console::Input::Refresh => {
+                    last = Instant::now() - REFRESH;
                     continue;
                 }
-                if row.kind != "member" {
-                    message = format!("{} is a {}; select one of its members", row.name, row.kind);
-                    continue;
-                }
-                if row.state == runtime::STOPPED || row.state == runtime::NOT_STARTED {
-                    message = format!("{} is not running", row.name);
-                    continue;
-                }
-                let name = row.name.clone();
-                let inst = match address::instance(&row.instance) {
-                    Ok(inst) => inst,
+                console::Input::Tree => None,
+                console::Input::Attach(blocked) => match blocked.target() {
+                    Ok(inst) => Some((inst, blocked.member)),
                     Err(e) => {
                         message = e;
+                        last = Instant::now() - REFRESH;
                         continue;
                     }
-                };
-                ratatui::restore();
-                let outcome = runtime::attach_and_wait(&inst, &name);
-                terminal = match ratatui::try_init() {
-                    Ok(t) => t,
-                    Err(e) => break Err(format!("cannot restore the screen: {e}")),
-                };
-                let _ = terminal.clear();
-                message = match outcome {
-                    Ok(()) => format!("back from {name}"),
-                    Err(e) => e,
-                };
-                reload(one, all, headers, &mut sections, &mut table_state);
-                last = Instant::now();
+                },
             }
-            _ => {}
-        }
+        } else {
+            None
+        };
+        let selected = table_state.selected().unwrap_or(0);
+        let (inst, name) = 'target: {
+            if let Some(target) = blocked_target {
+                break 'target target;
+            }
+            match key.code {
+                KeyCode::Char('q') | KeyCode::Esc => break 'interactive Ok(()),
+                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    break 'interactive Ok(());
+                }
+                KeyCode::Char('j') | KeyCode::Down => {
+                    if !lines.is_empty() {
+                        table_state.select(Some((selected + 1).min(lines.len() - 1)));
+                    }
+                }
+                KeyCode::Char('k') | KeyCode::Up => {
+                    table_state.select(Some(selected.saturating_sub(1)))
+                }
+                KeyCode::Char('a') => {
+                    all = !all;
+                    reload(one, all, headers, &mut sections, &mut table_state);
+                    message.clear();
+                }
+                KeyCode::Char('r') => {
+                    if owner_mode {
+                        last = Instant::now() - REFRESH;
+                    } else {
+                        reload(one, all, headers, &mut sections, &mut table_state);
+                    }
+                    message.clear();
+                }
+                KeyCode::Enter => {
+                    let Some(&(s, r)) = lines.get(selected) else {
+                        continue 'interactive;
+                    };
+                    let section = &sections[s];
+                    let Some(row) = r.map(|r| &section.tree[r]) else {
+                        message =
+                            format!("{} is a team; select one of its members", section.inst.id);
+                        continue 'interactive;
+                    };
+                    if is_fold(row) {
+                        all = true;
+                        reload(one, all, headers, &mut sections, &mut table_state);
+                        message.clear();
+                        continue 'interactive;
+                    }
+                    if row.kind != "member" {
+                        message =
+                            format!("{} is a {}; select one of its members", row.name, row.kind);
+                        continue 'interactive;
+                    }
+                    if row.state == runtime::STOPPED || row.state == runtime::NOT_STARTED {
+                        message = format!("{} is not running", row.name);
+                        continue 'interactive;
+                    }
+                    let name = row.name.clone();
+                    let inst = match address::instance(&row.instance) {
+                        Ok(inst) => inst,
+                        Err(e) => {
+                            message = e;
+                            continue 'interactive;
+                        }
+                    };
+                    break 'target (inst, name);
+                }
+                _ => {}
+            }
+            continue 'interactive;
+        };
+        restore_interactive(owner_mode);
+        let outcome = runtime::attach_and_wait(&inst, &name);
+        terminal = match interactive_terminal(owner_mode) {
+            Ok(t) => t,
+            Err(e) => break Err(format!("cannot restore the screen: {e}")),
+        };
+        message = match outcome {
+            Ok(()) => format!("back from {name}"),
+            Err(e) => e,
+        };
+        last = Instant::now() - REFRESH;
     };
-    ratatui::restore();
+    restore_interactive(owner_mode);
     result
+}
+
+fn interactive_terminal(owner: bool) -> Result<ratatui::DefaultTerminal, String> {
+    let mut terminal = ratatui::try_init().map_err(|e| format!("cannot start the screen: {e}"))?;
+    // Alternate-screen entry may leave old terminal contents visible.
+    if let Err(e) = terminal.clear().and_then(|()| {
+        if owner {
+            crossterm::execute!(std::io::stdout(), EnableBracketedPaste)?;
+        }
+        Ok(())
+    }) {
+        restore_interactive(owner);
+        return Err(format!("cannot set up the screen: {e}"));
+    }
+    Ok(terminal)
+}
+
+fn restore_interactive(owner: bool) {
+    if owner {
+        let _ = crossterm::execute!(std::io::stdout(), DisableBracketedPaste);
+    }
+    ratatui::restore();
 }
 
 #[cfg(test)]
@@ -1820,7 +1980,7 @@ mod fold_tests {
         Section::new(inst, "demo  folder /example/work".into(), rows, all)
     }
 
-    fn paint(
+    pub(super) fn paint(
         terminal: &mut Terminal<TestBackend>,
         draw: impl FnOnce(&mut ratatui::Frame),
     ) -> String {

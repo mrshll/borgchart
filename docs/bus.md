@@ -141,7 +141,26 @@ Only format-4 stores, records and acknowledgements are supported. A foreign form
 
 Delete needs `--force` for unacked messages to the team's kept members, unacked external replies at the root, or unreadable storage, after every member is positively stopped. Child team deletion checks open work and saves its tombstone under the tree store lock, so a concurrent publication is either counted or refused. Deleting a child team or member preserves its messages as readable history and removes them from pending-work counts. Deleting the root removes the store after all child teams have been deleted. Working folders are left alone.
 
-`brg status` and `-i` show positive unacked counts beside members. All members' counts come from one tree snapshot, including child teams; status never writes. `--json` includes zero for readable counts. An unreadable store omits counts throughout the tree and adds a short check note; a busy store asks for a retry. Storage and scan cost grow with the tree's history; there is no index or automatic retention.
+`brg status` and `-i` show positive unacked counts beside members. All members' counts come from one tree snapshot, including child teams. `--json` includes zero for readable counts. An unreadable store omits counts throughout the tree and adds a short check note; a busy store asks for a retry. Storage and scan cost grow with the tree's history; there is no index or automatic retention.
+
+Outside a team, `brg status -i` opens **Needs you**. It shows unacked owner
+messages and members observed blocked for at least two minutes across all
+trees. Tab and Shift-Tab switch between Needs you and Tree. A named team limits
+the Tree pane. In Needs you, j/k or the arrow keys move, Enter opens the
+selected need, and Escape returns. Use a to acknowledge a message, r to
+compose a reply to its author, or t to attach to a blocked member. Enter
+sends a reply and Escape cancels it. Detach with the tmux prefix, then d.
+
+Use c to copy the message text or attach command. The terminal must allow
+OSC 52 clipboard writes. This works over SSH. If running inside tmux, enable
+`set -s set-clipboard on` and use a terminal with OSC 52 support.
+
+The root lead sends an owner request with
+`brg msg send external:owner "<exact command or decision>"`. Once met, reply
+to that message with `brg msg send external:owner done --reply-to <id>`.
+The outside console acknowledges a root lead's own request before
+acknowledging its resolution reply. Opening a message leaves it unread.
+Inside a team, ask your parent if you need the root lead to reach the owner.
 
 ## Attention
 

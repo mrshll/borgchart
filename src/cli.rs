@@ -289,7 +289,11 @@ enum Command {
         /// Seconds between refreshes with --watch.
         #[arg(long, default_value_t = 2)]
         interval: u64,
-        /// Interactive tree (j/k move, a shows all or folds quiet rows, Enter expands a fold or attaches, q quits).
+        /// Interactive status. Outside a team, Tab switches Needs you and Tree.
+        ///
+        /// In Tree, j/k move, a shows all or folds quiet rows, and Enter expands
+        /// a fold or attaches. In Needs you, Enter opens a need and c copies it
+        /// via OSC 52. q quits.
         #[arg(short, long)]
         interactive: bool,
     },
