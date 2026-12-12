@@ -27,6 +27,7 @@ pub(super) fn gap(width: u16) -> u16 {
     (width / 4).clamp(8, 14)
 }
 
+#[derive(Clone)]
 pub(super) struct Node {
     pub(super) label: String,
     pub(super) parent: String,
@@ -35,6 +36,7 @@ pub(super) struct Node {
     pub(super) tone: Tone,
 }
 
+#[derive(Clone)]
 pub(super) struct Tree {
     pub(super) order: usize,
     pub(super) nodes: BTreeMap<String, Node>,
