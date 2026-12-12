@@ -20,6 +20,7 @@ fn member(name: &str, parent: Option<&str>) -> StatusRow {
         restricted_access: false,
         state: "working".into(),
         rule: None,
+        blocked_since: None,
         plugins: Vec::new(),
         plugin_member: None,
         activity: None,

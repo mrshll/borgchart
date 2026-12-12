@@ -657,6 +657,8 @@ fn draw(
             .map_or("", String::as_str)
     };
     let lines = entries(sections, headers);
+    let mut has_blocked = false;
+    let mut has_inline_detail = false;
     let cells: Vec<[String; 4]> = lines
         .iter()
         .map(|&(s, r)| {
@@ -687,6 +689,9 @@ fn draw(
             }
             let [vendor, state, detail] = <[String; 3]>::try_from(cols).unwrap_or_default();
             let state = format!(" {state} ");
+            let blocked = r.state == "blocked";
+            has_blocked |= blocked;
+            has_inline_detail |= !r.plugins.is_empty() || (!blocked && !detail.is_empty());
             [name, state, vendor, detail]
         })
         .collect();
@@ -699,66 +704,144 @@ fn draw(
             .unwrap_or(0) as u16
             + 2
     };
+    let inner = top.inner(Margin::new(1, 1));
+    let selection_width = if table_state.selected().is_some() {
+        SELECTION.len() as u16
+    } else {
+        0
+    };
+    // Keep room for inline details on narrow screens. The model yields space
+    // first, and the blocked prompt can use the full width below its row.
+    let budget = inner.width.saturating_sub(selection_width + 3);
+    let (mut name_width, mut state_width, mut vendor_width) = (width(0), width(1), width(2));
+    let mut detail_min = 10;
+    if has_blocked && name_width + state_width + vendor_width + detail_min > budget {
+        state_width = state_width.min(budget / 2);
+        let remaining = budget - state_width;
+        detail_min = if has_inline_detail {
+            detail_min.min(remaining / 2)
+        } else {
+            0
+        };
+        name_width = name_width.min(remaining - detail_min);
+        vendor_width = vendor_width.min(remaining - detail_min - name_width);
+    }
     let widths = [
-        Constraint::Length(width(0)),
-        Constraint::Length(width(1)),
-        Constraint::Length(width(2)),
-        Constraint::Min(10),
+        Constraint::Length(name_width),
+        Constraint::Length(state_width),
+        Constraint::Length(vendor_width),
+        Constraint::Min(detail_min),
     ];
+    let detail_width = budget.saturating_sub(name_width + state_width + vendor_width);
+    let indent = selection_width + 2;
+    let continuation_width = inner.width.saturating_sub(indent).max(1);
+    let mut continuations = vec![Vec::new(); lines.len()];
     let body: Vec<Row> = cells
         .into_iter()
         .zip(&lines)
-        .map(|([name, state, vendor, detail], &(s, r))| {
-            let r = r.map(|r| &sections[s].tree[r]);
-            let style = r.map_or(Style::default(), |r| state_style(r, colour));
-            let faded = tone_style(tree::Tone::Faded, colour);
-            let row = Row::new(vec![
-                Cell::from(name).style({
-                    let name =
-                        if r.is_some_and(|r| runtime::status_look(r).tone == tree::Tone::Team) {
+        .zip(&mut continuations)
+        .map(
+            |(([name, state, vendor, mut detail], &(s, r)), continuation)| {
+                let r = r.map(|r| &sections[s].tree[r]);
+                if let Some(r) = r.filter(|r| r.state == "blocked") {
+                    let (prompt, attach) = runtime::block_prompt(r);
+                    let hint = format!("waiting at {prompt}: `{attach}`");
+                    let since = r
+                        .blocked_since
+                        .as_ref()
+                        .map(|since| format!("blocked since {since}"));
+                    let inline_width = |text| {
+                        tree::detail_spans(&r.plugins, text, runtime::status_look(r).tone)
+                            .into_iter()
+                            .map(|(text, _)| Span::raw(text).width())
+                            .sum::<usize>()
+                    };
+                    let mut extra = Vec::new();
+                    if let Some((before, after)) = detail.split_once(&hint)
+                        && inline_width(&detail[..before.len() + hint.len()])
+                            > usize::from(detail_width)
+                    {
+                        extra.extend([format!("waiting at {prompt}"), attach]);
+                        extra.extend(since);
+                        extra.extend(
+                            [
+                                before.strip_suffix("; ").unwrap_or(before),
+                                after.strip_prefix("; ").unwrap_or(after),
+                            ]
+                            .into_iter()
+                            .filter(|part| !part.is_empty())
+                            .map(str::to_owned),
+                        );
+                        detail.clear();
+                    } else {
+                        extra.extend(since);
+                    }
+                    for line in extra {
+                        let chars: Vec<_> = line.chars().collect();
+                        continuation.extend(
+                            chars
+                                .chunks(usize::from(continuation_width))
+                                .map(|part| part.iter().collect::<String>()),
+                        );
+                    }
+                    continuation.truncate(usize::from(inner.height.saturating_sub(1)));
+                }
+                let style = r.map_or(Style::default(), |r| state_style(r, colour));
+                let faded = tone_style(tree::Tone::Faded, colour);
+                let row = Row::new(vec![
+                    Cell::from(name).style({
+                        let name = if r
+                            .is_some_and(|r| runtime::status_look(r).tone == tree::Tone::Team)
+                        {
                             style
                         } else {
                             style.remove_modifier(Modifier::BOLD)
                         };
-                    if r.is_some_and(|r| runtime::status_look(r).italic) {
-                        name.add_modifier(Modifier::ITALIC)
-                    } else {
-                        name
-                    }
-                }),
-                Cell::from(Line::from(Span::styled(
-                    state,
-                    if colour
-                        && r.is_some_and(|r| runtime::status_look(r).tone == tree::Tone::Alert)
-                    {
-                        style.add_modifier(Modifier::REVERSED)
-                    } else if r.is_some_and(|r| runtime::status_look(r).tone == tree::Tone::Team) {
-                        Style::default()
-                    } else {
-                        style
-                    },
-                ))),
-                Cell::from(vendor).style(
-                    if r.is_some_and(|r| runtime::status_look(r).tone == tree::Tone::Team) {
-                        style.remove_modifier(Modifier::BOLD)
-                    } else {
-                        Style::default()
-                    },
-                ),
-                // What a person must do next stays readable.
-                Cell::from(Line::from(r.map_or_else(Vec::new, |r| {
-                    tree::detail_spans(&r.plugins, &detail, runtime::status_look(r).tone)
-                        .into_iter()
-                        .map(|(text, tone)| Span::styled(text.to_owned(), tone_style(tone, colour)))
-                        .collect()
-                }))),
-            ]);
-            if r.is_some_and(|r| runtime::status_look(r).tone == tree::Tone::Faded) {
-                row.style(faded)
-            } else {
-                row
-            }
-        })
+                        if r.is_some_and(|r| runtime::status_look(r).italic) {
+                            name.add_modifier(Modifier::ITALIC)
+                        } else {
+                            name
+                        }
+                    }),
+                    Cell::from(Line::from(Span::styled(
+                        state,
+                        if colour
+                            && r.is_some_and(|r| runtime::status_look(r).tone == tree::Tone::Alert)
+                        {
+                            style.add_modifier(Modifier::REVERSED)
+                        } else if r
+                            .is_some_and(|r| runtime::status_look(r).tone == tree::Tone::Team)
+                        {
+                            Style::default()
+                        } else {
+                            style
+                        },
+                    ))),
+                    Cell::from(vendor).style(
+                        if r.is_some_and(|r| runtime::status_look(r).tone == tree::Tone::Team) {
+                            style.remove_modifier(Modifier::BOLD)
+                        } else {
+                            Style::default()
+                        },
+                    ),
+                    // What a person must do next stays readable.
+                    Cell::from(Line::from(r.map_or_else(Vec::new, |r| {
+                        tree::detail_spans(&r.plugins, &detail, runtime::status_look(r).tone)
+                            .into_iter()
+                            .map(|(text, tone)| {
+                                Span::styled(text.to_owned(), tone_style(tone, colour))
+                            })
+                            .collect()
+                    }))),
+                ])
+                .height(1 + continuation.len() as u16);
+                if r.is_some_and(|r| runtime::status_look(r).tone == tree::Tone::Faded) {
+                    row.style(faded)
+                } else {
+                    row
+                }
+            },
+        )
         .collect();
     let table = Table::new(body, widths)
         .row_highlight_style(Style::default().add_modifier(Modifier::REVERSED))
@@ -774,23 +857,38 @@ fn draw(
         );
     frame.render_stateful_widget(table, top, table_state);
     // Headers and fold labels span the row without affecting the column widths.
-    let inner = top.inner(Margin::new(1, 1));
     // Every team, and there are none: say so, as `brg status` does.
     if let Some(note) = note {
         frame.render_widget(Paragraph::new(format!("  {note}")), inner);
     }
     let offset = table_state.offset();
-    let selection_width = if table_state.selected().is_some() {
-        SELECTION.len() as u16
-    } else {
-        0
-    };
+    let mut y = inner.y;
     for (i, &(s, r)) in lines.iter().enumerate().skip(offset) {
-        let y = inner.y + (i - offset) as u16;
         if y >= inner.bottom() {
             break;
         }
         let selected = table_state.selected() == Some(i);
+        let row_y = y;
+        y = y.saturating_add(1 + continuations[i].len() as u16);
+        if !continuations[i].is_empty() {
+            let text: Vec<_> = continuations[i]
+                .iter()
+                .map(|s| Line::raw(s.as_str()))
+                .collect();
+            let mut style = tone_style(tree::Tone::Alert, colour);
+            if selected {
+                style = style.add_modifier(Modifier::REVERSED);
+            }
+            frame.render_widget(
+                Paragraph::new(text).style(style),
+                Rect::new(
+                    inner.x + indent,
+                    row_y + 1,
+                    inner.width.saturating_sub(indent),
+                    y.min(inner.bottom()) - row_y - 1,
+                ),
+            );
+        }
         let (text, mut style, x) = match r.map(|r| &sections[s].tree[r]) {
             None => {
                 let symbol = if selected { SELECTION } else { "  " };
@@ -812,7 +910,7 @@ fn draw(
         }
         frame.render_widget(
             Paragraph::new(text).style(style),
-            Rect::new(x, y, inner.right().saturating_sub(x), 1),
+            Rect::new(x, row_y, inner.right().saturating_sub(x), 1),
         );
     }
     let help = Line::from(format!(
@@ -1038,6 +1136,7 @@ mod tests {
                 restricted_access: false,
                 state: "working".into(),
                 rule: None,
+                blocked_since: None,
                 plugins: Vec::new(),
                 plugin_member: None,
                 activity: None,
@@ -1081,6 +1180,7 @@ mod tests {
             restricted_access: false,
             state: crate::runtime::ON_DEMAND.into(),
             rule: None,
+            blocked_since: None,
             plugins: Vec::new(),
             plugin_member: None,
             activity: None,
@@ -1725,14 +1825,67 @@ mod fold_tests {
         draw: impl FnOnce(&mut ratatui::Frame),
     ) -> String {
         terminal.draw(draw).unwrap();
-        terminal
-            .backend()
-            .buffer()
+        let buffer = terminal.backend().buffer();
+        buffer
             .content
-            .chunks(100)
+            .chunks(usize::from(buffer.area.width))
             .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[test]
+    fn a_blocked_dialog_keeps_its_time_and_attach_command_on_wide_and_narrow_screens() {
+        let mut blocked = status("demo", "reviewer", Some("lead"), "member", "blocked");
+        blocked.vendor = Some("codex".into());
+        blocked.model = Some("example-model".into());
+        blocked.rule = Some("trust-dialog".into());
+        blocked.detail = Some(
+            "waiting at folder trust: `brg attach demo/reviewer`; delivery blocked since 03:00Z: input box busy"
+                .into(),
+        );
+        blocked.blocked_since = Some("2026-01-01T12:34:56.789Z".into());
+        let mut worker = status("demo", "worker", Some("lead"), "member", "gate-inactive");
+        worker.detail = Some("gate not active: gets no input".into());
+        let mut plugin = status("demo", "calendar", None, "plugin", "alive");
+        plugin.plugin_member = Some("reviewer".into());
+        let section = section(
+            vec![row("demo", "lead", None), blocked, worker, plugin],
+            false,
+        );
+        let renders = [(120, 36), (60, 24)].map(|(width, height)| {
+            let rendered = paint(
+                &mut Terminal::new(TestBackend::new(width, height)).unwrap(),
+                |frame| {
+                    draw(
+                        frame,
+                        &section.header,
+                        std::slice::from_ref(&section),
+                        false,
+                        &mut TableState::default().with_selected(Some(1)),
+                        "",
+                        None,
+                        true,
+                        None,
+                        false,
+                    );
+                },
+            );
+            let stripped = rendered
+                .lines()
+                .map(str::trim_end)
+                .collect::<Vec<_>>()
+                .join("\n");
+            println!("{width}x{height}\n{stripped}");
+            stripped
+        });
+        assert_eq!(
+            renders.each_ref().map(String::as_str),
+            [
+                include_str!("../tests/fixtures/status/blocked-120x36.txt").trim_end(),
+                include_str!("../tests/fixtures/status/blocked-60x24.txt").trim_end(),
+            ]
+        );
     }
 
     fn watch_frame(section: &Section, messages: bool, all: bool) -> String {

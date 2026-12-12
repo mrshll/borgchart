@@ -5,6 +5,7 @@ mod common;
 mod team_env;
 
 use std::fs;
+use std::process::{Child, Stdio};
 
 use team_env::*;
 
@@ -316,6 +317,234 @@ fn status_nests_child_teams_once_with_full_paths_and_states() {
         1
     );
     env.ok(&["stop", &dept]);
+}
+
+#[test]
+fn nested_status_forgets_a_block_after_unblocking_and_after_a_restart() {
+    let env = department();
+    let dept = env.create("oncall", "work/a");
+    let (child, _) = create_copy(&env, &dept, "dev");
+    env.write("home/fake-agent/codex-trust", "");
+    env.config("auto_trust: false\n");
+    env.ok(&["up", &child]);
+    env.ok(&["create", &format!("{child}/helper")]);
+    let helper = env.member(&child, "helper");
+    let target = format!("=brg-{child}:={helper}");
+    let address = format!("{child}/{helper}");
+    let rows = || env.rows(&dept);
+    let helper_row = || {
+        rows()
+            .into_iter()
+            .find(|r| r["team"] == child && r["member"] == helper)
+            .unwrap()
+    };
+    env.wait_for("nested member at folder trust", || {
+        helper_row()["state"] == "blocked"
+    });
+    let first = helper_row();
+    let first_since = first["blocked_since"]
+        .as_str()
+        .unwrap_or_else(|| panic!("nested member has no block start time: {first}"));
+    assert_eq!(env.row(&child, "helper")["blocked_since"], first_since);
+    assert!(
+        rows()
+            .iter()
+            .filter(|r| r["state"] != "blocked")
+            .all(|r| r.get("blocked_since").is_none())
+    );
+
+    env.tmux(&["send-keys", "-t", &target, "Enter"]);
+    env.wait_for("nested member idle", || helper_row()["state"] == "idle");
+    assert!(helper_row().get("blocked_since").is_none());
+    env.tmux(&["send-keys", "-t", &target, "dialog", "Enter"]);
+    env.wait_for("nested member at another prompt", || {
+        helper_row()["state"] == "blocked"
+    });
+    let second = helper_row();
+    let second_since = second["blocked_since"].as_str().unwrap();
+    assert!(second_since > first_since, "first {first}, second {second}");
+    assert_eq!(second["start_id"], first["start_id"]);
+
+    env.ok(&["stop", &address]);
+    assert!(helper_row().get("blocked_since").is_none());
+    env.ok(&["start", &address]);
+    env.wait_for("fresh start at folder trust", || {
+        helper_row()["state"] == "blocked"
+    });
+    let fresh = helper_row();
+    assert!(
+        fresh["blocked_since"].as_str().unwrap() > second_since,
+        "{fresh}"
+    );
+    assert_ne!(fresh["start_id"], second["start_id"]);
+}
+
+fn status_during_capture(env: &Env, team: &str) -> Child {
+    // Delay only this status process after tmux has sampled the pane. Other
+    // status and lifecycle commands still talk directly to the private server.
+    let quoted = |path: &std::path::Path| borgchart::state::shell_quote(&path.to_string_lossy());
+    let pause = env.path("capture");
+    fs::create_dir_all(&pause).unwrap();
+    for name in ["ready", "resume"] {
+        let _ = fs::remove_file(pause.join(name));
+    }
+    script(
+        &pause.join("tmux"),
+        &format!(
+            r#"#!/bin/sh
+guard={}
+pause={}
+for arg do
+  if [ "$arg" = '#{{pane_pid}}|#{{pane_dead}}|#{{pane_title}}' ]; then
+    "$guard" "$@" >"$pause/sample" || exit
+    touch "$pause/ready"
+    tries=0
+    while [ "$tries" -lt 300 ]; do
+      if [ -f "$pause/resume" ]; then
+        exec cat "$pause/sample"
+      fi
+      sleep 0.1
+      tries=$((tries + 1))
+    done
+    exit 1
+  fi
+done
+exec "$guard" "$@"
+"#,
+            quoted(&env.tmux.guard()),
+            quoted(&pause),
+        ),
+    );
+    let mut cmd = env.cmd(&["status", team, "--json"]);
+    let path = cmd
+        .get_envs()
+        .find(|(key, _)| *key == "PATH")
+        .unwrap()
+        .1
+        .unwrap()
+        .to_string_lossy();
+    let path = format!("{}:{path}", pause.display());
+    let child = cmd
+        .env("PATH", path)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    env.wait_for("status to capture the pane", || {
+        pause.join("ready").exists()
+    });
+    child
+}
+
+fn finish_status_capture(env: &Env, status: Child) -> serde_json::Value {
+    env.write("capture/resume", "");
+    let out = status.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", both(&out));
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&out.stdout).unwrap();
+    rows.into_iter().find(|row| row["role"] == "lead").unwrap()
+}
+
+fn lifecycle_file(env: &Env, team: &str) -> fs::File {
+    fs::File::open(env.path(&format!("state/{team}/lifecycle.lock"))).unwrap()
+}
+
+#[test]
+fn status_does_not_hold_up_stop_or_record_a_block_from_a_replaced_start() {
+    let env = Env::new();
+    let team = env.create("oncall", "work/a");
+    let member = env.member(&team, "lead");
+    let address = format!("{team}/{member}");
+    let target = format!("=brg-{team}:={member}");
+    // Let the pane reach a block while a busy lifecycle lock prevents the
+    // polling readers from giving that block a timestamp.
+    let lock = lifecycle_file(&env, &team);
+    lock.lock().unwrap();
+    env.tmux(&["send-keys", "-t", &target, "dialog", "Enter"]);
+    env.wait_for("lead blocked", || env.state_of(&team, "lead") == "blocked");
+    let blocked = env.row(&team, "lead");
+    assert!(blocked["blocked_since"].is_null(), "{blocked}");
+    drop(lock);
+
+    let status = status_during_capture(&env, &team);
+    let lock = lifecycle_file(&env, &team);
+    let free = lock.try_lock().is_ok();
+    drop(lock);
+    if !free {
+        finish_status_capture(&env, status);
+        panic!("stop would wait for status to finish reading the pane");
+    }
+    let stopped = env.ok(&["stop", &address]);
+    env.ok(&["start", &address]);
+    env.wait_for("replacement lead idle", || {
+        env.state_of(&team, "lead") == "idle"
+    });
+    let replacement = env.row(&team, "lead");
+    assert_ne!(replacement["start_id"], blocked["start_id"]);
+    let stale = finish_status_capture(&env, status);
+    assert_eq!(stale["state"], "blocked", "{stale}");
+    assert!(stale["blocked_since"].is_null(), "{stale}");
+    println!(
+        "{}Replacement is idle. The delayed block has no timestamp.",
+        stdout(&stopped)
+    );
+}
+
+#[test]
+fn status_keeps_a_newer_block_when_an_idle_capture_finishes_late() {
+    let env = Env::new();
+    let team = env.create("oncall", "work/a");
+    let member = env.member(&team, "lead");
+    let address = format!("{team}/{member}");
+    let target = format!("=brg-{team}:={member}");
+    for restart in [false, true] {
+        env.tmux(&["send-keys", "-t", &target, "dialog", "Enter"]);
+        env.wait_for("lead blocked", || env.state_of(&team, "lead") == "blocked");
+        let first = env.row(&team, "lead");
+        let first_since = first["blocked_since"].as_str().unwrap();
+        let lock = lifecycle_file(&env, &team);
+        lock.lock().unwrap();
+        assert_eq!(env.row(&team, "lead")["blocked_since"], first_since);
+        env.tmux(&["send-keys", "-t", &target, "Enter"]);
+        env.wait_for("lead idle", || env.state_of(&team, "lead") == "idle");
+        drop(lock);
+        let status = status_during_capture(&env, &team);
+
+        // A different reader sees the clear and the next block before the
+        // delayed capture returns, with or without a restart between them.
+        let lock = lifecycle_file(&env, &team);
+        let free = lock.try_lock().is_ok();
+        drop(lock);
+        if !free {
+            finish_status_capture(&env, status);
+            panic!("status holds the lifecycle lock during pane capture");
+        }
+        assert_eq!(env.state_of(&team, "lead"), "idle");
+        if restart {
+            env.ok(&["stop", &address]);
+            env.ok(&["start", &address]);
+            env.wait_for("replacement lead idle", || {
+                env.state_of(&team, "lead") == "idle"
+            });
+        }
+        env.tmux(&["send-keys", "-t", &target, "dialog", "Enter"]);
+        env.wait_for("lead blocked again", || {
+            env.state_of(&team, "lead") == "blocked"
+        });
+        let next = env.row(&team, "lead");
+        let next_since = next["blocked_since"].as_str().unwrap();
+        assert!(next_since > first_since, "{first}\n{next}");
+        let stale = finish_status_capture(&env, status);
+        assert_eq!(stale["state"], "idle", "{stale}");
+        // A reader under contention can report a timestamp but cannot
+        // reconstruct one that the delayed idle observation erased.
+        let lock = lifecycle_file(&env, &team);
+        lock.lock().unwrap();
+        assert_eq!(env.row(&team, "lead")["blocked_since"], next_since);
+        drop(lock);
+        env.tmux(&["send-keys", "-t", &target, "Enter"]);
+        env.wait_for("lead idle again", || env.state_of(&team, "lead") == "idle");
+    }
+    println!("Both newer block timestamps survived the delayed idle capture.");
 }
 
 #[test]
