@@ -6,7 +6,7 @@ mod team_env;
 
 use std::fs;
 use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 use team_env::*;
 
@@ -310,6 +310,291 @@ fn lifecycle_refuses_targets_outside_recorded_subtrees() {
     assert_eq!(env.registry(), before);
     env.ok(&["stop", &dept]);
     env.ok(&["stop", &other]);
+}
+
+#[test]
+fn root_rollout_reconciles_running_trees_after_binary_replacement_without_restarting_members() {
+    let mut env = department();
+    let installed = env.path("bin/brg");
+    fs::copy(&env.brg, &installed).unwrap();
+    fs::hard_link(&installed, env.path("bin/previous-brg")).unwrap();
+    env.brg = installed;
+    script(&env.path("bin/bell-watch"), "#!/bin/sh\nexec sleep 600\n");
+    let root_tpl = env.path("templates/oncall/template.yaml");
+    let child_tpl = env.path("templates/dev/template.yaml");
+    let with_bell = |path: &std::path::Path| {
+        let original = fs::read_to_string(path).unwrap();
+        let updated = format!("plugins:\n  bell: {{process: [bell-watch]}}\n{original}");
+        fs::write(path, &updated).unwrap();
+        updated
+    };
+    let root_roles = with_bell(&root_tpl).replace(
+        "lead: {prompt: lead.md}",
+        "lead: {prompt: lead.md, interactive: true}",
+    );
+    fs::write(&root_tpl, &root_roles).unwrap();
+    let child_roles = with_bell(&child_tpl);
+    let own = env.create("oncall", "work/a");
+    let peer = env.create("oncall", "work/b");
+    let caller = env.member(&own, "lead");
+    let caller_start = env.row(&own, "lead")["start_id"].clone();
+    env.ok(&["create", &format!("{peer}/helper")]);
+    let saved_helper = env.member(&peer, "helper");
+    let running = prepared_copy(&env, &peer, "dev");
+    let parked = prepared_copy(&env, &peer, "dev");
+    env.ok(&["up", &parked]);
+    env.ok(&["stop", &peer]);
+    env.ok(&["start", &format!("{peer}/{}", env.member(&peer, "lead"))]);
+    env.ok(&["up", &running]);
+    let peer_start = env.row(&peer, "lead")["start_id"].clone();
+    let child_start = env.row(&running, "lead")["start_id"].clone();
+    let bells = || {
+        [&own, &peer, &running].map(|team| {
+            let session =
+                borgchart::state::StateDir::from_root(&env.path(&format!("state/{team}")))
+                    .session();
+            env.tmux(&[
+                "list-panes",
+                "-t",
+                &format!("{session}:_bell"),
+                "-F",
+                "#{pane_id}",
+            ])
+        })
+    };
+    let before = bells();
+    assert!(!before[0].is_empty() && before[1].is_empty() && !before[2].is_empty());
+    fs::write(
+        root_tpl,
+        root_roles.replace("prompt: scout.md, start: false", "prompt: scout.md"),
+    )
+    .unwrap();
+    fs::write(
+        child_tpl,
+        child_roles.replace(
+            "prompt: helper.md, parent: lead, start: false",
+            "prompt: helper.md, parent: lead",
+        ),
+    )
+    .unwrap();
+    script(
+        &env.path("bin/bell-watch"),
+        "#!/bin/sh\n# Updated program.\nexec sleep 600\n",
+    );
+    fs::copy(env!("CARGO_BIN_EXE_brg"), env.path("bin/brg.next")).unwrap();
+    fs::rename(env.path("bin/brg.next"), &env.brg).unwrap();
+    use std::os::unix::fs::MetadataExt;
+    assert_ne!(
+        fs::metadata(&env.brg).unwrap().ino(),
+        fs::metadata(env.path("bin/previous-brg")).unwrap().ino(),
+    );
+
+    for team in [&own, &peer] {
+        member_ok(&env, &own, "lead", &["up", team]);
+    }
+    let applied = bells();
+    assert!(applied.iter().all(|pane| !pane.is_empty()));
+    assert!(before.iter().zip(&applied).all(|(a, b)| a != b));
+    for team in [&own, &peer] {
+        env.wait_for("scout started", || env.state_of(team, "scout") == "idle");
+        assert_eq!(env.starts(&env.member(team, "scout")).len(), 1);
+        let verify = member_ok(&env, &own, "lead", &["up", team]);
+        assert!(
+            stdout(&verify)
+                .lines()
+                .any(|line| line == "nothing to change")
+        );
+    }
+    env.wait_for("running child's helper", || {
+        env.state_of(&running, "helper") == "idle"
+    });
+    assert_eq!(bells(), applied);
+    assert_eq!(env.state_of(&peer, "helper"), "stopped");
+    assert_eq!(env.starts(&saved_helper).len(), 1);
+    assert_eq!(env.row(&own, "lead")["start_id"], caller_start);
+    assert_eq!(env.row(&peer, "lead")["start_id"], peer_start);
+    assert_eq!(env.row(&running, "lead")["start_id"], child_start);
+    assert_eq!(env.row(&parked, "helper")["kind"], "role");
+    assert_eq!(env.state_of(&parked, "lead"), "stopped");
+    let peer_lead = format!("{peer}/{}", env.member(&peer, "lead"));
+    member_ok(
+        &env,
+        &own,
+        "lead",
+        &["msg", "send", &peer_lead, "Rolled out"],
+    );
+    let inbox = member_cmd(&env, &peer, "lead", 1, &["msg", "list", "--full"])
+        .output()
+        .unwrap();
+    assert!(
+        inbox.status.success() && stdout(&inbox).contains("Rolled out"),
+        "{}",
+        both(&inbox)
+    );
+    member_ok(&env, &own, "lead", &["msg", "list"]);
+    assert_eq!(env.starts(&caller).len(), 1);
+}
+
+#[test]
+fn root_rollout_checks_recorded_live_authority_and_preserves_other_boundaries() {
+    let env = department();
+    let own = env.create("oncall", "work/a");
+    let peer = env.create("oncall", "work/b");
+    env.ok(&["create", &format!("{own}/helper")]);
+    env.ok(&["create", &format!("{peer}/helper")]);
+    let peer_helper = format!("{peer}/{}", env.member(&peer, "helper"));
+    let child = prepared_copy(&env, &peer, "dev");
+    env.ok(&["up", &child]);
+    let refuse = |mut cmd: Command| {
+        let out = cmd.output().unwrap();
+        assert!(!out.status.success(), "{cmd:?}: {}", both(&out));
+    };
+    let check = ["up", "--check-caller"];
+    let tpl = env.path("templates/oncall/template.yaml");
+    let original = fs::read_to_string(&tpl).unwrap();
+    fs::write(
+        &tpl,
+        original.replace("parent: lead, start: false}", "start: false}"),
+    )
+    .unwrap();
+    // The live template now presents the helper as a root.
+    assert!(env.row(&own, "helper")["parent"].is_null());
+    member_ok(&env, &own, "lead", &check);
+    for (tree, role) in [(&own, "helper"), (&child, "lead")] {
+        refuse(member_cmd(&env, tree, role, 0, &check));
+        refuse(member_cmd(&env, tree, role, 0, &["up", &peer]));
+    }
+    refuse(member_cmd(
+        &env,
+        &own,
+        "helper",
+        0,
+        &["msg", "send", &peer_helper, "Hello"],
+    ));
+    for key in [
+        "BORGCHART_TEAM",
+        "BORGCHART_MEMBER",
+        "BORGCHART_INCARNATION",
+    ] {
+        let mut cmd = member_cmd(&env, &own, "lead", 0, &check);
+        cmd.env_remove(key);
+        refuse(cmd);
+    }
+    let meta = env.path(&format!("state/{own}/start.json"));
+    let saved = fs::read(&meta).unwrap();
+    let mut state: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+    let lead = env.member(&own, "lead");
+    state["members"].as_object_mut().unwrap().remove(&lead);
+    fs::write(&meta, state.to_string()).unwrap();
+    refuse(member_cmd(&env, &own, "lead", 0, &check));
+    refuse(member_cmd(&env, &own, "lead", 0, &["up", &peer]));
+    fs::write(&meta, saved).unwrap();
+
+    for args in [
+        vec!["up", &child],
+        vec!["up", &peer, "--resume"],
+        vec!["stop", &peer],
+        vec!["stop", &own],
+        vec!["msg", "list", "--team", &peer],
+    ] {
+        refuse(member_cmd(&env, &own, "lead", 0, &args));
+    }
+    env.ok(&["stop", &peer_helper]);
+    for verb in ["start", "delete"] {
+        refuse(member_cmd(&env, &own, "lead", 0, &[verb, &peer_helper]));
+    }
+    assert_eq!(env.state_of(&peer, "helper"), "stopped");
+    let gate = env.path("stop-gate");
+    let stop = env
+        .cmd(&["stop", &peer])
+        .env("BORGCHART_TEST_STOP_PAUSE", &gate)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    env.wait_for("peer marked stopping", || {
+        gate.with_extension("waiting").exists()
+    });
+    let during_stop = member_cmd(&env, &own, "lead", 0, &["up", &peer])
+        .output()
+        .unwrap();
+    fs::write(gate, "").unwrap();
+    let stopped = stop.wait_with_output().unwrap();
+    assert!(!during_stop.status.success(), "{}", both(&during_stop));
+    assert!(stopped.status.success(), "{}", both(&stopped));
+    refuse(member_cmd(&env, &own, "lead", 0, &["up", &peer]));
+    let template_dir = tpl.parent().unwrap().to_str().unwrap();
+    refuse(member_cmd(
+        &env,
+        &own,
+        "lead",
+        0,
+        &["up", &peer, "--template", template_dir],
+    ));
+    refuse(member_cmd(&env, &own, "lead", 0, &["delete", &peer]));
+    assert_eq!(env.state_of(&peer, "lead"), "stopped");
+    env.ok(&["stop", &format!("{own}/{lead}")]);
+    env.ok(&["start", &format!("{own}/{lead}")]);
+    refuse(member_cmd(&env, &own, "lead", 0, &check));
+    refuse(member_cmd(&env, &own, "lead", 0, &["up", &own]));
+    let latest = member_cmd(&env, &own, "lead", 1, &check).output().unwrap();
+    assert!(latest.status.success(), "{}", both(&latest));
+}
+
+#[test]
+fn root_rollout_cannot_recreate_a_session_that_disappears_during_apply() {
+    let env = department();
+    let own = env.create("oncall", "work/a");
+    let peer = env.create("oncall", "work/b");
+    let peer_start = env.row(&peer, "lead")["start_id"].clone();
+    let tpl = env.path("templates/oncall/template.yaml");
+    let original = fs::read_to_string(&tpl).unwrap();
+    fs::write(
+        &tpl,
+        original.replace("prompt: scout.md, start: false", "prompt: scout.md"),
+    )
+    .unwrap();
+    let shim = env.path("drop-session/tmux");
+    fs::create_dir(shim.parent().unwrap()).unwrap();
+    let marker = env.path("peer-vanished");
+    // Route both the injected close and all ordinary calls through PrivateTmux.
+    // The options query happens after brg has decided to join the session.
+    script(
+        &shim,
+        &format!(
+            r#"#!/bin/sh
+PATH=${{PATH#*:}}
+export PATH
+if [ "$5" = show-options ] && [ ! -e "{marker}" ]; then
+    tmux "$1" "$2" kill-session -t "=brg-{peer}" || exit 1
+    touch "{marker}"
+fi
+exec tmux "$@"
+"#,
+            marker = marker.display(),
+        ),
+    );
+    let mut cmd = member_cmd(&env, &own, "lead", 0, &["up", &peer]);
+    let original_path = cmd
+        .get_envs()
+        .find(|(k, _)| *k == "PATH")
+        .unwrap()
+        .1
+        .unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(shim.parent().unwrap().to_path_buf())
+            .chain(std::env::split_paths(original_path)),
+    )
+    .unwrap();
+    let out = cmd.env("PATH", path).output().unwrap();
+    assert!(marker.exists(), "{}", both(&out));
+    assert!(!out.status.success(), "{}", both(&out));
+    assert_eq!(env.row(&peer, "lead")["start_id"], peer_start);
+    assert!(
+        env.tmux(&["list-sessions", "-F", "#{session_name}"])
+            .lines()
+            .all(|name| name != format!("brg-{peer}"))
+    );
 }
 
 #[test]

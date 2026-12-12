@@ -312,9 +312,15 @@ impl Tmux {
         self.windows(session).into_iter().find(|w| w.name == name)
     }
 
-    /// Start `command` in a new window, creating the session if needed.
-    pub fn start_window(&self, session: &str, name: &str, command: &str) -> Result<(), String> {
-        if self.has_session(session) {
+    /// Start `command` in a new window, creating the session only when allowed.
+    pub fn start_window(
+        &self,
+        session: &str,
+        name: &str,
+        command: &str,
+        create_session: bool,
+    ) -> Result<(), String> {
+        if !create_session || self.has_session(session) {
             self.ok(&[
                 "new-window",
                 "-d",

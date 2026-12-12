@@ -286,6 +286,7 @@ enum StartScope {
     Member,
     Create,
     Up,
+    Reconcile,
 }
 
 /// The vendor's own key a member gets with `auth: api_key`.
@@ -455,6 +456,8 @@ fn start_members(
 ) -> Result<UpOutcome, String> {
     let full = scope != StartScope::Member;
     let only = !full;
+    let reconcile = scope == StartScope::Reconcile;
+    let show_changes = matches!(scope, StartScope::Up | StartScope::Reconcile);
     let state = &inst.state;
     let record = &inst.record;
     let session = state.session();
@@ -608,6 +611,10 @@ fn start_members(
         .is_some_and(|m| m.stopped_at.is_none() && m.windows_started);
     let existing = previous.as_ref().filter(|_| probe.has_session(&session));
     let joining = existing.is_some();
+    if reconcile {
+        check_rollout_caller()?;
+        require_running_for_reconcile(inst, existing, &probe)?;
+    }
     if !joining
         && let Some(meta) = &previous
         && meta.config != snapshot
@@ -844,16 +851,28 @@ fn start_members(
 
     for id in &member_ids {
         let member = role_of(id)?;
-        if let Some(w) = tmux.window(&session, id) {
-            if !w.dead {
-                let outcome = if scope == StartScope::Up {
-                    member_currency(inst, v, id, Some(member))
-                } else {
-                    "already running".into()
-                };
-                set(&mut outcomes, id, outcome);
+        let windows = tmux.windows(&session);
+        let window = windows.iter().find(|w| &w.name == id);
+        if window.is_some_and(|w| !w.dead) {
+            let outcome = if show_changes {
+                member_currency(inst, v, id, Some(member))
+            } else {
+                "already running".into()
+            };
+            set(&mut outcomes, id, outcome);
+            continue;
+        }
+        if reconcile {
+            // The original selection includes live on-demand members for the
+            // report. If one exits during reconciliation, leave it stopped.
+            if !member.start || record.members[id].run.is_some() {
                 continue;
             }
+            if !windows.iter().any(|w| !w.dead) {
+                return Err(reconcile_stopped(inst));
+            }
+        }
+        if window.is_some() {
             let _ = tmux.kill_window(&session, id);
         }
         if let Some(current) = member_meta(id, &base) {
@@ -1099,6 +1118,7 @@ fn start_members(
             &mut meta,
             &session,
             id,
+            !reconcile,
             &ExecSpec {
                 argv: spec.argv,
                 env,
@@ -1257,7 +1277,9 @@ fn start_members(
                 }
                 stop_plugin_window(&tmux, &meta, &session, &window, &mut notes)?;
             }
-            let result = start_window(&tmux, &brg, state, &mut meta, &session, &window, &spec);
+            let result = start_window(
+                &tmux, &brg, state, &mut meta, &session, &window, !reconcile, &spec,
+            );
             if result.is_err() {
                 unrecord_windows(state, &mut meta, fresh && !any_window, may_still_run);
             }
@@ -1572,7 +1594,7 @@ fn start_members(
     }
 
     let mut nodes = member_nodes(inst, v, |id| outcomes.get(id).cloned().unwrap_or_default());
-    if scope == StartScope::Up {
+    if show_changes {
         for (id, issued) in record.kept_members() {
             if v.team.roles.contains_key(&issued.role)
                 || tmux.window(&session, id).is_none_or(|w| w.dead)
@@ -1598,7 +1620,7 @@ fn start_members(
         let targets: BTreeMap<_, _> = plugin_targets(inst, v).collect();
         for (name, outcome) in &plugin_changes {
             let member = targets.get(name.as_str()).and_then(Option::as_ref);
-            let label = (scope == StartScope::Up).then_some(outcome);
+            let label = show_changes.then_some(outcome);
             if let Some(node) = nodes.iter_mut().find(|n| Some(&n.id) == member) {
                 if node.plugins.is_empty() {
                     node.cols.push(String::new());
@@ -2494,6 +2516,36 @@ fn latest_member_address() -> Result<Option<String>, String> {
     Ok(Some(caller.at(&member)))
 }
 
+fn is_current_root_lead() -> Result<bool, String> {
+    let Some(caller) = latest_member_address()? else {
+        return Ok(false);
+    };
+    let (team, member) = caller.rsplit_once('/').expect("member address");
+    if team.contains('/') {
+        return Ok(false);
+    }
+    let inst = address::instance(team)?;
+    if inst.record.parent.is_some() {
+        return Ok(false);
+    }
+    let root = state::read_meta(&inst.state)?.is_some_and(|meta| {
+        meta.stopped_at.is_none() && meta.members.get(member).is_some_and(|m| m.parent.is_none())
+    });
+    if root {
+        crate::nesting::check_not_stopping(&inst)?;
+    }
+    Ok(root)
+}
+
+/// Read-only permission check for make up before replacing the installed binary.
+pub fn check_rollout_caller() -> Result<(), String> {
+    if is_current_root_lead()? {
+        Ok(())
+    } else {
+        Err("make up requires the latest running start of a recorded root lead; run it from your own shell or ask your root lead".into())
+    }
+}
+
 fn check_subtree_authority(parent: Option<String>, target: &str) -> Result<Option<String>, String> {
     let caller = latest_member_address()?;
     if let Some(address) = &caller {
@@ -2563,6 +2615,27 @@ pub fn is_running(inst: &Instance) -> bool {
     tmux.windows(&inst.state.session()).iter().any(|w| !w.dead)
 }
 
+fn require_running_for_reconcile(
+    inst: &Instance,
+    meta: Option<&Meta>,
+    tmux: &Tmux,
+) -> Result<(), String> {
+    if meta.is_some_and(|m| m.stopped_at.is_none())
+        && tmux.windows(&inst.state.session()).iter().any(|w| !w.dead)
+    {
+        Ok(())
+    } else {
+        Err(reconcile_stopped(inst))
+    }
+}
+
+fn reconcile_stopped(inst: &Instance) -> String {
+    format!(
+        "team `{}` isn't running; ask the owner to start it",
+        inst.id
+    )
+}
+
 /// `brg up <team> --template <path>`: point a stopped team at its
 /// template folder's new place.
 fn repoint(inst: &mut Instance, team: &Path) -> Result<(), String> {
@@ -2602,14 +2675,15 @@ fn repoint(inst: &mut Instance, team: &Path) -> Result<(), String> {
 }
 
 /// Which members a full start brings up: the `start: true` roles' members
-/// (issuing one for a role that has none), the members running at the last
-/// stop except scheduled run members, and any live members. Called with the
+/// (issuing one for a role that has none), any live members and, for
+/// ordinary starts, members running at the last stop except scheduled runs. Called with the
 /// registry lock held; new IDs are saved only after all start checks pass.
 fn full_start_members(
     _lock: &registry::Lock,
     inst: &mut Instance,
     v: &Validated,
     created_folders: &mut Vec<(String, PathBuf)>,
+    restore_at_stop: bool,
 ) -> Result<Vec<String>, String> {
     let mut ids = std::collections::BTreeSet::new();
     for template in v.team.roles.values().filter(|m| m.start) {
@@ -2626,7 +2700,7 @@ fn full_start_members(
         }
         ids.extend(members);
     }
-    if let Some(set) = &inst.record.running_at_stop {
+    if restore_at_stop && let Some(set) = &inst.record.running_at_stop {
         ids.extend(set.iter().filter_map(|id| {
             let member = inst.record.members.get(id)?;
             member.run.is_none().then(|| id.clone())
@@ -2680,11 +2754,23 @@ pub fn start(inst: Instance, member: &str, resume: bool) -> Result<UpOutcome, St
 
 /// `brg up <team> [--template <path>] [--resume]`.
 pub fn up(inst: Instance, template: Option<&Path>, resume: bool) -> Result<UpOutcome, String> {
+    let caller = context::caller(None).map_err(|e| e.message)?;
+    let children = if template.is_none()
+        && !resume
+        && !inst.id.contains('/')
+        && inst.record.parent.is_none()
+        && matches!(caller, context::Caller::Member { .. })
+        && is_current_root_lead()?
+    {
+        ChildTeams::ReconcileRoot
+    } else {
+        ChildTeams::Apply
+    };
     let mut outcome = start_instance(
         inst,
         None,
         template,
-        ChildTeams::Apply,
+        children,
         resume,
         &mut Default::default(),
     )?;
@@ -2699,6 +2785,18 @@ enum ChildTeams {
     Apply,
     RunningOnly,
     Skip,
+    ReconcileRoot,
+    ReconcileChild,
+}
+
+impl ChildTeams {
+    fn reconcile(self) -> bool {
+        matches!(self, Self::ReconcileRoot | Self::ReconcileChild)
+    }
+
+    fn skip_stopped(self) -> bool {
+        matches!(self, Self::RunningOnly | Self::ReconcileChild)
+    }
 }
 
 fn start_instance(
@@ -2709,7 +2807,7 @@ fn start_instance(
     resume: bool,
     warnings: &mut crate::checkouts::OverlapWarnings,
 ) -> Result<UpOutcome, String> {
-    if children == ChildTeams::RunningOnly && !is_running(&inst) {
+    if children.skip_stopped() && !is_running(&inst) {
         return Ok(UpOutcome::default());
     }
     require_running_for_plugin(|| is_running(&inst))?;
@@ -2733,10 +2831,12 @@ fn start_instance(
         ));
     }
     let previous = state::read_meta(&inst.state)?;
-    let fresh = previous
-        .as_ref()
-        .is_none_or(|meta| meta.stopped_at.is_some())
-        || !tmux_for(&inst.state).has_session(&inst.state.session());
+    let reconcile = children.reconcile();
+    let fresh = !reconcile
+        && (previous
+            .as_ref()
+            .is_none_or(|meta| meta.stopped_at.is_some())
+            || !tmux_for(&inst.state).has_session(&inst.state.session()));
     require_running_for_plugin(|| !fresh)?;
     let v = if member.is_none() && (fresh || inst.id.contains('/')) {
         validate_printing(&inst.record.team_dir)?
@@ -2745,12 +2845,23 @@ fn start_instance(
     };
     let lock = registry::lock()?;
     inst.reload()?;
-    if children == ChildTeams::RunningOnly && !is_running(&inst) {
+    if children.skip_stopped() && !is_running(&inst) {
         return Ok(UpOutcome::default());
     }
     crate::nesting::check_not_stopping(&inst)?;
     require_running_for_plugin(|| is_running(&inst))?;
-    if let Some(id) = &member {
+    if reconcile {
+        check_rollout_caller()?;
+        if children == ChildTeams::ReconcileRoot && inst.record.parent.is_some() {
+            return Err("name a top-level team to reconcile its running tree".into());
+        }
+        let meta = state::read_meta(&inst.state)?;
+        let running = require_running_for_reconcile(&inst, meta.as_ref(), &tmux_for(&inst.state));
+        if running.is_err() && children == ChildTeams::ReconcileChild {
+            return Ok(UpOutcome::default());
+        }
+        running?;
+    } else if let Some(id) = &member {
         address::member(&inst, id)?;
         check_parent_authority(&inst, inst.record.role_of(id).unwrap(), Some(&v), Some(id))?;
     } else {
@@ -2798,11 +2909,12 @@ fn start_instance(
                 }
                 if v.team.roles.get(&member.role).is_some_and(|role| {
                     role.start
-                        || inst
-                            .record
-                            .running_at_stop
-                            .as_ref()
-                            .is_some_and(|set| set.contains(id))
+                        || (!reconcile
+                            && inst
+                                .record
+                                .running_at_stop
+                                .as_ref()
+                                .is_some_and(|set| set.contains(id)))
                         || live
                 }) {
                     member_role(&v, &inst.record, id)?;
@@ -2816,13 +2928,18 @@ fn start_instance(
             }
             let mut created_folders = Vec::new();
             let result = (|| {
-                let ids = full_start_members(&lock, &mut inst, &v, &mut created_folders)?;
+                let ids =
+                    full_start_members(&lock, &mut inst, &v, &mut created_folders, !reconcile)?;
                 start_members(
                     lock,
                     &inst,
                     &v,
                     ids,
-                    StartScope::Up,
+                    if reconcile {
+                        StartScope::Reconcile
+                    } else {
+                        StartScope::Up
+                    },
                     resume,
                     secrets,
                     warnings,
@@ -2865,7 +2982,9 @@ fn start_instance(
                 if fresh && copy.as_ref().is_ok_and(is_running) {
                     continue;
                 }
-                let mode = if fresh {
+                let mode = if reconcile {
+                    ChildTeams::ReconcileChild
+                } else if fresh {
                     ChildTeams::Skip
                 } else {
                     ChildTeams::RunningOnly
@@ -3600,6 +3719,7 @@ fn unrecord_windows(state: &StateDir, meta: &mut Meta, nothing_started: bool, be
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn start_window(
     tmux: &Tmux,
     brg: &Path,
@@ -3607,6 +3727,7 @@ fn start_window(
     meta: &mut Meta,
     session: &str,
     window: &str,
+    create_session: bool,
     spec: &ExecSpec,
 ) -> Result<(), String> {
     // Recorded first: once tmux runs, `stop` must not take an unreachable
@@ -3628,7 +3749,7 @@ fn start_window(
         shell_quote(&state.root.display().to_string()),
         shell_quote(window)
     );
-    tmux.start_window(session, window, &command)
+    tmux.start_window(session, window, &command, create_session)
         .map_err(|e| format!("cannot start `{window}`: {e}"))
 }
 

@@ -16,6 +16,7 @@ pub struct Env {
     pub tmux: common::PrivateTmux,
     pub dir: tempfile::TempDir,
     pub socket: String,
+    pub brg: PathBuf,
 }
 
 /// `lead` starts with the team; `helper` (its child) and `scout` (a
@@ -48,7 +49,12 @@ impl Env {
         let dir = tempfile::tempdir().unwrap();
         let tmux = common::PrivateTmux::new();
         let socket = tmux.socket("brg-in");
-        let env = Env { tmux, dir, socket };
+        let env = Env {
+            tmux,
+            dir,
+            socket,
+            brg: PathBuf::from(env!("CARGO_BIN_EXE_brg")),
+        };
         let bin = env.path("bin");
         fs::create_dir_all(&bin).unwrap();
         let fake = env!("CARGO_BIN_EXE_fake-agent");
@@ -100,7 +106,7 @@ impl Env {
     }
 
     pub fn cmd(&self, args: &[&str]) -> Command {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_brg"));
+        let mut cmd = Command::new(&self.brg);
         cmd.env_clear()
             .env(
                 "PATH",
@@ -161,7 +167,7 @@ impl Env {
     pub fn row(&self, inst: &str, role: &str) -> Value {
         self.rows(inst)
             .into_iter()
-            .find(|r| r["role"] == role)
+            .find(|r| r["team"] == inst && r["role"] == role)
             .unwrap_or(Value::Null)
     }
 
