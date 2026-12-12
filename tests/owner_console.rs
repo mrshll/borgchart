@@ -5,6 +5,7 @@ mod common;
 mod team_env;
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 
@@ -133,6 +134,10 @@ impl<'a> Screen<'a> {
         ]);
         for (key, value) in cmd.get_envs() {
             if let Some(value) = value {
+                if key == "PATH" {
+                    // The new session takes PATH from the client that starts it.
+                    tmux.env(key, value);
+                }
                 tmux.arg("-e").arg(format!(
                     "{}={}",
                     key.to_string_lossy(),
@@ -204,6 +209,128 @@ impl<'a> Screen<'a> {
                 .success()
         });
     }
+}
+
+/// Pause the first two status passes at their pane reads so the test can
+/// publish after the store scan and inspect the first frame before it changes.
+fn gated_status(roads: &Roads) -> Command {
+    let env = &roads.env;
+    env.write(
+        "gates/tmux",
+        &format!(
+            r#"#!/bin/sh
+for arg in "$@"; do
+    [ "$arg" = list-windows ] || continue
+    for pass in first second; do
+        gate={gates}/$pass
+        [ ! -e "$gate.go" ] || continue
+        : > "$gate.waiting"
+        remaining=600
+        while [ ! -e "$gate.go" ] && [ "$remaining" -gt 0 ]; do
+            sleep 0.02
+            remaining=$((remaining - 1))
+        done
+        break
+    done
+    break
+done
+exec {guard} "$@"
+"#,
+            gates = borgchart::state::shell_quote(env.path("gates").to_str().unwrap()),
+            guard = borgchart::state::shell_quote(env.tmux.guard().to_str().unwrap()),
+        ),
+    );
+    fs::set_permissions(env.path("gates/tmux"), fs::Permissions::from_mode(0o755)).unwrap();
+    let mut cmd = env.cmd(&["status", "-i"]);
+    let path = cmd
+        .get_envs()
+        .find_map(|(key, value)| (key == "PATH").then(|| value.unwrap()))
+        .unwrap();
+    cmd.env(
+        "PATH",
+        format!("{}:{}", env.path("gates").display(), path.to_string_lossy()),
+    );
+    cmd
+}
+
+#[test]
+fn owner_panes_see_publication_after_status_on_the_next_refresh() {
+    let roads = Roads::new();
+    let tree = roads.create("east");
+    roads.send(&tree, "lead-owl", "external:owner", "Survey the pier?", &[]);
+    let screen = Screen::open(&roads.env, &gated_status(&roads), "120", "36");
+    roads.env.wait_for("the first status read", || {
+        roads.env.path("gates/first.waiting").exists()
+    });
+    let lock = fs::File::open(roads.env.path(&format!("state/{tree}/messages/lock"))).unwrap();
+    lock.try_lock()
+        .expect("pane reads must leave the store unlocked");
+    drop(lock);
+    roads.send(
+        &tree,
+        "lead-owl",
+        "external:owner",
+        "Inspect the ramp?",
+        &[],
+    );
+    roads.env.write("gates/first.go", "");
+
+    roads.env.wait_for("the second status read", || {
+        roads.env.path("gates/second.waiting").exists()
+    });
+    let first = screen.text();
+    roads.env.write("gates/second.go", "");
+    let second = screen.wait("Inspect the ramp?");
+    screen.close();
+    assert!(
+        first.contains("needs you 1") && !first.contains("Inspect the ramp?"),
+        "{first}"
+    );
+    assert_eq!(first.matches("Survey the pier?").count(), 2, "{first}");
+    assert!(second.contains("needs you 2"), "{second}");
+    assert_eq!(second.matches("Inspect the ramp?").count(), 2, "{second}");
+}
+
+#[test]
+fn owner_panes_discard_a_snapshot_when_the_same_tree_name_gets_a_new_store() {
+    let roads = Roads::new();
+    let tree = roads.create("east");
+    let old = roads.send(&tree, "lead-owl", "external:owner", "Survey the pier?", &[]);
+    let screen = Screen::open(&roads.env, &gated_status(&roads), "120", "36");
+    roads.env.wait_for("status to read the old store", || {
+        roads.env.path("gates/first.waiting").exists()
+    });
+
+    // Simulate a repaired store at the same path with a fresh identity file.
+    let store = roads.env.path(&format!("state/{tree}/messages"));
+    let previous = roads.env.path("old-messages");
+    fs::rename(&store, &previous).unwrap();
+    fs::create_dir(&store).unwrap();
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::copy(previous.join("store.json"), store.join("store.json")).unwrap();
+    let new = roads.send(
+        &tree,
+        "lead-owl",
+        "external:owner",
+        "Inspect the ramp?",
+        &[],
+    );
+    assert_eq!(old, new, "the replacement must reuse the same local ID");
+    let damaged_record = store.join("records/0000000002.json");
+    fs::write(&damaged_record, "unreadable").unwrap();
+    roads.env.write("gates/first.go", "");
+
+    roads.env.wait_for("the next status read", || {
+        roads.env.path("gates/second.waiting").exists()
+    });
+    let frame = screen.text();
+    roads.env.write("gates/second.go", "");
+    screen.close();
+    assert!(!frame.contains("Survey the pier?"), "{frame}");
+    assert_eq!(frame.matches("Inspect the ramp?").count(), 2, "{frame}");
+    assert!(frame.contains("Inbox unavailable: roads-east"), "{frame}");
+    fs::remove_file(damaged_record).unwrap();
+    assert_eq!(roads.record(&tree, &new)["acked"], false);
 }
 
 #[test]

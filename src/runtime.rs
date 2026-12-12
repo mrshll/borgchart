@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::IsTerminal;
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -4384,14 +4385,45 @@ pub(crate) fn validated(inst: &Instance) -> Result<Validated, String> {
 
 /// One snapshot of the team.
 pub fn status(inst: &Instance) -> Result<Vec<StatusRow>, String> {
+    status_with_messages(inst, false).0
+}
+
+/// A healthy message observation for the owner panes of the same refresh.
+pub(crate) struct StatusMessages {
+    tree: String,
+    // Keep the file open so a replacement cannot reuse its inode.
+    identity: std::fs::File,
+    snapshot: store::Snapshot,
+}
+
+impl StatusMessages {
+    pub(crate) fn for_store(self, bus: &store::Bus) -> Option<store::Snapshot> {
+        if self.tree != bus.instance {
+            return None;
+        }
+        let before = self.identity.metadata().ok()?;
+        let current = std::fs::symlink_metadata(bus.paths.identity()).ok()?;
+        (current.is_file() && before.dev() == current.dev() && before.ino() == current.ino())
+            .then_some(self.snapshot)
+    }
+}
+
+pub(crate) fn status_with_messages(
+    inst: &Instance,
+    retain_messages: bool,
+) -> (Result<Vec<StatusRow>, String>, Option<StatusMessages>) {
+    let mut messages = None;
     let (counts, bus_note) = {
-        match crate::bus::store::open(&inst.state).and_then(|bus| {
-            let snap = match crate::bus::store::wait_snapshot(
+        match store::open(&inst.state).and_then(|bus| {
+            let identity = retain_messages
+                .then(|| std::fs::File::open(bus.paths.identity()).ok())
+                .flatten();
+            let snap = match store::wait_snapshot(
                 &bus,
                 std::time::Instant::now() + std::time::Duration::from_secs(1),
             )? {
-                crate::bus::store::WaitSnapshot::Ready(snap) => snap,
-                crate::bus::store::WaitSnapshot::TimedOut => {
+                store::WaitSnapshot::Ready(snap) => snap,
+                store::WaitSnapshot::TimedOut => {
                     return Err(crate::bus::outcome::Failure::new(
                         crate::bus::outcome::Code::Timeout,
                         "messages are busy",
@@ -4404,7 +4436,13 @@ pub fn status(inst: &Instance) -> Result<Vec<StatusRow>, String> {
                     "incomplete messages",
                 ));
             }
-            Ok(crate::bus::store::progress(&bus, &snap))
+            let counts = store::progress(&bus, &snap);
+            messages = identity.map(|identity| StatusMessages {
+                tree: bus.instance,
+                identity,
+                snapshot: snap,
+            });
+            Ok(counts)
         }) {
             Ok(counts) => (Some(counts), None),
             Err(error) if error.code == crate::bus::outcome::Code::Timeout => {
@@ -4416,12 +4454,13 @@ pub fn status(inst: &Instance) -> Result<Vec<StatusRow>, String> {
             ),
         }
     };
-    status_with_counts(
+    let rows = status_with_counts(
         inst,
         counts.as_ref(),
         bus_note.as_deref(),
         &crate::watcher::methods::load(),
-    )
+    );
+    (rows, messages)
 }
 
 /// Ignore missing or changed Claude session data and unsafe hyperlink targets.

@@ -69,9 +69,20 @@ impl Default for Console {
 }
 
 impl Console {
-    pub(super) fn refresh(&mut self, sections: &[Section]) {
+    pub(super) fn refresh(
+        &mut self,
+        load: impl Iterator<Item = (Section, Option<runtime::StatusMessages>)>,
+    ) -> Vec<Section> {
+        let mut next = Needs::default();
+        let mut activity = Activity::default();
+        let sections: Vec<_> = load
+            .map(|(section, messages)| {
+                next.read_inbox(&section.inst, messages, &mut activity);
+                section
+            })
+            .collect();
         self.refreshed = SystemTime::now();
-        let (next, activity) = Needs::collect(sections, self.refreshed);
+        next.finish(&sections, self.refreshed);
         self.activity = activity;
         let index = self.selected().and_then(|selected| {
             next.items
@@ -81,6 +92,7 @@ impl Console {
         self.selected =
             index.unwrap_or_else(|| self.selected.min(next.items.len().saturating_sub(1)));
         self.needs = next;
+        sections
     }
 
     fn selected(&self) -> Option<&Need> {
