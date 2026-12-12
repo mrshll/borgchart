@@ -294,7 +294,8 @@ enum Command {
         ///
         /// In Tree, j/k move, a shows all or folds quiet rows, and Enter expands
         /// a fold or attaches. In Needs you, Enter opens a need and c copies it
-        /// via OSC 52. Map counts teams and members that do not fit and plays
+        /// via OSC 52. On a GitHub review, b opens the detail in a browser
+        /// and m asks to merge the displayed head. Map counts teams and members that do not fit and plays
         /// up to eight waiting drawable routes. Activity previews recent
         /// messages across trees. Space pauses or resumes both from Map or
         /// Activity. q quits.

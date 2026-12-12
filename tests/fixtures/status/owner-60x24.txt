@@ -1,7 +1,7 @@
 borgchart    needs you 2  ! 1 alert  · 6 idle
 [Needs you] │ Tree │ Map │ Activity
 ╭ > Needs you ─────────────────────────────────────────────╮
-│ age  kind           tree                                 │
+│ age  kind           tree / repo                          │
 │>38m  message        roads-west                           │
 │      Approve bridge detour?                              │
 │ 20m  folder trust   roads-west                           │

@@ -4,12 +4,14 @@ use std::io::{self, Write};
 use std::time::{Instant, SystemTime};
 
 use crate::address::Instance;
+use crate::config::ReviewMergeMethod;
 use crate::runtime::{self, SendError};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::Section;
 use super::activity::Activity;
 use super::needs::{Blocked, Message, Need, Needs};
+use super::reviews::{Inbox as ReviewInbox, Review};
 
 mod draw;
 mod map;
@@ -20,6 +22,7 @@ pub(super) struct Console {
     activity: Activity,
     paused: Option<Activity>,
     needs: Needs,
+    reviews: ReviewInbox,
     selected: usize,
     offset: usize,
     modal: Option<Modal>,
@@ -48,6 +51,14 @@ impl Pane {
 enum Modal {
     Detail(Need, u16),
     Reply(Message, String, Option<u16>),
+    Merge(Confirmation),
+}
+
+struct Confirmation {
+    review: Box<Review>,
+    method: ReviewMergeMethod,
+    drawn_at: Option<(u16, u16)>,
+    stale: bool,
 }
 
 pub(super) enum Input {
@@ -66,6 +77,7 @@ impl Default for Console {
             activity: Activity::default(),
             paused: None,
             needs: Needs::default(),
+            reviews: ReviewInbox::default(),
             selected: 0,
             offset: 0,
             modal: None,
@@ -98,6 +110,24 @@ impl Console {
             .collect();
         self.map.finish();
         self.refreshed = SystemTime::now();
+        self.reviews.refresh();
+        next.items.extend(
+            self.reviews
+                .items
+                .iter()
+                .map(|review| Need::Review(Box::new(review.clone()))),
+        );
+        if let Some(Modal::Merge(confirmation)) = &mut self.modal
+            && !self
+                .reviews
+                .items
+                .iter()
+                .any(|review| confirmation.review.same_confirmation(review))
+        {
+            // Keep this modal bound to the original target. A queued key may
+            // have been sent for it before the refresh invalidated it.
+            confirmation.stale = true;
+        }
         next.finish(&sections, self.refreshed);
         self.activity = activity;
         let index = self.selected().and_then(|selected| {
@@ -195,6 +225,9 @@ impl Console {
         if code == KeyCode::Char('q') {
             return Input::Quit;
         }
+        if matches!(self.modal, Some(Modal::Merge(..))) {
+            return self.confirm(key, notice);
+        }
         let in_detail = matches!(self.modal, Some(Modal::Detail(..)));
         match code {
             KeyCode::Esc => {
@@ -228,8 +261,44 @@ impl Console {
                     notice.clear();
                 }
             }
-            KeyCode::Char('a' | 'r' | 'c' | 't') => {
+            KeyCode::Char('a' | 'r' | 'c' | 't') => return self.action(code, notice),
+            KeyCode::Char('m' | 'b')
+                if !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
                 return self.action(code, notice);
+            }
+            _ => {}
+        }
+        Input::Handled
+    }
+
+    fn confirm(&mut self, key: KeyEvent, notice: &mut String) -> Input {
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('n') => {
+                self.modal = None;
+                *notice = "Merge cancelled".into();
+            }
+            KeyCode::Char('y') if key.modifiers.is_empty() => {
+                let Some(Modal::Merge(confirmation)) = self.modal.take() else {
+                    return Input::Handled;
+                };
+                if confirmation.stale
+                    || confirmation.drawn_at.is_none()
+                    || crossterm::terminal::size().ok() != confirmation.drawn_at
+                {
+                    self.modal = Some(Modal::Merge(confirmation));
+                    return Input::Handled;
+                }
+                match confirmation.review.merge(confirmation.method) {
+                    Ok(outcome) => {
+                        *notice = outcome;
+                        self.reviews.merged(&confirmation.review.target);
+                        return Input::Refresh;
+                    }
+                    Err(error) => *notice = error.into(),
+                }
             }
             _ => {}
         }
@@ -246,6 +315,7 @@ impl Console {
                 let result = match need {
                     Need::Message(m) => copy(&m.record.body),
                     Need::Blocked(b) => copy(&b.command()),
+                    Need::Review(review) => copy(&review.target.url()),
                 };
                 *notice = match result {
                     Ok(()) => "clipboard copy requested".into(),
@@ -273,6 +343,32 @@ impl Console {
             (Some(Need::Blocked(b)), KeyCode::Char('t')) => {
                 return Input::Attach(b.clone());
             }
+            (Some(Need::Review(review)), KeyCode::Char('b'))
+                if matches!(self.modal, Some(Modal::Detail(..))) =>
+            {
+                *notice = review.open_browser();
+            }
+            (Some(Need::Review(review)), KeyCode::Char('m')) => match review.merge_method() {
+                Ok(method) => {
+                    let current = self
+                        .reviews
+                        .items
+                        .iter()
+                        .any(|candidate| review.same_confirmation(candidate));
+                    if !current {
+                        *notice = "PR changed. Reopen it from Needs you".into();
+                        return Input::Handled;
+                    }
+                    self.modal = Some(Modal::Merge(Confirmation {
+                        review: review.clone(),
+                        method,
+                        drawn_at: None,
+                        stale: false,
+                    }));
+                    notice.clear();
+                }
+                Err(error) => *notice = error.into(),
+            },
             _ => {}
         }
         Input::Handled

@@ -144,15 +144,16 @@ Delete needs `--force` for unacked messages to the team's kept members, unacked 
 `brg status` and `-i` show positive unacked counts beside members. All members' counts come from one tree snapshot, including child teams. `--json` includes zero for readable counts. An unreadable store omits counts throughout the tree and adds a short check note; a busy store asks for a retry. Storage and scan cost grow with the tree's history; there is no index or automatic retention.
 
 Outside a team, `brg status -i` opens **Needs you**. It shows unacked owner
-messages and members observed blocked for at least two minutes across all
-trees. Tab and Shift-Tab cycle through Needs you, Tree,
+messages, members observed blocked for at least two minutes across all trees,
+and [GitHub pull requests ready for your review](cli.md#owner-console-reviews).
+Tab and Shift-Tab cycle through Needs you, Tree,
 [Map](cli.md#owner-console-map) and [Activity](cli.md#owner-console-activity).
 A named team limits only the Tree pane. In Needs you, j/k or the arrow keys
 move, Enter opens the selected need, and Escape returns. Use a to acknowledge a message, r to
 compose a reply to its author, or t to attach to a blocked member. Enter
 sends a reply and Escape cancels it. Detach with the tmux prefix, then d.
 
-Use c to copy the message text or attach command. The terminal must allow
+Use c to copy the message text, attach command or pull request link. The terminal must allow
 OSC 52 clipboard writes. This works over SSH. If running inside tmux, enable
 `set -s set-clipboard on` and use a terminal with OSC 52 support.
 

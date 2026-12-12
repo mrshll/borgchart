@@ -4,6 +4,7 @@ use std::io::{self, Read, Write};
 use std::os::fd::AsFd;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy)]
@@ -98,7 +99,25 @@ fn drain(
 /// process group. Nonzero exits are normal outputs. Errors discard output and
 /// contain no child-supplied text. Cleanup may take up to 250ms beyond deadline.
 pub fn run(command: &mut Command, input: Option<&[u8]>, limits: Limits) -> Result<Output, Error> {
-    let captured = drive(command, input, limits, false, false, |_| {
+    run_inner(command, input, limits, None)
+}
+
+/// Run a child for a background read that may be cancelled when its view closes.
+pub fn run_cancellable(
+    command: &mut Command,
+    limits: Limits,
+    cancelled: &AtomicBool,
+) -> Result<Output, Error> {
+    run_inner(command, None, limits, Some(cancelled))
+}
+
+fn run_inner(
+    command: &mut Command,
+    input: Option<&[u8]>,
+    limits: Limits,
+    cancelled: Option<&AtomicBool>,
+) -> Result<Output, Error> {
+    let captured = drive(command, input, limits, false, false, cancelled, |_| {
         Ok(Action::Continue)
     })?
     .ok_or(Error::Io(io::ErrorKind::UnexpectedEof))?;
@@ -118,8 +137,10 @@ pub struct Captured {
 /// Preserve collected evidence on deadline, killing the same owned process group.
 /// Limits still bound capture; callers choose whether full stdout is affordable.
 pub fn capture(command: &mut Command, limits: Limits) -> Result<Captured, Error> {
-    drive(command, None, limits, false, true, |_| Ok(Action::Continue))?
-        .ok_or(Error::Io(io::ErrorKind::UnexpectedEof))
+    drive(command, None, limits, false, true, None, |_| {
+        Ok(Action::Continue)
+    })?
+    .ok_or(Error::Io(io::ErrorKind::UnexpectedEof))
 }
 
 pub enum Action {
@@ -137,7 +158,7 @@ pub fn exchange(
     limits: Limits,
     advance: impl FnMut(&[u8]) -> Result<Action, Error>,
 ) -> Result<(), Error> {
-    drive(command, Some(initial), limits, true, false, advance).map(|_| ())
+    drive(command, Some(initial), limits, true, false, None, advance).map(|_| ())
 }
 
 fn drive(
@@ -146,8 +167,13 @@ fn drive(
     limits: Limits,
     interactive: bool,
     capture_timeout: bool,
+    cancelled: Option<&AtomicBool>,
     mut advance: impl FnMut(&[u8]) -> Result<Action, Error>,
 ) -> Result<Option<Captured>, Error> {
+    let cancelled = || cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed));
+    if cancelled() {
+        return Err(Error::Io(io::ErrorKind::Interrupted));
+    }
     if Instant::now() >= limits.deadline {
         return Err(Error::Deadline);
     }
@@ -177,6 +203,9 @@ fn drive(
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let (mut out_eof, mut err_eof) = (false, false);
     loop {
+        if cancelled() {
+            return Err(Error::Io(io::ErrorKind::Interrupted));
+        }
         if Instant::now() >= limits.deadline {
             if capture_timeout {
                 return Ok(Some(Captured {
