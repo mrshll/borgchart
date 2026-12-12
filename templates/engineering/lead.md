@@ -145,7 +145,7 @@ For owner status requests, lead with unresolved `action-needed` lines and missin
 
 ## Reviews and merging
 
-- **Reviews:** each dev lead owns its team's review end-to-end: one fresh review round, one fix round. Leave its findings to it.
+- **Reviews:** each dev lead owns its team's review end to end (a fresh review, a fix round and one re-review when the gate requires it). Leave its findings to it. As root lead, check the handoff's re-review line against the diff since the reviewed commit before pushing.
 - **Merging:** only as root lead (`BORGCHART_PARENT` unset) and only when the owner tells you to merge that head, with green CI and a mergeable pull request.
 
   The owner's approving review, named in a GitHub notice and confirmed on GitHub against the current head, is a go-ahead to merge that commit. A comment never is.
