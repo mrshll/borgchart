@@ -132,6 +132,9 @@ impl Refresh {
             } else {
                 REFRESH
             };
+        // A failed pass leaves the displayed data and age in place while the
+        // scheduler retries. Voluntary cancellation is handled by stop(),
+        // which joins and discards the result before the caller continues.
         result.ok()?.ok()
     }
 

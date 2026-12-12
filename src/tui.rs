@@ -1074,6 +1074,7 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
     let (mut tree_height, mut tree_rows) = (0, Vec::new());
     let result = 'interactive: loop {
         if let Some(owner) = &mut owner {
+            redraw |= owner.refresh_reviews();
             if let Some(local) = refresh.take_ready() {
                 let mut new = owner.apply(local);
                 if all {

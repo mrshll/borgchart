@@ -143,6 +143,10 @@ pub(super) struct Needs {
 }
 
 impl Needs {
+    pub(super) fn position(&self, target: &Need) -> Option<usize> {
+        self.items.iter().position(|need| need.same_target(target))
+    }
+
     pub(super) fn read_inbox(
         &mut self,
         inst: &Instance,
