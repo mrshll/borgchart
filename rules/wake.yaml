@@ -36,3 +36,15 @@ wake:
     version: "0.174.0"
     self_wake: false
     methods: [queue]
+  - vendor: codex
+    version: "0.175.0"
+    self_wake: false
+    methods: [queue]
+  - vendor: codex
+    version: "0.177.0"
+    self_wake: false
+    methods: [queue]
+  - vendor: codex
+    version: "0.177.3"
+    self_wake: false
+    methods: [queue]
