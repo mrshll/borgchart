@@ -394,15 +394,20 @@ struct Section {
     header: String,
     rows: Vec<StatusRow>,
     tree: Vec<StatusRow>,
+    unavailable: bool,
 }
 
 impl Section {
     fn from_status(inst: Instance, rows: Result<Vec<StatusRow>, String>, all: bool) -> Self {
+        let unavailable = rows.is_err();
         let (header, rows) = match rows {
             Ok(rows) => (runtime::header_as(&inst, true), rows),
             Err(e) => (format!("{}: {e}", inst.id), Vec::new()),
         };
-        Self::new(inst, header, rows, all)
+        Self {
+            unavailable,
+            ..Self::new(inst, header, rows, all)
+        }
     }
 
     fn new(inst: Instance, header: String, rows: Vec<StatusRow>, all: bool) -> Self {
@@ -417,6 +422,7 @@ impl Section {
             header,
             rows,
             tree,
+            unavailable: false,
         }
     }
 }
@@ -991,11 +997,12 @@ fn load_console(
     owner: &mut console::Console,
     one: Option<&Instance>,
     all: bool,
+    colour: bool,
 ) -> Result<Vec<Section>, String> {
-    let mut sections = owner.refresh(address::every()?.into_iter().map(|inst| {
+    let mut sections = owner.refresh(address::every()?, colour, |inst| {
         let (rows, messages) = runtime::status_with_messages(&inst, true);
         (Section::from_status(inst, rows, all), messages)
-    }));
+    });
     if let Some(inst) = one {
         if let Some(index) = sections.iter().position(|s| s.inst.id == inst.id) {
             return Ok(vec![sections.swap_remove(index)]);
@@ -1070,7 +1077,7 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
     let (mut sections, mut terminal) = match &mut owner {
         Some(owner) => {
             let terminal = interactive_terminal(true)?;
-            match load_console(owner, one, all) {
+            match load_console(owner, one, all, colour) {
                 Ok(sections) => (sections, terminal),
                 Err(error) => {
                     restore_interactive(true);
@@ -1095,7 +1102,7 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
     let result = 'interactive: loop {
         if last.elapsed() >= REFRESH {
             if let Some(owner) = &mut owner {
-                if let Ok(new) = load_console(owner, one, all) {
+                if let Ok(new) = load_console(owner, one, all, colour) {
                     replace_sections(new, headers, &mut sections, &mut table_state);
                 }
             } else {
@@ -1114,10 +1121,12 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
             table_state.select(Some(lines.len().saturating_sub(1)));
         }
         let note = (headers && sections.is_empty()).then(address::known);
+        let map_step = Instant::now();
+        let mut map_timeout = None;
         if let Err(e) = terminal.draw(|f| {
             if let Some(owner) = &mut owner {
                 let rows: Vec<_> = sections.iter().flat_map(|s| s.rows.clone()).collect();
-                owner.draw(f, &rows, all, &message, colour, |f, area, focused| {
+                map_timeout = owner.draw(f, &rows, all, &message, colour, |f, area, focused| {
                     let title = if headers {
                         format!("{}Tree", if focused { "> " } else { "" })
                     } else {
@@ -1163,6 +1172,9 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
         let mut timeout = REFRESH.saturating_sub(last.elapsed());
         if animate {
             timeout = timeout.min(SPIN_INTERVAL.saturating_sub(last_spin.elapsed()));
+        }
+        if let Some(map_timeout) = map_timeout {
+            timeout = timeout.min(map_timeout.saturating_sub(map_step.elapsed()));
         }
         let polled = event::poll(timeout).map_err(|e| e.to_string());
         match polled {

@@ -1,8 +1,9 @@
-//! The outside caller's Needs you, Tree and Activity panes share one focus.
+//! The outside caller's Needs you, Tree, Map and Activity panes share one focus.
 
 use std::io::{self, Write};
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
+use crate::address::Instance;
 use crate::runtime::{self, SendError};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -11,9 +12,11 @@ use super::activity::Activity;
 use super::needs::{Blocked, Message, Need, Needs};
 
 mod draw;
+mod map;
 
 pub(super) struct Console {
     focus: Pane,
+    map: map::Map,
     activity: Activity,
     paused: Option<Activity>,
     needs: Needs,
@@ -27,6 +30,7 @@ pub(super) struct Console {
 enum Pane {
     Needs,
     Tree,
+    Map,
     Activity,
 }
 
@@ -34,8 +38,9 @@ impl Pane {
     fn next(self, backwards: bool) -> Self {
         match (self, backwards) {
             (Self::Activity, false) | (Self::Tree, true) => Self::Needs,
-            (Self::Needs, false) | (Self::Activity, true) => Self::Tree,
-            (Self::Tree, false) | (Self::Needs, true) => Self::Activity,
+            (Self::Needs, false) | (Self::Map, true) => Self::Tree,
+            (Self::Tree, false) | (Self::Activity, true) => Self::Map,
+            (Self::Map, false) | (Self::Needs, true) => Self::Activity,
         }
     }
 }
@@ -57,6 +62,7 @@ impl Default for Console {
     fn default() -> Self {
         Self {
             focus: Pane::Needs,
+            map: map::Map::default(),
             activity: Activity::default(),
             paused: None,
             needs: Needs::default(),
@@ -71,16 +77,26 @@ impl Default for Console {
 impl Console {
     pub(super) fn refresh(
         &mut self,
-        load: impl Iterator<Item = (Section, Option<runtime::StatusMessages>)>,
+        instances: Vec<Instance>,
+        colour: bool,
+        load: impl FnMut(Instance) -> (Section, Option<runtime::StatusMessages>),
     ) -> Vec<Section> {
+        self.map
+            .prepare(instances.iter().map(|inst| inst.id.as_str()));
         let mut next = Needs::default();
         let mut activity = Activity::default();
-        let sections: Vec<_> = load
+        let sections: Vec<_> = instances
+            .into_iter()
+            .map(load)
             .map(|(section, messages)| {
-                next.read_inbox(&section.inst, messages, &mut activity);
+                self.map.sync_section(&section);
+                next.read_inbox(&section.inst, messages, &mut activity, |snapshot| {
+                    self.map.observe(&section.inst.id, snapshot, colour);
+                });
                 section
             })
             .collect();
+        self.map.finish();
         self.refreshed = SystemTime::now();
         next.finish(&sections, self.refreshed);
         self.activity = activity;
@@ -161,10 +177,11 @@ impl Console {
         }
         match self.focus {
             Pane::Tree => return Input::Tree,
-            Pane::Activity => {
+            Pane::Map | Pane::Activity => {
                 return match code {
                     KeyCode::Char('q') | KeyCode::Esc => Input::Quit,
                     KeyCode::Char(' ') => {
+                        self.map.toggle(Instant::now());
                         if self.paused.take().is_none() {
                             self.paused = Some(self.activity.clone());
                         }

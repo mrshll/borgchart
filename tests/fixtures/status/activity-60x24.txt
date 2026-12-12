@@ -1,7 +1,7 @@
-borgchart    needs you 2  ! 1 alert  · 1 idle
-Needs you │ Tree │ [Activity]
+borgchart    needs you 2  ! 1 alert  · 6 idle
+Needs you │ Tree │ Map │ [Activity]
 ╭ > Activity ──────────────────────────────────────────────╮
-│ 11:59:57 crew-oak → lead-owl  Tunnel lights passed the ni│
+│ 11:59:57 crew-ash → crew-elm  Tunnel lights passed the ni│
 │ 11:22:00 lead-owl → owner  Approve bridge detour? After t│
 │                                                          │
 │                                                          │

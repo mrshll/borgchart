@@ -123,7 +123,7 @@ fn endpoint(address: &str) -> String {
         .collect()
 }
 
-fn label(name: &str, width: usize) -> String {
+pub(super) fn label(name: &str, width: usize) -> String {
     let span = Span::raw(name);
     if span.width() <= width {
         return name.to_owned();

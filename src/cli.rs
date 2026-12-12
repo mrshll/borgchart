@@ -290,12 +290,14 @@ enum Command {
         #[arg(long, default_value_t = 2)]
         interval: u64,
         /// Interactive status. In the owner shell, Tab and Shift-Tab cycle
-        /// Needs you, Tree and Activity.
+        /// Needs you, Tree, Map and Activity.
         ///
         /// In Tree, j/k move, a shows all or folds quiet rows, and Enter expands
         /// a fold or attaches. In Needs you, Enter opens a need and c copies it
-        /// via OSC 52. Activity previews recent messages across trees. Space
-        /// pauses or resumes traffic in Activity. q quits.
+        /// via OSC 52. Map counts teams and members that do not fit and plays
+        /// up to eight waiting drawable routes. Activity previews recent
+        /// messages across trees. Space pauses or resumes both from Map or
+        /// Activity. q quits.
         #[arg(short, long)]
         interactive: bool,
     },

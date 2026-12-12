@@ -1,30 +1,30 @@
-borgchart    needs you 2  ! 1 alert  · 1 idle
+borgchart    needs you 2  ! 1 alert  · 6 idle
 
-╭ > Needs you ─────────────────────────────────────────────────────╮
-│ age  kind           tree                  text                   │
-│>38m  message        roads-west            Approve bridge detour? │
-│ 20m  folder trust   roads-west            crew-oak               │
-│                                                                  │
-│                                                                  │
-│                                                                  │
-│                                                                  │
-│                                                                  │
-╰──────────────────────────────────────────────────────────────────╯
-╭ Tree ────────────────────────────────────────────────────────────╮
-│  roads-west  folder /example/bridges                             │
-│└─ · lead-owl       idle                      - default           │
-│   └─ ? crew-oak    blocked (folder trust)    Λ                   │
-│  waiting at folder trust                                         │
-│  brg attach roads-west/crew-oak                                  │
-│  blocked since 2026-01-01T11:40:00.000Z                          │
-│                                                                  │
-│                                                                  │
-│                                                                  │
-│                                                                  │╭ Activity ────────────────────────────────────────╮
-│                                                                  ││ 11:59:57 crew-oak → lead-owl  Tunnel lights passe│
-│                                                                  ││ 11:22:00 lead-owl → owner  Approve bridge detour?│
+╭ > Needs you ─────────────────────────────────────────────────────╮╭ Map ─────────────────────────────────────────────╮
+│ age  kind           tree                  text                   ││   roads-east                                     │
+│>38m  message        roads-west            Approve bridge detour? ││    ○───────────◆───────────○─────────┬─○ crew-ash│
+│ 20m  folder trust   roads-west            crew-oak               ││    lead-owl    span-fir    lead-owl  │           │
+│                                                                  ││                                      ╰▶○ crew-elm│
 │                                                                  ││                                                  │
-│                                                                  ││                                                  │
+│                                                                  ││   roads-west                                     │
+│                                                                  ││    ○───────────? crew-oak                        │
+│                                                                  ││    lead-owl                                      │
+╰──────────────────────────────────────────────────────────────────╯│   roads-north                                    │
+╭ Tree ────────────────────────────────────────────────────────────╮│    ○                                             │
+│  roads-east  folder /example/bridges                             ││    lead-jay                                      │
+│└─ · lead-owl             idle                      - default     ││                                                  │
+│   └─ ◆ span-fir          3 running                 example       ││                                                  │
+│      └─ · lead-owl       idle                      - default     ││                                                  │
+│         ├─ · crew-ash    idle                      - default     ││                                                  │
+│         └─ · crew-elm    idle                      - default     ││                                                  │
+│  roads-west  folder /example/bridges                             ││                                                  │
+│└─ · lead-owl             idle                      - default     ││                                                  │
+│   └─ ? crew-oak          blocked (folder trust)    Λ             │╰──────────────────────────────────────────────────╯
+│  waiting at folder trust                                         │╭ Activity ────────────────────────────────────────╮
+│  brg attach roads-west/crew-oak                                  ││ 11:59:57 crew-ash → crew-elm  Tunnel lights passe│
+│  blocked since 2026-01-01T11:40:00.000Z                          ││ 11:22:00 lead-owl → owner  Approve bridge detour?│
+│  roads-north  folder /example/bridges                            ││                                                  │
+│└─ · lead-jay             idle                      - default     ││                                                  │
 │                                                                  ││                                                  │
 │                                                                  ││                                                  │
 │                                                                  ││                                                  │

@@ -461,7 +461,9 @@ fn outside_activity_shows_published_traffic_across_trees_without_exposing_it_els
         let screen = Screen::open(&roads.env, &command, "120", "36");
         let rendered = screen.wait("q quit");
         assert!(
-            !rendered.contains("Activity") && !rendered.contains(member_text),
+            !rendered.contains("╭ Map ")
+                && !rendered.contains("Activity")
+                && !rendered.contains(member_text),
             "{rendered}"
         );
         screen.close();
@@ -481,6 +483,100 @@ fn outside_activity_shows_published_traffic_across_trees_without_exposing_it_els
         "{graph}"
     );
     watch.close();
+}
+
+#[test]
+fn scoped_owner_map_keeps_both_trees_and_freezes_routes_with_activity() {
+    let roads = Roads::new();
+    let east = roads.create("east");
+    let west = roads.create("west");
+    roads
+        .env
+        .ok(&["create", &format!("{east}/span"), "--name", "fir"]);
+    let child = format!("{east}/span-fir");
+    roads.env.ok(&["up", &child]);
+    let lead = roads.env.member(&child, "lead");
+    let initial = roads.send(&east, "lead-owl", "external:owner", "Check the deck?", &[]);
+    let mut command = roads.env.cmd(&["status", &east, "-i"]);
+    command.env("NO_COLOR", "1");
+    let screen = Screen::open(&roads.env, &command, "120", "36");
+    let wide = screen.wait("Check the deck?");
+    let map: Vec<_> = wide
+        .lines()
+        .skip(2)
+        .take(20)
+        .map(|line| line.chars().skip(68).collect::<String>())
+        .collect();
+    assert!(map[0].starts_with("╭ Map "), "{wide}");
+    for label in [east.as_str(), west.as_str(), "span-fir", "owner"] {
+        assert!(map.iter().any(|line| line.contains(label)), "{wide}");
+    }
+    assert!(map.iter().any(|line| line.contains('◀')), "{wide}");
+    screen.keys(&["Tab", "Tab"]);
+    screen.wait("◆ team  ● working  ○ idle  ? blocked  Space pause");
+    screen.keys(&["Space"]);
+    screen.wait("Space resume");
+    let incoming = roads.send(
+        &child,
+        &lead,
+        &format!("{east}/lead-owl"),
+        "Inspect the old ramp",
+        &[],
+    );
+    screen.keys(&["Tab", "Tab", "Tab", "r"]);
+    screen.wait("> Tree");
+    screen.keys(&["Tab"]);
+    let paused = screen.wait("◆ team  ● working  ○ idle  ? blocked  Space resume");
+    assert!(!paused.contains("Inspect the old ramp"), "{paused}");
+    screen.call(&["resize-window", "-x", "60", "-y", "24"]);
+    let narrow = screen.wait("[Map]");
+    assert!(
+        narrow.contains("roads-west") && narrow.contains("owner") && !narrow.contains("╭ Tree"),
+        "{narrow}"
+    );
+    screen.keys(&["Tab"]);
+    screen.wait("Space resume traffic");
+    screen.keys(&["Space"]);
+    screen.wait("Inspect the old ramp");
+    screen.keys(&["BTab"]);
+    let resumed = screen.wait("[Map]");
+    assert!(
+        resumed.contains("◀") && !resumed.contains("owner"),
+        "{resumed}"
+    );
+    screen.close();
+    assert!(!roads.record(&east, &initial)["acked"].as_bool().unwrap());
+    assert!(!roads.record(&east, &incoming)["acked"].as_bool().unwrap());
+}
+
+#[test]
+fn idle_owner_map_repaints_routes_between_data_refreshes() {
+    let roads = Roads::new();
+    let east = roads.create("east");
+    let mut command = roads.env.cmd(&["status", "-i"]);
+    command.env("NO_COLOR", "").env("COLORTERM", "truecolor");
+    let screen = Screen::open(&roads.env, &command, "60", "24");
+    screen.wait("[Needs you]");
+    screen.keys(&["Tab", "Tab"]);
+    screen.wait("[Map]");
+    let deadline = std::time::Instant::now() + Duration::from_millis(3500);
+    let sent = roads.send(&east, "lead-owl", "external:traffic", "Check the deck", &[]);
+    let (r, g, b) = borgchart::tree::palette::BUSY;
+    let teal_marker = format!("\x1b[38;2;{r};{g};{b}m◀");
+    loop {
+        let painted = screen.call(&["capture-pane", "-p", "-e", "-t", "screen:"]);
+        if painted
+            .lines()
+            .any(|line| line.contains(&teal_marker) && line.contains("↗ traffic"))
+        {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{painted:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(screen.text().contains("· 1 idle"));
+    screen.close();
+    assert_eq!(roads.record(&east, &sent)["acked"], false);
 }
 
 #[test]
@@ -542,11 +638,11 @@ fn activity_pause_keeps_traffic_still_while_needs_and_tree_keep_working() {
             .any(|line| line.contains("Inspect the old ramp?")),
         "{wide}"
     );
-    screen.keys(&["BTab"]);
+    screen.keys(&["BTab", "BTab"]);
     screen.wait("> Tree");
     screen.keys(&["Space", "a", "r"]);
     screen.wait("a fold");
-    screen.keys(&["Tab"]);
+    screen.keys(&["Tab", "Tab"]);
     screen.wait("Space resume traffic");
     screen.keys(&["Tab"]);
     screen.wait("> Needs you");
@@ -912,9 +1008,12 @@ fn owner_console_preserves_action_target_over_resize_and_refresh() {
     );
     assert!(
         wide.lines()
-            .skip(2)
-            .take(20)
-            .all(|line| line.chars().count() <= 68),
+            .nth(2)
+            .unwrap()
+            .chars()
+            .skip(68)
+            .collect::<String>()
+            .starts_with("╭ Map "),
         "{wide}"
     );
     screen.call(&["set-option", "-s", "set-clipboard", "on"]);
@@ -943,7 +1042,7 @@ fn owner_console_preserves_action_target_over_resize_and_refresh() {
     screen.wait("[Needs you]");
     screen.keys(&["Escape"]);
     screen.wait("Enter open");
-    screen.keys(&["BTab", "BTab"]);
+    screen.keys(&["BTab", "BTab", "BTab"]);
     let narrow = screen.wait("Needs you │ [Tree]");
     assert!(
         narrow.contains("needs you 3") && !narrow.contains("Close north tunnel?"),
