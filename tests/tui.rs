@@ -95,7 +95,7 @@ fn status_i_attaches_detaches_and_quits() {
             "-s",
             "o",
             "-x",
-            "140",
+            "210",
             "-y",
             "30",
         ])
@@ -106,6 +106,13 @@ fn status_i_attaches_detaches_and_quits() {
     let clients = || tmux(&private, &inner, &["list-clients"]).lines().count();
     let dump = || format!("outer screen:\n{}", screen());
 
+    wait(
+        "Needs you has focus",
+        || screen().contains("> Needs you"),
+        dump,
+    );
+    tmux(&private, &outer, &["send-keys", "-t", "=o:", "Tab"]);
+    wait("Tree has focus", || screen().contains("> Tree"), dump);
     wait(
         "the status screen",
         || screen().contains(" folder ") && screen().contains("alpha"),
@@ -227,7 +234,7 @@ fn status_i_attaches_detaches_and_quits() {
     let selected = || {
         screen()
             .lines()
-            .find(|l| l.contains("> "))
+            .find(|l| l.starts_with("│> "))
             .unwrap_or_default()
             .to_string()
     };
@@ -350,6 +357,12 @@ fn bare_status_i_shows_every_team_and_attaches_in_the_selected_one() {
     };
     wait("two teams", || instances().len() == 2, dump);
     let ids = instances();
+    wait(
+        "owner status defaults to Needs you",
+        || screen().contains("> Needs you") && screen().contains("needs you 0"),
+        dump,
+    );
+    tmux(&private, &outer, &["send-keys", "-t", "=o:", "Tab"]);
     // Each team's header line, then its tree with alpha idle.
     wait(
         "both teams on the screen",

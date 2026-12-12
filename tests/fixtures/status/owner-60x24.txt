@@ -1,0 +1,24 @@
+borgchart    needs you 2  ! 1 alert  · 1 idle
+[Needs you] │ Tree
+╭ > Needs you ─────────────────────────────────────────────╮
+│ age  kind           tree                                 │
+│>38m  message        roads-west                           │
+│      Approve bridge detour?                              │
+│ 20m  folder trust   roads-west                           │
+│      crew-oak                                            │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+╰──────────────────────────────────────────────────────────╯
+j/k move · Enter open · a ack · r reply · c copy
+Tab next pane · Shift-Tab previous · q quit

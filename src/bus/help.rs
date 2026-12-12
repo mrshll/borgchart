@@ -1,5 +1,36 @@
 //! The bus help pages use the implementation's limits and exit codes.
 
+use super::context;
+use crate::state::{self, StateDir};
+
+pub(super) const ASK_PARENT: &str = "ask your parent; only the root lead can reach the owner";
+
+pub(crate) fn owner_guidance() -> Option<String> {
+    let context::Caller::Member { member, .. } = context::caller(None).ok()? else {
+        return None;
+    };
+    let team = crate::address::own()?;
+    // Help uses the recorded launch topology even if messages are damaged.
+    // Publication still checks the current incarnation and route.
+    let root = crate::names::is_valid_member_id(&team)
+        && state::read_meta(&StateDir::new(&team))
+            .ok()
+            .flatten()
+            .is_some_and(|meta| {
+                meta.members
+                    .get(&member)
+                    .is_some_and(|m| m.parent.is_none())
+            });
+    Some(if root {
+        "\nReaching the owner
+  brg msg send external:owner \"<exact command or decision>\"
+  Once met, reply `done` to your message with --reply-to <id>.\n"
+            .into()
+    } else {
+        format!("\nTo reach the owner, {ASK_PARENT}.\n")
+    })
+}
+
 pub fn root() -> String {
     "Templates and teams:
   `brg create <template> <folder>` starts a team.

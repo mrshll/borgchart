@@ -1,0 +1,36 @@
+borgchart    needs you 2  ! 1 alert  · 1 idle
+
+╭ > Needs you ─────────────────────────────────────────────────────╮
+│ age  kind           tree                  text                   │
+│>38m  message        roads-west            Approve bridge detour? │
+│ 20m  folder trust   roads-west            crew-oak               │
+│                                                                  │
+│                                                                  │
+│                                                                  │
+│                                                                  │
+│                                                                  │
+╰──────────────────────────────────────────────────────────────────╯
+╭ Tree ────────────────────────────────────────────────────────────╮
+│  roads-west  folder /example/bridges                             │
+│└─ · lead-owl       idle                      - default           │
+│   └─ ? crew-oak    blocked (folder trust)    Λ                   │
+│  waiting at folder trust                                         │
+│  brg attach roads-west/crew-oak                                  │
+│  blocked since 2026-01-01T11:40:00.000Z                          │
+│                                                                  │
+│                                                                  │
+│                                                                  │
+│                                                                  │
+│                                                                  │
+│                                                                  │
+│                                                                  │
+│                                                                  │
+│                                                                  │
+│                                                                  │
+│                                                                  │
+│                                                                  │
+│                                                                  │
+│                                                                  │
+╰──────────────────────────────────────────────────────────────────╯
+j/k move · Enter open · a ack · r reply · c copy
+Tab next pane · Shift-Tab previous · q quit

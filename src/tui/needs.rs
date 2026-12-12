@@ -1,0 +1,352 @@
+//! Owner inbox and sustained member blocks, refreshed across independent trees.
+
+use std::time::{Duration, Instant, SystemTime};
+
+use crate::address::{self, Instance};
+use crate::bus::context::{Caller, OWNER};
+use crate::bus::outcome::{Code, Failure};
+use crate::bus::record::{Draft, Recipient, Record};
+use crate::bus::store::{self, Bus, Snapshot, WaitSnapshot};
+use crate::bus::time::parse_utc;
+use crate::runtime::{self, SendError, SendOutcome, StatusRow};
+
+use super::Section;
+
+const TO_OWNER: &str = "external:owner";
+const BLOCK_AGE: Duration = Duration::from_secs(120);
+
+pub(super) fn caller() -> Caller {
+    Caller::External { name: OWNER.into() }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Blocked {
+    pub(super) team: String,
+    pub(super) member: String,
+    start: String,
+    pub(super) kind: String,
+    pub(super) since: SystemTime,
+}
+
+impl Blocked {
+    pub(super) fn observed(row: &StatusRow, now: SystemTime) -> Option<Self> {
+        if row.kind != "member" || row.state != "blocked" {
+            return None;
+        }
+        let since = parse_utc(row.blocked_since.as_deref()?)?;
+        if now.duration_since(since).ok()? < BLOCK_AGE {
+            return None;
+        }
+        Some(Self {
+            team: row.instance.clone(),
+            member: row.name.clone(),
+            start: row.start_id.clone()?,
+            kind: runtime::block_prompt(row).0.into(),
+            since,
+        })
+    }
+
+    pub(super) fn target(&self) -> Result<Instance, String> {
+        let inst = address::instance(&self.team)?;
+        let rows = runtime::status(&inst)?;
+        if rows
+            .iter()
+            .any(|row| Blocked::observed(row, SystemTime::now()).as_ref() == Some(self))
+        {
+            Ok(inst)
+        } else {
+            Err(format!(
+                "{}/{} is no longer at that prompt",
+                self.team, self.member
+            ))
+        }
+    }
+
+    pub(super) fn command(&self) -> String {
+        format!("brg attach {}/{}", self.team, self.member)
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Message {
+    pub(super) tree: String,
+    pub(super) record: Record,
+}
+
+impl Message {
+    pub(super) fn ack(&self) -> Result<(), String> {
+        let inst = address::instance(&self.tree)?;
+        let bus = store::open(&inst.state).map_err(|e| e.message)?;
+        store::try_ack(&bus, &caller(), std::slice::from_ref(&self.record.id))
+            .map_err(|e| e.message)
+    }
+
+    pub(super) fn reply(&self, text: &str) -> Result<SendOutcome, SendError> {
+        let (team, member) = self
+            .record
+            .from
+            .rsplit_once('/')
+            .filter(|(team, _)| team.split('/').next() == Some(self.tree.as_str()))
+            .ok_or_else(|| SendError::Refused("the author is not a member of this tree".into()))?;
+        let inst = address::instance(team).map_err(SendError::NotAlive)?;
+        runtime::send(
+            &inst,
+            member,
+            text,
+            false,
+            None,
+            None,
+            std::slice::from_ref(&self.record.id),
+        )
+    }
+}
+
+#[derive(Clone)]
+pub(super) enum Need {
+    Message(Message),
+    Blocked(Blocked),
+}
+
+impl Need {
+    pub(super) fn team(&self) -> &str {
+        match self {
+            Self::Message(m) => &m.tree,
+            Self::Blocked(b) => &b.team,
+        }
+    }
+
+    pub(super) fn since(&self) -> Option<SystemTime> {
+        match self {
+            Self::Message(m) => parse_utc(&m.record.at),
+            Self::Blocked(b) => Some(b.since),
+        }
+    }
+
+    pub(super) fn same_target(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Message(a), Self::Message(b)) => a.tree == b.tree && a.record.id == b.record.id,
+            (Self::Blocked(a), Self::Blocked(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Needs {
+    pub(super) items: Vec<Need>,
+    pub(super) unavailable: Vec<String>,
+}
+
+impl Needs {
+    pub(super) fn collect(sections: &[Section], now: SystemTime) -> Self {
+        let mut needs = Self::default();
+        for section in sections {
+            let inst = &section.inst;
+            match inbox(inst) {
+                Ok(Some((records, complete))) => {
+                    needs.items.extend(records.into_iter().map(|record| {
+                        Need::Message(Message {
+                            tree: inst.id.clone(),
+                            record,
+                        })
+                    }));
+                    if !complete {
+                        needs.unavailable.push(inst.id.clone());
+                    }
+                }
+                Ok(None) => {}
+                Err(_) => needs.unavailable.push(inst.id.clone()),
+            }
+        }
+        needs.items.extend(
+            sections
+                .iter()
+                .flat_map(|s| &s.rows)
+                .filter_map(|row| Blocked::observed(row, now).map(Need::Blocked)),
+        );
+        // Per-store order is already by sequence. Keep it for equal timestamps.
+        needs.items.sort_by_cached_key(|need| {
+            let since = need.since();
+            (since.is_none(), since)
+        });
+        needs
+    }
+}
+
+fn snapshot(bus: &Bus) -> Result<Snapshot, Failure> {
+    match store::wait_snapshot(bus, Instant::now())? {
+        WaitSnapshot::Ready(snap) => Ok(snap),
+        WaitSnapshot::TimedOut => Err(Failure::new(Code::Timeout, "messages are busy")),
+    }
+}
+
+/// A root member resolves its own owner request by replying to it in the same
+/// store. The reply depends on its originals being acknowledged first.
+fn inbox(inst: &Instance) -> Result<Option<(Vec<Record>, bool)>, Failure> {
+    let bus = match store::open(&inst.state) {
+        Ok(bus) => bus,
+        Err(e) if e.code == Code::NotConfigured => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut snap = snapshot(&bus)?;
+    let recipient = Recipient::External(OWNER.into());
+    let mut complete = snap.healthy();
+    if complete {
+        let ids = resolution_ids(&snap, |author| root_author(&bus, author));
+        if !ids.is_empty() {
+            complete = store::try_ack(&bus, &caller(), &ids).is_ok();
+            // Some writes may have succeeded even on error. If the next read
+            // is busy, keep the readable inbox until another refresh.
+            match snapshot(&bus) {
+                Ok(new) => snap = new,
+                Err(_) => complete = false,
+            }
+        }
+    }
+    Ok(Some((
+        store::list(&snap, &recipient).records,
+        complete && snap.healthy(),
+    )))
+}
+
+fn root_author(bus: &Bus, author: &str) -> bool {
+    let Some((team, member)) = author.rsplit_once('/') else {
+        return false;
+    };
+    if team != bus.instance || team.contains('/') {
+        return false;
+    }
+    if let Some(issued) = bus.record.members.get(member)
+        && issued.deleted
+    {
+        // IDs are never reused. The published owner record is evidence of
+        // the tombstoned member's authority at the time it was sent.
+        return true;
+    }
+    bus.meta.members.contains_key(member) && bus.is_tree_root_member(member)
+}
+
+fn valid_owner_record(record: &Record, snap: &Snapshot) -> bool {
+    record.to == TO_OWNER
+        && record.ack_required
+        && parse_utc(&record.at).is_some()
+        && record.reply_to.iter().all(|id| {
+            snap.get(id)
+                .is_some_and(|original| original.seq < record.seq)
+        })
+        && (Draft {
+            to: record.to.clone(),
+            body: record.body.clone(),
+            reply_to: record.reply_to.clone(),
+        })
+        .check_shape()
+        .is_ok()
+}
+
+fn resolution_ids(snap: &Snapshot, root_author: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut ids = Vec::new();
+    for reply in snap
+        .records
+        .values()
+        .filter(|r| !r.reply_to.is_empty() && valid_owner_record(r, snap))
+    {
+        if !root_author(&reply.from) {
+            continue;
+        }
+        let originals: Vec<_> = reply
+            .reply_to
+            .iter()
+            .filter_map(|id| {
+                let original = snap.get(id)?;
+                (original.from == reply.from && valid_owner_record(original, snap))
+                    .then_some(original)
+            })
+            .collect();
+        if originals.is_empty()
+            || (snap.is_acked(reply.seq) && originals.iter().all(|r| snap.is_acked(r.seq)))
+        {
+            continue;
+        }
+        // Sequence order also puts prerequisites before newer replies when
+        // the author has replied to a resolution.
+        ids.extend(originals.into_iter().map(|r| r.id.clone()));
+        ids.push(reply.id.clone());
+    }
+    ids
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bus::{SCHEMA, record::record_id, time::format_utc};
+    use crate::graph::layout::tests::row;
+
+    #[test]
+    fn block_need_starts_at_two_minutes_and_requires_an_observation() {
+        let now = parse_utc("2026-01-01T12:00:00Z").unwrap();
+        let mut member = row("roads-west", "crew-oak", Some("lead-owl"));
+        member.state = "blocked".into();
+        member.start_id = Some("crew-oak.1".into());
+        for (since, visible) in [
+            (
+                Some(format_utc(now - Duration::from_millis(119_999))),
+                false,
+            ),
+            (Some(format_utc(now - Duration::from_secs(120))), true),
+            (None, false),
+            (Some("unknown".into()), false),
+            (Some(format_utc(now + Duration::from_secs(120))), false),
+        ] {
+            member.blocked_since = since;
+            assert_eq!(Blocked::observed(&member, now).is_some(), visible);
+        }
+    }
+
+    fn record(seq: u64, reply_to: &[&str]) -> Record {
+        Record {
+            ack_required: true,
+            schema: SCHEMA,
+            id: record_id(seq),
+            seq,
+            at: "2026-01-01T12:00:00.000Z".into(),
+            from: "roads-east/lead-owl".into(),
+            to: TO_OWNER.into(),
+            reply_to: reply_to.iter().map(|id| id.to_string()).collect(),
+            body: "Check the detour".into(),
+        }
+    }
+
+    #[test]
+    fn resolution_puts_each_original_before_its_equal_time_reply() {
+        let snap = Snapshot {
+            records: [
+                (1, record(1, &[])),
+                (2, record(2, &[])),
+                (3, record(3, &["m1", "m2"])),
+            ]
+            .into(),
+            ..Snapshot::default()
+        };
+        assert_eq!(
+            resolution_ids(&snap, |author| author == "roads-east/lead-owl"),
+            ["m1", "m2", "m3"]
+        );
+    }
+
+    #[test]
+    fn resolution_skips_replies_with_stale_or_corrupt_references() {
+        let mut corrupt = record(4, &["m1"]);
+        corrupt.at = "unknown".into();
+        let snap = Snapshot {
+            records: [
+                (1, record(1, &[])),
+                (2, record(2, &["m1", "roads-west:m1"])),
+                (3, record(3, &["m1", "m9"])),
+                (4, corrupt),
+            ]
+            .into(),
+            ..Snapshot::default()
+        };
+        assert!(resolution_ids(&snap, |author| author == "roads-east/lead-owl").is_empty());
+    }
+}

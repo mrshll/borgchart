@@ -184,21 +184,23 @@ impl Bus {
             })
     }
 
+    pub(crate) fn is_tree_root_member(&self, member: &str) -> bool {
+        !self.instance.contains('/') && self.parent(member).is_none()
+    }
+
     /// Members can reach their tree. Restricted members keep only parent edges.
     fn check_route(&self, actor: &Actor, to: &str) -> Result<Option<state::MemberMeta>, String> {
         match Recipient::parse(to).ok_or_else(|| format!("`{to}` is not a recipient"))? {
-            Recipient::External(_) => match actor {
+            Recipient::External(name) => match actor {
                 Actor::Member { member, .. }
-                    if !self.instance.contains('/')
-                        && self
-                            .parent(member.rsplit('/').next().expect("member"))
-                            .is_none() =>
+                    if self.is_tree_root_member(member.rsplit('/').next().expect("member")) =>
                 {
                     Ok(None)
                 }
                 Actor::External { .. } => {
                     Err("an outside caller can only publish to members".into())
                 }
+                _ if name == super::context::OWNER => Err(super::help::ASK_PARENT.into()),
                 _ => Err("only the tree's root members may publish to external:NAME".into()),
             },
             Recipient::Member(_) => {
@@ -300,10 +302,10 @@ fn fence_member(bus: &Bus, member: &str, incarnation: &str) -> Result<(), Failur
 /// Take the publication lock and refresh the routing under it. A store must
 /// already be recognised; mutations never create storage over damaged data.
 pub(super) fn lock_for_mutation(bus: &Bus) -> Result<(Bus, fs::File), Failure> {
-    lock_for_write(bus)
+    lock_for_write(bus, true)
 }
 
-fn lock_for_write(bus: &Bus) -> Result<(Bus, fs::File), Failure> {
+fn lock_for_write(bus: &Bus, wait: bool) -> Result<(Bus, fs::File), Failure> {
     let fresh = open(&bus.state)?;
     let root = fresh.paths.root.parent().expect("tree root");
     fsx::ensure_private_tree(root, &fresh.paths.root).map_err(|e| {
@@ -318,8 +320,17 @@ fn lock_for_write(bus: &Bus) -> Result<(Bus, fs::File), Failure> {
     })?;
     let lock = state::open_lock(&fresh.paths.bus_lock())
         .map_err(|e| Failure::io("cannot open messages/lock", e))?;
-    lock.lock()
-        .map_err(|e| Failure::io("cannot lock messages/lock", e))?;
+    if wait {
+        lock.lock()
+            .map_err(|e| Failure::io("cannot lock messages/lock", e))?;
+    } else {
+        lock.try_lock().map_err(|e| match e {
+            fs::TryLockError::WouldBlock => {
+                Failure::new(Code::Timeout, "messages are busy; try again")
+            }
+            fs::TryLockError::Error(e) => Failure::io("cannot lock messages/lock", e),
+        })?;
+    }
     Ok((open(&bus.state)?, lock))
 }
 
@@ -1165,6 +1176,20 @@ pub fn ack(
     caller: &Caller,
     ids: &[String],
 ) -> Result<Vec<(String, AckOutcome)>, Failure> {
+    acknowledge(bus, caller, ids, true)
+}
+
+/// Acknowledge via the same path, leaving a busy store for the next refresh.
+pub(crate) fn try_ack(bus: &Bus, caller: &Caller, ids: &[String]) -> Result<(), Failure> {
+    acknowledge(bus, caller, ids, false).map(|_| ())
+}
+
+fn acknowledge(
+    bus: &Bus,
+    caller: &Caller,
+    ids: &[String],
+    wait: bool,
+) -> Result<Vec<(String, AckOutcome)>, Failure> {
     if ids.is_empty() {
         return Err(Failure::new(Code::Usage, "name at least one record ID"));
     }
@@ -1176,7 +1201,7 @@ pub fn ack(
         })
         .collect::<Result<Vec<u64>, Failure>>()?;
     let actor = actor_for(bus, caller)?;
-    let (bus, lock) = lock_for_mutation(bus)?;
+    let (bus, lock) = lock_for_write(bus, wait)?;
     let bus = &bus;
     recheck_authority(bus, caller)?;
     let snap = scan(&bus.paths);
