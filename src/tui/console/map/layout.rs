@@ -6,13 +6,25 @@ use crate::bus::record::EXTERNAL_PREFIX;
 use crate::runtime::{self, StatusRow};
 use crate::tree::Tone;
 
-pub(super) const BAND: u16 = 9;
-const ROWS: u16 = (BAND - 1) / 2;
-
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) struct Slot {
     pub(super) column: usize,
     pub(super) row: u16,
+}
+
+impl Slot {
+    pub(super) fn point(self, width: u16) -> Option<(u16, u16)> {
+        let x = u16::try_from(self.column)
+            .ok()?
+            .checked_mul(gap(width))?
+            .checked_add(4)?;
+        let y = self.row.checked_mul(2)?.checked_add(1)?;
+        (x < width.saturating_sub(2)).then_some((x, y))
+    }
+}
+
+pub(super) fn gap(width: u16) -> u16 {
+    (width / 4).clamp(8, 14)
 }
 
 pub(super) struct Node {
@@ -24,16 +36,27 @@ pub(super) struct Node {
 }
 
 pub(super) struct Tree {
-    pub(super) band: usize,
+    pub(super) order: usize,
     pub(super) nodes: BTreeMap<String, Node>,
+    pub(super) unavailable: bool,
 }
 
 impl Tree {
-    pub(super) fn new(band: usize) -> Self {
+    pub(super) fn new(order: usize) -> Self {
         Self {
-            band,
+            order,
             nodes: BTreeMap::new(),
+            unavailable: false,
         }
+    }
+
+    pub(super) fn height(&self, width: u16) -> u16 {
+        self.nodes
+            .values()
+            .filter_map(|node| node.slot?.point(width))
+            .map(|(_, y)| y.saturating_add(2))
+            .max()
+            .unwrap_or(1)
     }
 
     pub(super) fn sync(&mut self, root: &str, rows: &[StatusRow]) {
@@ -88,14 +111,17 @@ impl Tree {
             let Some(branch) = children.remove(&parent) else {
                 continue;
             };
-            let preferred = slot.map_or(1, |slot: Slot| slot.row);
+            let preferred = slot.map_or(0, |slot: Slot| slot.row);
             let column = slot.map_or(0, |slot| slot.column.saturating_add(1));
             for id in branch {
                 let node = nodes.get_mut(&id).unwrap();
                 if node.slot.is_none() {
-                    node.slot = (0..ROWS)
-                        .filter(|row| !occupied.contains(&(column, *row)))
-                        .min_by_key(|row| row.abs_diff(preferred))
+                    node.slot = (0..=u16::MAX / 2 - 1)
+                        .flat_map(|offset| {
+                            [preferred.checked_sub(offset), preferred.checked_add(offset)]
+                        })
+                        .flatten()
+                        .find(|row| *row < u16::MAX / 2 && !occupied.contains(&(column, *row)))
                         .map(|row| Slot { column, row });
                     if let Some(slot) = node.slot {
                         occupied.insert((slot.column, slot.row));
@@ -107,6 +133,31 @@ impl Tree {
             }
         }
         self.nodes = nodes;
+    }
+
+    /// All paths with the same outermost column and row fit the same view.
+    pub(super) fn extent(&self, tree: &str, from: &str, to: &str) -> Option<Slot> {
+        let path = self.path(tree, from, to)?;
+        let mut extent = Slot::default();
+        let mut previous: Option<Option<Slot>> = None;
+        for id in path {
+            let slot = if id == tree {
+                None
+            } else {
+                Some(self.nodes[id].slot?)
+            };
+            if let Some(slot) = slot {
+                extent.column = extent.column.max(slot.column);
+                extent.row = extent.row.max(slot.row);
+            }
+            match (previous, slot) {
+                (Some(Some(a)), Some(b)) if a.column.abs_diff(b.column) != 1 => return None,
+                (Some(Some(a)), None) | (Some(None), Some(a)) if a.column != 0 => return None,
+                _ => {}
+            }
+            previous = Some(slot);
+        }
+        Some(extent)
     }
 
     /// A route is the two branches up to their nearest shared ancestor.

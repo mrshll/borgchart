@@ -65,9 +65,12 @@ Wide terminals place it above Activity, to the right of Needs you and Tree.
 On narrow terminals, Tab and Shift-Tab cycle the four panes. Naming a team
 scopes the Tree pane.
 
-The Map follows routes through parent relationships. Newly observed messages
-light their route in three colour steps. The latest route keeps a direction
-marker when its endpoints fit. With `NO_COLOR`, the marker appears without animation.
+When teams or members run out of space, Map counts the omissions with
+`+N more` or a shorter `+` cue. The Map follows routes through parent
+relationships and lights newly observed routes that fit in three colour steps.
+Playback keeps the newest eight drawable routes waiting, plus the route
+already playing. The latest drawable route keeps a direction marker. With
+`NO_COLOR`, the marker appears without animation.
 Press Space in Map or Activity to pause or resume traffic in both panes.
 Needs you and Tree keep refreshing. Map leaves message state untouched.
 

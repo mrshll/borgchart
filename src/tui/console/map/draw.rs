@@ -2,14 +2,17 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use ratatui::{Frame, layout::Rect, style::Style};
+use ratatui::{Frame, layout::Rect, style::Style, text::Span};
 
 use crate::bus::record::EXTERNAL_PREFIX;
 use crate::graph::layout::short;
 use crate::tree::{Tone, palette};
 use crate::tui::{activity::label, rgb, tone_style};
 
-use super::{layout::Tree, traffic::Route};
+use super::{
+    layout::{Tree, gap},
+    traffic::Route,
+};
 
 type Point = (u16, u16);
 
@@ -21,19 +24,22 @@ pub(super) fn band(
     route: Option<(&Route, Option<usize>)>,
     colour: bool,
 ) -> usize {
-    let gap = (area.width / 4).clamp(8, 14);
+    if tree.unavailable {
+        let status = if area.width >= 15 { "Unavailable" } else { "!" };
+        let heading = label(&format!("{status} · {name}"), usize::from(area.width));
+        frame
+            .buffer_mut()
+            .set_string(area.x, area.y, heading, tone_style(Tone::Alert, colour));
+        return 0;
+    }
+    let gap = gap(area.width);
     let title = (1, 0);
     let mut points = BTreeMap::from([(name, title)]);
     for (id, node) in &tree.nodes {
-        if let Some(slot) = node.slot
-            && let Ok(column) = u16::try_from(slot.column)
-            && let Some(x) = column.checked_mul(gap).and_then(|x| x.checked_add(4))
-            && x < area.width.saturating_sub(2)
+        if let Some(point) = node.slot.and_then(|slot| slot.point(area.width))
+            && point.1 + 1 < area.height
         {
-            let y = 1 + 2 * slot.row;
-            if y + 1 < area.height {
-                points.insert(id.as_str(), (x, y));
-            }
+            points.insert(id.as_str(), point);
         }
     }
     let hidden = tree.nodes.len() + 1 - points.len();
@@ -116,7 +122,12 @@ pub(super) fn band(
             );
         }
     };
-    for (point, mask) in lines {
+    let children: BTreeSet<_> = tree
+        .nodes
+        .values()
+        .map(|node| node.parent.as_str())
+        .collect();
+    for (&point, &mask) in &lines {
         let glyphs = [
             " ", "─", "─", "─", "│", "╯", "╰", "┴", "│", "╮", "╭", "┬", "│", "┤", "├", "┼",
         ];
@@ -133,7 +144,7 @@ pub(super) fn band(
             .into_iter()
             .find_map(|s| s.strip_prefix(EXTERNAL_PREFIX))
     });
-    let title_width = area.width.saturating_sub(4);
+    let title_width = area.width - 3;
     let external_width = title_width / 3;
     let (name_width, external_width) = if external.is_some() && external_width >= 4 {
         (title_width - external_width - 1, external_width)
@@ -159,13 +170,36 @@ pub(super) fn band(
     }
     for (id, node) in &tree.nodes {
         if let Some(&(x, y)) = points.get(id.as_str()) {
-            let appearance = lit_style
-                .filter(|_| phase != Some(2) && lit.contains(&(x, y)) && node.tone != Tone::Alert)
-                .unwrap_or_else(|| tone_style(node.tone, colour));
+            let label_light = lit_style
+                .filter(|_| phase != Some(2) && lit.contains(&(x, y)) && node.tone != Tone::Alert);
+            let appearance = label_light.unwrap_or_else(|| tone_style(node.tone, colour));
             put((x, y), node.glyph, 1, appearance);
             let width = (gap - 2).min(area.width - x);
-            let label = label(&short(&node.label, area.width), usize::from(width));
-            put((x, y + 1), &label, width, faint);
+            let text = short(&node.label, area.width);
+            let right = x + 2;
+            let available = (right..x.saturating_add(gap).min(area.width))
+                .take_while(|&u| {
+                    !lines.contains_key(&(u, y)) && marker.is_none_or(|(point, _)| point != (u, y))
+                })
+                .count();
+            if node.glyph != "◆"
+                && node.parent != name
+                && !children.contains(id.as_str())
+                && !tree
+                    .nodes
+                    .get(&node.parent)
+                    .is_some_and(|parent| parent.glyph == "◆")
+                && Span::raw(text.as_str()).width() <= available
+            {
+                put(
+                    (right, y),
+                    &text,
+                    available as u16,
+                    label_light.unwrap_or(faint),
+                );
+            } else {
+                put((x, y + 1), &label(&text, usize::from(width)), width, faint);
+            }
         }
     }
     if let Some((point, glyph)) = marker {

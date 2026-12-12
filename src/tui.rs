@@ -394,15 +394,20 @@ struct Section {
     header: String,
     rows: Vec<StatusRow>,
     tree: Vec<StatusRow>,
+    unavailable: bool,
 }
 
 impl Section {
     fn from_status(inst: Instance, rows: Result<Vec<StatusRow>, String>, all: bool) -> Self {
+        let unavailable = rows.is_err();
         let (header, rows) = match rows {
             Ok(rows) => (runtime::header_as(&inst, true), rows),
             Err(e) => (format!("{}: {e}", inst.id), Vec::new()),
         };
-        Self::new(inst, header, rows, all)
+        Self {
+            unavailable,
+            ..Self::new(inst, header, rows, all)
+        }
     }
 
     fn new(inst: Instance, header: String, rows: Vec<StatusRow>, all: bool) -> Self {
@@ -417,6 +422,7 @@ impl Section {
             header,
             rows,
             tree,
+            unavailable: false,
         }
     }
 }
@@ -1116,11 +1122,11 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
         }
         let note = (headers && sections.is_empty()).then(address::known);
         let map_step = Instant::now();
-        let map_timeout = owner.as_mut().and_then(|owner| owner.advance(map_step));
+        let mut map_timeout = None;
         if let Err(e) = terminal.draw(|f| {
             if let Some(owner) = &mut owner {
                 let rows: Vec<_> = sections.iter().flat_map(|s| s.rows.clone()).collect();
-                owner.draw(f, &rows, all, &message, colour, |f, area, focused| {
+                map_timeout = owner.draw(f, &rows, all, &message, colour, |f, area, focused| {
                     let title = if headers {
                         format!("{}Tree", if focused { "> " } else { "" })
                     } else {

@@ -1,7 +1,7 @@
 //! The outside caller's Needs you, Tree, Map and Activity panes share one focus.
 
 use std::io::{self, Write};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Instant, SystemTime};
 
 use crate::address::Instance;
 use crate::runtime::{self, SendError};
@@ -96,6 +96,7 @@ impl Console {
                 section
             })
             .collect();
+        self.map.finish();
         self.refreshed = SystemTime::now();
         next.finish(&sections, self.refreshed);
         self.activity = activity;
@@ -108,10 +109,6 @@ impl Console {
             index.unwrap_or_else(|| self.selected.min(next.items.len().saturating_sub(1)));
         self.needs = next;
         sections
-    }
-
-    pub(super) fn advance(&mut self, now: Instant) -> Option<Duration> {
-        self.map.advance(now)
     }
 
     fn selected(&self) -> Option<&Need> {

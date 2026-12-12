@@ -1,6 +1,6 @@
 //! Drawing the owner console at the current terminal size.
 
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -23,7 +23,7 @@ impl Console {
         notice: &str,
         colour: bool,
         draw_tree: impl FnOnce(&mut Frame, Rect, bool),
-    ) {
+    ) -> Option<Duration> {
         let area = frame.area();
         let wide = area.width >= 120 && area.height >= 24;
         let [band, body, footer] = Layout::vertical([
@@ -61,11 +61,18 @@ impl Console {
         } else {
             (body, body)
         };
+        let block = panel("Map", self.focus == Pane::Map, colour);
+        let inner = block.inner(map);
+        self.map.fit(inner.width, inner.height);
+        let map_timeout = self.map.advance(Instant::now());
         if wide || self.focus == Pane::Map {
-            let block = panel("Map", self.focus == Pane::Map, colour);
-            let inner = block.inner(map);
             frame.render_widget(block, map);
-            self.map.draw(frame, inner, colour);
+            let area = if inner.is_empty() && self.map.has_trees() {
+                map
+            } else {
+                inner
+            };
+            self.map.draw(frame, area, colour);
         }
         if wide || self.focus == Pane::Activity {
             self.draw_activity(frame, activity, colour);
@@ -150,6 +157,7 @@ impl Console {
             Paragraph::new(vec![Line::raw(keys), Line::raw(second)]),
             footer,
         );
+        map_timeout
     }
 
     fn draw_needs(&mut self, frame: &mut Frame, area: Rect, wide: bool, colour: bool) {
@@ -438,6 +446,7 @@ mod tests {
         let sections = [
             section("roads-east", east),
             section("roads-west", vec![lead, blocked]),
+            section("roads-north", vec![row("roads-north", "lead-jay", None)]),
         ];
         let rows: Vec<_> = sections
             .iter()
@@ -524,9 +533,6 @@ mod tests {
             &mut String::new(),
         );
         let map = render(&mut terminal, &mut console);
-        println!(
-            "120x36\n{wide}\n60x24 Needs you\n{narrow}\n60x24 Activity\n{activity}\n60x24 Map\n{map}\nend fixtures"
-        );
         assert_eq!(
             wide,
             include_str!("../../../tests/fixtures/status/owner-120x36.txt").trim_end()

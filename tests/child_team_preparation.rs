@@ -589,6 +589,19 @@ fn nested_status_screens_keep_healthy_members_visible_when_a_child_team_becomes_
         vec!["status", &dept, "-i"],
     ] {
         let watch = args.contains(&"-w");
+        let tree_screen = || {
+            let text = screen();
+            if watch {
+                text
+            } else {
+                // The 52 right columns belong to Map and Activity.
+                text.lines()
+                    .skip(12)
+                    .take(26)
+                    .flat_map(|line| line.chars().take(168).chain(['\n']))
+                    .collect()
+            }
+        };
         let cmd = env.cmd(&args);
         let quoted = borgchart::state::shell_quote;
         let vars: Vec<_> = cmd
@@ -616,7 +629,7 @@ fn nested_status_screens_keep_healthy_members_visible_when_a_child_team_becomes_
                 "-s",
                 "screen",
                 "-x",
-                if watch { "220" } else { "110" },
+                "220",
                 "-y",
                 "40",
             ])
@@ -625,15 +638,16 @@ fn nested_status_screens_keep_healthy_members_visible_when_a_child_team_becomes_
             .unwrap();
         assert!(out.status.success(), "{}", both(&out));
         if !watch {
-            env.wait_for("owner console", || screen().contains("[Needs you]"));
+            env.wait_for("owner console", || screen().contains("> Needs you"));
             keys(&["Tab"]);
             env.wait_for("Tree has focus", || screen().contains("> Tree"));
         }
         let copy_name = copy.rsplit('/').next().unwrap();
         env.wait_for("nested screen", || {
-            screen().contains(copy_name) && screen().contains(&lead)
+            let tree = tree_screen();
+            tree.contains(copy_name) && tree.contains(&lead)
         });
-        let text = screen();
+        let text = tree_screen();
         assert_eq!(
             text.lines().filter(|line| line.contains(&lead)).count(),
             2,
@@ -656,7 +670,7 @@ fn nested_status_screens_keep_healthy_members_visible_when_a_child_team_becomes_
         env.wait_for(
             "screen keeps healthy rows beside unreadable child team",
             || {
-                let text = screen();
+                let text = tree_screen();
                 text.contains("unreadable")
                     && text.contains(copy_name)
                     && text.lines().filter(|line| line.contains(&lead)).count() == 1
@@ -664,7 +678,11 @@ fn nested_status_screens_keep_healthy_members_visible_when_a_child_team_becomes_
         );
         fs::write(&path, original).unwrap();
         env.wait_for("screen recovers restored child team", || {
-            screen().lines().filter(|line| line.contains(&lead)).count() == 2
+            tree_screen()
+                .lines()
+                .filter(|line| line.contains(&lead))
+                .count()
+                == 2
         });
         if watch {
             env.ok(&["stop", &format!("{copy}/{lead}")]);

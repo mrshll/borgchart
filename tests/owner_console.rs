@@ -559,22 +559,22 @@ fn idle_owner_map_repaints_routes_between_data_refreshes() {
     screen.wait("[Needs you]");
     screen.keys(&["Tab", "Tab"]);
     screen.wait("[Map]");
+    let deadline = std::time::Instant::now() + Duration::from_millis(3500);
     let sent = roads.send(&east, "lead-owl", "external:traffic", "Check the deck", &[]);
-    let route = screen.wait("↗ traffic");
-    assert!(route.contains("· 1 idle") && route.contains('◀'), "{route}");
-    let deadline = std::time::Instant::now() + Duration::from_millis(1700);
+    let (r, g, b) = borgchart::tree::palette::BUSY;
+    let teal_marker = format!("\x1b[38;2;{r};{g};{b}m◀");
     loop {
         let painted = screen.call(&["capture-pane", "-p", "-e", "-t", "screen:"]);
-        if let Some(phase) = painted
+        if painted
             .lines()
-            .find(|line| line.contains("38;2;31;147;154m"))
+            .any(|line| line.contains(&teal_marker) && line.contains("↗ traffic"))
         {
-            println!("Idle map route phase {phase:?}");
             break;
         }
         assert!(std::time::Instant::now() < deadline, "{painted:?}");
         std::thread::sleep(Duration::from_millis(50));
     }
+    assert!(screen.text().contains("· 1 idle"));
     screen.close();
     assert_eq!(roads.record(&east, &sent)["acked"], false);
 }

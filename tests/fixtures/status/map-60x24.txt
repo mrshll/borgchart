@@ -1,20 +1,20 @@
-borgchart    needs you 2  ! 1 alert  · 5 idle
+borgchart    needs you 2  ! 1 alert  · 6 idle
 Needs you │ Tree │ [Map] │ Activity
 ╭ > Map ───────────────────────────────────────────────────╮
 │   roads-east                                             │
-│                                            ╭▶○           │
-│                                            │ crew-elm    │
-│    ○─────────────◆─────────────○───────────┴─○           │
-│    lead-owl      span-fir      lead-owl      crew-ash    │
-│                                                          │
-│                                                          │
-│                                                          │
+│    ○─────────────◆─────────────○───────────┬─○ crew-ash  │
+│    lead-owl      span-fir      lead-owl    │             │
+│                                            ╰▶○ crew-elm  │
 │                                                          │
 │   roads-west                                             │
+│    ○─────────────? crew-oak                              │
+│    lead-owl                                              │
+│   roads-north                                            │
+│    ○                                                     │
+│    lead-jay                                              │
 │                                                          │
 │                                                          │
-│    ○─────────────?                                       │
-│    lead-owl      crew-oak                                │
+│                                                          │
 │                                                          │
 │                                                          │
 │                                                          │
