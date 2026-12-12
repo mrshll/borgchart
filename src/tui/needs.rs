@@ -1,4 +1,4 @@
-//! Owner inbox and sustained member blocks, refreshed across independent trees.
+//! Owner inbox, sustained member blocks and pull request reviews.
 
 use std::time::{Duration, Instant, SystemTime};
 
@@ -10,7 +10,7 @@ use crate::bus::store::{self, Bus, Snapshot, WaitSnapshot};
 use crate::bus::time::parse_utc;
 use crate::runtime::{self, SendError, SendOutcome, StatusMessages, StatusRow};
 
-use super::{Section, activity::Activity};
+use super::{Section, activity::Activity, reviews::Review};
 
 const TO_OWNER: &str = "external:owner";
 const BLOCK_AGE: Duration = Duration::from_secs(120);
@@ -105,6 +105,7 @@ impl Message {
 pub(super) enum Need {
     Message(Message),
     Blocked(Blocked),
+    Review(Box<Review>),
 }
 
 impl Need {
@@ -112,6 +113,7 @@ impl Need {
         match self {
             Self::Message(m) => &m.tree,
             Self::Blocked(b) => &b.team,
+            Self::Review(review) => &review.target.repo,
         }
     }
 
@@ -119,6 +121,7 @@ impl Need {
         match self {
             Self::Message(m) => parse_utc(&m.record.at),
             Self::Blocked(b) => Some(b.since),
+            Self::Review(review) => Some(review.since),
         }
     }
 
@@ -126,6 +129,7 @@ impl Need {
         match (self, other) {
             (Self::Message(a), Self::Message(b)) => a.tree == b.tree && a.record.id == b.record.id,
             (Self::Blocked(a), Self::Blocked(b)) => a == b,
+            (Self::Review(a), Self::Review(b)) => a.target == b.target,
             _ => false,
         }
     }

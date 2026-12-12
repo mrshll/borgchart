@@ -294,10 +294,11 @@ enum Command {
         ///
         /// In Tree, j/k move, a shows all or folds quiet rows, and Enter expands
         /// a fold or attaches. In Needs you, Enter opens a need and c copies it
-        /// via OSC 52. Map counts teams and members that do not fit and plays
-        /// up to eight waiting drawable routes. Activity previews recent
-        /// messages across trees. Space pauses or resumes both from Map or
-        /// Activity. q quits.
+        /// via OSC 52. On a GitHub review, m asks to merge the displayed head
+        /// and b opens the pull request in a browser from its detail view.
+        /// Map counts teams and members that do not fit and plays up to eight
+        /// waiting drawable routes. Activity previews recent messages across
+        /// trees. Space pauses or resumes both from Map or Activity. q quits.
         #[arg(short, long)]
         interactive: bool,
     },

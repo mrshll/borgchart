@@ -307,6 +307,11 @@ rm -rf -- "$dir"
     /// its own `-f`.
     pub fn tmux(&self, socket: &str) -> Command {
         let mut cmd = command(self.guard());
+        for (key, _) in std::env::vars_os() {
+            if key.as_encoded_bytes().starts_with(b"GH_") || key == "GITHUB_TOKEN" {
+                cmd.env_remove(key);
+            }
+        }
         cmd.env("TMUX_TMPDIR", &self.path)
             .args(["-f", "/dev/null", "-L"])
             .arg(socket);
@@ -595,4 +600,18 @@ fn real_tmux(guard_dir: &Path) -> PathBuf {
         .map(|d| d.join("tmux"))
         .find(|p| p.is_file())
         .expect("tmux on PATH")
+}
+
+/// Give a terminal fixture a signed-in GitHub CLI with an empty review inbox.
+pub fn empty_gh(path: &Path) {
+    use std::fs;
+    fs::write(
+        path,
+        r#"#!/bin/sh
+[ "$1 $2" = 'api graphql' ] || exit 1
+printf '%s\n' '{"data":{"viewer":{"id":"owl"},"search":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}'
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }

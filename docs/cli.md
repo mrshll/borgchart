@@ -58,6 +58,40 @@ brg create <root>/dev --repo gadgets --branch fix-rounding
 
 `--repo` accepts one immediate child name in the tree's top folder. The child and its `.git` must be real directories: paths, symlinks, linked worktrees and bare repositories are refused. brg asks `origin` for its current default branch (including `master` or a renamed default) and fetches it before the registry lock and before issuing anything. Missing origin, unavailable credentials or network failures refuse creation. Fetch uses the caller's credential configuration with terminal prompting disabled. The original clone's working files, index and checked-out branch stay as they are. Creation prints the repository and short commit, for example `· widgets at 3f2a91c`. Without `--repo`, the start remains the working folder's `HEAD`, so an implementer inside a child team inherits that child team's committed work. Clean worktrees delete without `--force`; deletion, cleanup and destroy find their repositories through Git's own records, ignoring child `.git` files and refusing duplicate ownership.
 
+## Owner console reviews
+
+Needs you includes open, non-draft pull requests directly requesting the
+caller's review, with passing checks or no checks on the current head. Age
+starts at the caller's latest review request. The header's Needs you total
+includes these reviews, and the alerts count tracks member alerts separately.
+
+The console uses `gh` from the caller's PATH and its current login on
+`github.com` or the host specified by `GH_HOST`. It loads reviews in the
+background on entry and at most once a minute while open. Each search examines
+up to 20 matches, 50 current reviewers, the latest 50 request or removal
+events, and 50 check results per PR. Only rows with complete evidence of
+eligibility appear. If the search or any of those pages are truncated,
+Needs you shows a notice that reviews may be missing. A transient read
+failure clears review rows until the next successful read. If `gh` is
+missing or signed out, Needs you shows how to restore reviews. Reopen the
+console after installing or signing in to `gh`.
+
+In Needs you, Enter shows the description and check state. Press b from
+the description to open it in a browser, or c from the list or description
+to copy its link. Press m to see the repository, number, title, full head
+SHA, checks and merge method. Once these fields fit on the screen, y
+rechecks the pull request and submits a merge for that exact head. Press
+n or Esc to cancel. Use GitHub to merge pull requests that require a merge
+queue. The merge method defaults to a merge commit and can be set with
+[`review_merge_method`](format.md#configyaml).
+
+GitHub commands run without prompts and have an eight-second deadline.
+Reads and merges capture up to 2 MiB of stdout and 16 KiB of stderr.
+The browser action waits for its launcher. Confirmation shares the
+deadline between the eligibility read and the merge command. If the
+console reports an unknown merge outcome, check the pull request on GitHub
+before trying again.
+
 ## Owner console Map
 
 Map shows tree names, child teams and member states across the owner console.

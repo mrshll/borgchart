@@ -1,0 +1,24 @@
+borgchart    needs you 2  nothing running
+[Needs you] │ Tree │ Map │ Activity
+╭ > Merge pull request? ───────────────────────────────────╮
+│roads/bridges #42                                         │
+│Title: Repair west pier                                   │
+│Head: 8a71dca9bb44021397fac2234119da8861ab3ce0            │
+│Checks passing                                            │
+│Method: merge                                             │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+╰──────────────────────────────────────────────────────────╯
+y confirm merge · n or Esc cancel
+Tab next pane · Shift-Tab previous · q quit

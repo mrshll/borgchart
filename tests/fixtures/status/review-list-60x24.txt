@@ -1,0 +1,24 @@
+borgchart    needs you 2  nothing running
+[Needs you] │ Tree │ Map │ Activity
+╭ > Needs you ─────────────────────────────────────────────╮
+│ age  kind           tree / repo                          │
+│>46m  review         roads/bridges                        │
+│      #42 Repair west pier                                │
+│ 46m  review         roads/tunnels                        │
+│      #42 Inspect east ramp                               │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+╰──────────────────────────────────────────────────────────╯
+j/k move · Enter open · m merge · c copy
+Tab next pane · Shift-Tab previous · q quit

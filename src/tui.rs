@@ -20,6 +20,7 @@ use crate::tree;
 mod activity;
 mod console;
 mod needs;
+mod reviews;
 
 const REFRESH: Duration = Duration::from_secs(2);
 const SELECTION: &str = "> ";

@@ -11,7 +11,7 @@ use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
 use crate::runtime;
 use crate::tree::Tone;
 
-use super::{Console, Modal, Need, Pane};
+use super::{Confirmation, Console, Modal, Need, Pane};
 use crate::tui::{all_hint, safe_chars, summary_line, tone_style};
 
 impl Console {
@@ -122,8 +122,22 @@ impl Console {
         };
         let keys = match &self.modal {
             Some(Modal::Reply(..)) => "Enter send · Esc cancel".into(),
+            Some(Modal::Merge(confirmation)) => {
+                if confirmation.stale {
+                    "PR changed · n or Esc back".into()
+                } else if confirmation.drawn_at.is_some() {
+                    "y confirm merge · n or Esc cancel".into()
+                } else {
+                    "Widen or enlarge to confirm · n or Esc cancel".into()
+                }
+            }
             Some(Modal::Detail(need, _)) => {
-                format!("j/k scroll · Esc back · {}", action_hint(need))
+                let browser = if matches!(need, Need::Review(_)) {
+                    "b browser · "
+                } else {
+                    ""
+                };
+                format!("j/k scroll · Esc back · {browser}{}", action_hint(need))
             }
             None if self.focus == Pane::Tree => format!(
                 "j/k move · Enter attach/expand · {} · r refresh",
@@ -162,8 +176,21 @@ impl Console {
 
     fn draw_needs(&mut self, frame: &mut Frame, area: Rect, wide: bool, colour: bool) {
         let block = panel("Needs you", self.focus == Pane::Needs, colour);
-        let inner = block.inner(area);
+        let mut inner = block.inner(area);
         frame.render_widget(block, area);
+        if let Some(notice) = self.reviews.notice
+            && !inner.is_empty()
+        {
+            inner.height -= 1;
+            frame.render_widget(
+                Paragraph::new(format!(" {notice}")),
+                Rect {
+                    y: inner.bottom(),
+                    height: 1,
+                    ..inner
+                },
+            );
+        }
         if self.needs.items.is_empty() {
             frame.render_widget(Paragraph::new(" Nothing needs you"), inner);
             return;
@@ -185,9 +212,9 @@ impl Console {
         ];
         let header = Rect { height: 1, ..inner };
         let names = if wide {
-            [" age", "kind", "tree", "text"]
+            [" age", "kind", "tree / repo", "text"]
         } else {
-            [" age", "kind", "tree", ""]
+            [" age", "kind", "tree / repo", ""]
         };
         row(
             frame,
@@ -212,6 +239,8 @@ impl Console {
                 Style::default().add_modifier(Modifier::REVERSED)
             } else if matches!(need, Need::Blocked(_)) {
                 tone_style(Tone::Alert, colour)
+            } else if matches!(need, Need::Review(_)) {
+                tone_style(Tone::Team, colour)
             } else {
                 Style::default()
             };
@@ -221,6 +250,10 @@ impl Console {
                     safe(m.record.body.lines().next().unwrap_or_default()),
                 ),
                 Need::Blocked(b) => (b.kind.as_str(), b.member.clone()),
+                Need::Review(review) => (
+                    "review",
+                    format!("#{} {}", review.target.number, review.title),
+                ),
             };
             let at = Rect {
                 y,
@@ -315,6 +348,7 @@ fn action_hint(need: &Need) -> &'static str {
     match need {
         Need::Message(_) => "a ack · r reply · c copy",
         Need::Blocked(_) => "t attach · c copy",
+        Need::Review(_) => "m merge · c copy",
     }
 }
 
@@ -345,6 +379,17 @@ fn draw_modal(frame: &mut Frame, area: Rect, modal: &mut Modal, colour: bool) {
             ),
             Some(scroll),
         ),
+        Modal::Detail(Need::Review(review), scroll) => (
+            "Pull request",
+            format!(
+                "{}\n{}\n{}\n\n{}",
+                review.label(),
+                review.title,
+                review.checks(),
+                review.body,
+            ),
+            Some(scroll),
+        ),
         Modal::Reply(m, draft, _) => (
             "Reply",
             format!(
@@ -355,6 +400,10 @@ fn draw_modal(frame: &mut Frame, area: Rect, modal: &mut Modal, colour: bool) {
             ),
             None,
         ),
+        Modal::Merge(confirmation) => {
+            draw_confirmation(frame, area, confirmation, colour);
+            return;
+        }
     };
     let panel = panel(title, true, colour);
     let inner = panel.inner(area);
@@ -372,6 +421,30 @@ fn draw_modal(frame: &mut Frame, area: Rect, modal: &mut Modal, colour: bool) {
         None => limit,
     };
     frame.render_widget(Paragraph::new(lines).scroll((offset, 0)), inner);
+}
+
+fn draw_confirmation(frame: &mut Frame, area: Rect, confirmation: &mut Confirmation, colour: bool) {
+    let panel = panel("Merge pull request?", true, colour);
+    let inner = panel.inner(area);
+    frame.render_widget(panel, area);
+    let review = &confirmation.review;
+    let fields = format!(
+        "{}\nTitle: {}\nHead: {}\n{}\nMethod: {}",
+        review.label(),
+        review.title,
+        review.head,
+        review.checks(),
+        confirmation.method.flag().trim_start_matches('-'),
+    );
+    let lines = wrap(&fields, usize::from(inner.width));
+    let screen = frame.area();
+    // A confirmation is actionable only after all of its fields fit in a
+    // rendered frame. Rechecking the size at the keypress fences a resize
+    // for which the new frame has not yet been drawn.
+    confirmation.drawn_at =
+        (lines.len() <= usize::from(inner.height) && inner.width >= 46 && !confirmation.stale)
+            .then_some((screen.width, screen.height));
+    frame.render_widget(Paragraph::new(lines), inner);
 }
 
 fn wrap(text: &str, width: usize) -> Vec<Line<'static>> {

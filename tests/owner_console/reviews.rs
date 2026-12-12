@@ -1,0 +1,711 @@
+//! Review the right pull request and merge only the head shown in the terminal.
+
+use super::*;
+use serde_json::json;
+
+const HEAD: &str = "8a71dca9bb44021397fac2234119da8861ab3ce0";
+const NEW_HEAD: &str = "99cd413a699767f1e37719fea9150e31788b8afe";
+
+struct Reviews<'a>(&'a Env);
+
+impl Reviews<'_> {
+    fn install(env: &Env) -> Reviews<'_> {
+        let gh = Reviews(env);
+        env.write("home/reviews/all", "");
+        env.write(
+            "bin/gh",
+            r#"#!/bin/sh
+root=${0%/*}/../home/reviews
+printf 'called\n' >> "$root/all"
+set -eu
+[ "${GH_PROMPT_DISABLED:-}" = 1 ]
+[ "${GIT_TERMINAL_PROMPT:-}" = 0 ]
+[ "${GH_CONFIG_DIR:-}" = "$HOME/caller-gh" ]
+case "$1 $2" in
+    'api graphql')
+        case " $* " in
+            *' id='*) printf 'validate %s\n' "$*" >> "$root/reads"; file=exact ;;
+            *) printf 'search\n' >> "$root/reads"; file=search ;;
+        esac
+        mode=
+        if [ -f "$root/$file-mode" ]; then read -r mode < "$root/$file-mode"; fi
+        case "$mode" in
+            hang) printf '%s\n' "$$" > "$root/child"; exec /bin/sleep 30 ;;
+            auth) printf 'HTTP 401: run gh auth login\n' >&2; exit 1 ;;
+            error) printf '\033]52;c;fake\007 upstream error\n' >&2; exit 1 ;;
+            timeline) case "$*" in *'pageInfo { hasPreviousPage }'*) ;; *) exit 2 ;; esac ;;
+        esac
+        if [ "${CLICOLOR_FORCE:-0}" != 0 ]; then printf '\033[32m'; fi
+        exec /bin/cat "$root/$file"
+        ;;
+    'pr merge'|'browse '*)
+        printf '%s\n' "$*" >> "$root/actions"
+        if [ "$2" = merge ] && [ -f "$root/refuse" ]; then
+            printf '\033]52;c;fake\007 refusal\n' >&2
+            exit 1
+        fi
+        if [ "$1" = browse ] && [ -f "$root/browse-mode" ]; then
+            read -r mode < "$root/browse-mode"
+            case "$mode" in
+                detached) /bin/sleep 30 </dev/null >/dev/null 2>&1 & ;;
+                inherited) /bin/sleep 30 & ;;
+                error) printf '\033]52;c;fake\007 launch error\n' >&2; exit 1 ;;
+                stall) printf '%s\n' "$$" > "$root/browser"; exec /bin/sleep 30 ;;
+            esac
+            printf '%s\n' "$!" > "$root/browser"
+        fi
+        ;;
+    *) exit 2 ;;
+esac
+"#,
+        );
+        gh
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut cmd = self.0.cmd(args);
+        cmd.env("GH_CONFIG_DIR", self.0.path("home/caller-gh"))
+            .env("NO_COLOR", "1");
+        cmd
+    }
+
+    fn write(&self, file: &str, value: &Value) {
+        self.0
+            .write(&format!("home/reviews/{file}"), &value.to_string());
+    }
+
+    fn search(&self, pulls: &[Value]) {
+        self.search_page(pulls, false);
+    }
+
+    fn search_page(&self, pulls: &[Value], more: bool) {
+        self.write(
+            "search",
+            &json!({"data": {"viewer":{"id": "owl"},
+            "search": {"pageInfo":{"hasNextPage":more},"nodes":pulls}}}),
+        );
+    }
+
+    fn exact(&self, pull: &Value) {
+        self.write(
+            "exact",
+            &json!({"data": {"viewer":{"id":"owl"},"node":pull}}),
+        );
+    }
+
+    fn calls(&self, name: &str) -> String {
+        fs::read_to_string(self.0.path(&format!("home/reviews/{name}"))).unwrap_or_default()
+    }
+}
+
+fn pull(repo: &str, title: &str, checks: Value) -> Value {
+    let now = SystemTime::now();
+    let at = |age| borgchart::bus::time::format_utc(now - Duration::from_secs(age));
+    json!({"__typename":"PullRequest","id": format!("{repo}/42"), "repository":{"nameWithOwner":repo},
+        "number":42,"title":title,"body":"A new deck inspection.\n\u{1b}]52;c;c3VydmV5\u{7}",
+        "state":"OPEN","isDraft":false,"headRefOid":HEAD,"isMergeQueueEnabled":false,
+        "reviewRequests":{"totalCount":1,"pageInfo":{"hasNextPage":false},"nodes":[{"requestedReviewer":{"__typename":"User","id":"owl"}}]},
+        "timelineItems":{"pageInfo":{"hasPreviousPage":false},"nodes":[
+            {"__typename":"ReviewRequestedEvent","id":"old","createdAt":at(7800),"requestedReviewer":{"__typename":"User","id":"owl"}},
+            {"__typename":"ReviewRequestRemovedEvent","id":"removed","createdAt":at(7200),"requestedReviewer":{"__typename":"User","id":"owl"}},
+            {"__typename":"ReviewRequestedEvent","id":"current","createdAt":at(2760),"requestedReviewer":{"__typename":"User","id":"owl"}},
+            {"__typename":"ReviewRequestedEvent","id":"another","createdAt":at(300),"requestedReviewer":{"__typename":"User","id":"fox"}}
+        ]},
+        "commits":{"nodes":[{"commit":{"oid":HEAD,"statusCheckRollup":checks}}]}
+    })
+}
+
+fn passing() -> Value {
+    json!({"state":"SUCCESS","contexts":{"totalCount":2,"pageInfo":{"hasNextPage":false},
+        "nodes":[{"__typename":"CheckRun","status":"COMPLETED","conclusion":"SUCCESS"},
+            {"__typename":"StatusContext","state":"SUCCESS"}]}})
+}
+
+#[test]
+fn reviews_open_the_selected_repository_and_show_the_full_confirmation_at_both_sizes() {
+    let env = Env::new();
+    let gh = Reviews::install(&env);
+    gh.search(&[
+        pull("roads/bridges", "Repair west pier", passing()),
+        pull("roads/tunnels", "Inspect east ramp", Value::Null),
+    ]);
+    let screen = Screen::open(&env, &gh.command(&["status", "-i"]), "120", "36");
+    let wide = screen.wait("needs you 2");
+    assert_eq!(
+        wide,
+        include_str!("../fixtures/status/review-list-120x36.txt")
+    );
+    screen.call(&["set-option", "-s", "set-clipboard", "on"]);
+    screen.call(&["set-buffer", "clipboard sentinel"]);
+    screen.keys(&["j", "Enter"]);
+    let detail = screen.wait("A new deck inspection.");
+    assert!(
+        detail.contains("roads/tunnels #42") && detail.contains("No checks"),
+        "{detail}"
+    );
+    assert!(
+        !detail.contains('\u{1b}') && !detail.contains('\u{7}'),
+        "{detail}"
+    );
+    assert_eq!(screen.call(&["show-buffer"]), "clipboard sentinel");
+    screen.keys(&["b"]);
+    screen.wait("Opened PR in browser");
+    screen.keys(&["c"]);
+    screen.wait("clipboard copy requested");
+    assert_eq!(
+        screen.call(&["show-buffer"]),
+        "https://github.com/roads/tunnels/pull/42"
+    );
+    screen.keys(&["Escape"]);
+    screen.wait("tree / repo");
+    screen.keys(&["k", "m"]);
+    let wide_confirm = screen.wait("y confirm merge");
+    assert_eq!(
+        wide_confirm,
+        include_str!("../fixtures/status/review-confirm-120x36.txt")
+    );
+    screen.call(&["resize-window", "-x", "60", "-y", "24"]);
+    let narrow_confirm = screen.wait("[Needs you]");
+    assert_eq!(
+        narrow_confirm,
+        include_str!("../fixtures/status/review-confirm-60x24.txt")
+    );
+    screen.keys(&["n", "y"]);
+    let narrow = screen.wait("tree / repo");
+    assert!(
+        narrow
+            .lines()
+            .any(|line| line.contains("#42 Repair west pier")),
+        "{narrow}"
+    );
+    screen.keys(&["k"]);
+    assert_eq!(
+        screen.wait("Tab next pane"),
+        include_str!("../fixtures/status/review-list-60x24.txt")
+    );
+    assert_eq!(
+        gh.calls("actions"),
+        "browse 42 --repo github.com/roads/tunnels\n"
+    );
+    screen.close();
+}
+
+#[test]
+fn confirmation_refuses_a_changed_or_unreadable_review_and_merges_only_the_shown_head() {
+    let env = Env::new();
+    let gh = Reviews::install(&env);
+    let original = pull("roads/bridges", "Repair west pier", passing());
+    gh.search(std::slice::from_ref(&original));
+    let screen = Screen::open(&env, &gh.command(&["status", "-i"]), "60", "24");
+    screen.wait("Repair west pier");
+    let mut changed = original.clone();
+    changed["headRefOid"] = NEW_HEAD.into();
+    changed["commits"]["nodes"][0]["commit"]["oid"] = NEW_HEAD.into();
+    gh.exact(&changed);
+    screen.keys(&["m"]);
+    screen.wait("y confirm merge");
+    screen.keys(&["y"]);
+    screen.wait("PR head changed");
+    assert!(gh.calls("actions").is_empty());
+
+    for (current, notice) in [
+        (
+            pull("roads/tunnels", "Repair west pier", passing()),
+            "PR changed",
+        ),
+        (
+            {
+                let mut pr = original.clone();
+                pr["isDraft"] = true.into();
+                pr
+            },
+            "PR no longer eligible",
+        ),
+        (
+            {
+                let mut pr = original.clone();
+                pr["isMergeQueueEnabled"] = true.into();
+                pr
+            },
+            "PR changed",
+        ),
+        (
+            {
+                let mut pr = original.clone();
+                pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"] = Value::Null;
+                pr
+            },
+            "PR changed",
+        ),
+        (
+            {
+                let mut pr = original.clone();
+                pr["reviewRequests"]["nodes"][0]["requestedReviewer"]["id"] = "fox".into();
+                pr
+            },
+            "PR no longer eligible",
+        ),
+        (Value::Null, "PR no longer eligible"),
+    ] {
+        gh.exact(&current);
+        screen.keys(&["m"]);
+        screen.wait("y confirm merge");
+        screen.keys(&["y"]);
+        screen.wait(notice);
+        assert!(gh.calls("actions").is_empty());
+    }
+
+    gh.exact(&original);
+    env.write("home/reviews/exact-mode", "error\n");
+    screen.keys(&["m"]);
+    screen.wait("y confirm merge");
+    screen.keys(&["y"]);
+    let refused = screen.wait("Cannot verify PR");
+    assert!(!refused.contains("upstream error"), "{refused}");
+    assert!(gh.calls("actions").is_empty());
+    fs::remove_file(env.path("home/reviews/exact-mode")).unwrap();
+
+    gh.exact(&original);
+    screen.keys(&["m"]);
+    screen.wait("y confirm merge");
+    screen.keys(&["y"]);
+    screen.wait("Merged roads/bridges #42");
+    assert_eq!(
+        gh.calls("actions"),
+        format!("pr merge 42 --repo github.com/roads/bridges --merge --match-head-commit {HEAD}\n")
+    );
+    assert!(gh.calls("reads").contains("id=roads/bridges/42"));
+    screen.close();
+}
+
+#[test]
+fn only_an_outside_interactive_caller_queries_reviews() {
+    let roads = Roads::new();
+    let tree = roads.create("east");
+    let gh = Reviews::install(&roads.env);
+    gh.search(&[]);
+    for args in [&["status"][..], &["status", "--json"]] {
+        assert!(gh.command(args).output().unwrap().status.success());
+        assert!(gh.calls("all").is_empty(), "{args:?} invoked gh");
+    }
+    let watch = Screen::open(
+        &roads.env,
+        &gh.command(&["status", "-w", "--interval", "1"]),
+        "120",
+        "36",
+    );
+    watch.wait("borgchart");
+    watch.call(&["kill-session", "-t", "screen"]);
+    assert!(gh.calls("all").is_empty(), "watch invoked gh");
+
+    let member = roads.as_member(&tree, "lead-owl", &["status", "-i"]);
+    let mut operator = gh.command(&["status", "-i"]);
+    operator.env("BORGCHART_TEAM", &tree);
+    let mut incomplete = gh.command(&["status", "-i"]);
+    incomplete.env("BORGCHART_MEMBER", "lead-owl");
+    for (mode, mut command) in [
+        ("member", member),
+        ("operator", operator),
+        ("incomplete caller", incomplete),
+    ] {
+        command.env("GH_CONFIG_DIR", roads.env.path("home/caller-gh"));
+        let screen = Screen::open(&roads.env, &command, "120", "36");
+        assert!(!screen.wait("q quit").contains("Needs you"));
+        screen.close();
+        assert!(gh.calls("all").is_empty(), "{mode} invoked gh");
+    }
+
+    let screen = Screen::open(
+        &roads.env,
+        &gh.command(&["status", &tree, "-i"]),
+        "120",
+        "36",
+    );
+    roads.env.wait_for("outside status to start gh", || {
+        gh.calls("reads") == "search\n"
+    });
+    screen.close();
+    assert_eq!(gh.calls("all"), "called\n");
+    assert_eq!(gh.calls("reads"), "search\n");
+}
+
+#[test]
+fn missing_auth_and_failed_search_leave_the_other_panes_usable() {
+    let env = Env::new();
+    let gh = Reviews::install(&env);
+    gh.search(&[pull("roads/bridges", "Repair west pier", passing())]);
+    let mut missing = gh.command(&["status", "-i"]);
+    missing.env("PATH", env.tmux.bin());
+    for (width, height) in [("120", "36"), ("60", "24")] {
+        let screen = Screen::open(&env, &missing, width, height);
+        let text = screen.wait("Install gh");
+        assert!(
+            text.contains("needs you 0") && text.contains("Tab next pane"),
+            "{text}"
+        );
+        assert_eq!(text.matches("Install gh").count(), 1, "{text}");
+        screen.keys(&["Tab"]);
+        assert!(screen.wait("detach prefix then d").contains("q quit"));
+        screen.close();
+    }
+    assert!(gh.calls("all").is_empty());
+
+    for (mode, notice) in [
+        ("auth\n", "Sign in to gh"),
+        ("error\n", "Retrying in a minute"),
+    ] {
+        env.write("home/reviews/search-mode", mode);
+        let screen = Screen::open(&env, &gh.command(&["status", "-i"]), "120", "36");
+        let text = screen.wait(notice);
+        assert_eq!(text.matches(notice).count(), 1, "{text}");
+        assert!(
+            text.contains("needs you 0")
+                && text.contains("Tab next pane")
+                && !text.contains("upstream error"),
+            "{text}"
+        );
+        screen.keys(&["Tab"]);
+        assert!(screen.wait("detach prefix then d").contains("> Tree"));
+        screen.keys(&["r", "Tab"]);
+        screen.wait("> Map");
+        screen.close();
+    }
+    assert_eq!(gh.calls("reads"), "search\nsearch\n");
+    assert!(gh.calls("actions").is_empty());
+}
+
+#[test]
+fn capped_search_keeps_the_notice_and_selection_visible_when_scrolling() {
+    let env = Env::new();
+    let gh = Reviews::install(&env);
+    let pulls: Vec<_> = (0..20)
+        .map(|i| {
+            pull(
+                &format!("roads/span-{i:02}"),
+                &format!("Inspect span {i:02}"),
+                Value::Null,
+            )
+        })
+        .collect();
+    gh.search_page(&pulls, true);
+    for (width, height) in [("120", "36"), ("60", "24")] {
+        let screen = Screen::open(&env, &gh.command(&["status", "-i"]), width, height);
+        let text = screen.wait("reviews may be missing");
+        assert_eq!(text.matches("reviews may be missing").count(), 1, "{text}");
+        assert!(
+            text.contains("needs you 20") && text.contains("Tab next pane"),
+            "{text}"
+        );
+        screen.keys(&["j"; 19]);
+        let text = screen.wait("Inspect span 19");
+        assert!(
+            text.lines()
+                .any(|line| line.contains("│>") && line.contains("roads/span-19")),
+            "{text}"
+        );
+        assert_eq!(text.matches("reviews may be missing").count(), 1, "{text}");
+        eprintln!("Capped search {width}x{height}\n{text}");
+        screen.keys(&["Tab"]);
+        assert!(screen.wait("detach prefix then d").contains("q quit"));
+        screen.close();
+    }
+}
+
+#[test]
+fn truncated_review_pages_leave_verified_rows_and_show_one_notice() {
+    let env = Env::new();
+    let gh = Reviews::install(&env);
+    let verified = pull("roads/bridges", "Repair west pier", passing());
+    for (field, mode) in [
+        ("/reviewRequests/pageInfo/hasNextPage", "ok\n"),
+        ("/timelineItems/pageInfo/hasPreviousPage", "timeline\n"),
+        (
+            "/commits/nodes/0/commit/statusCheckRollup/contexts/pageInfo/hasNextPage",
+            "ok\n",
+        ),
+    ] {
+        let mut partial = pull("roads/tunnels", "Unverified construction", passing());
+        *partial.pointer_mut(field).unwrap() = true.into();
+        gh.search(&[verified.clone(), partial]);
+        env.write("home/reviews/search-mode", mode);
+        for (width, height) in [("120", "36"), ("60", "24")] {
+            let screen = Screen::open(&env, &gh.command(&["status", "-i"]), width, height);
+            let text = screen.wait("reviews may be missing");
+            assert_eq!(text.matches("reviews may be missing").count(), 1, "{text}");
+            assert!(
+                text.contains("needs you 1") && text.contains("Repair west pier"),
+                "{text}"
+            );
+            assert!(!text.contains("Unverified construction"), "{text}");
+            assert!(text.contains("Tab next pane"), "{text}");
+            eprintln!("Truncated {field} {width}x{height}\n{text}");
+            screen.close();
+        }
+    }
+}
+
+#[test]
+fn the_callers_forced_colour_does_not_corrupt_review_json() {
+    let env = Env::new();
+    let gh = Reviews::install(&env);
+    gh.search(&[pull("roads/bridges", "Repair west pier", passing())]);
+    let mut command = gh.command(&["status", "-i"]);
+    command.env("CLICOLOR_FORCE", "1");
+    let screen = Screen::open(&env, &command, "60", "24");
+    screen.wait("Repair west pier");
+    screen.close();
+    assert_eq!(gh.calls("all"), "called\n");
+}
+
+#[test]
+fn search_excludes_duplicate_nodes_and_ambiguous_repository_numbers() {
+    let env = Env::new();
+    let gh = Reviews::install(&env);
+    let duplicate = pull("roads/bridges", "Duplicate record", passing());
+    let mut duplicate_id = pull("roads/overpasses", "Inconsistent record", passing());
+    duplicate_id["id"] = duplicate["id"].clone();
+    let ambiguous = pull("roads/tunnels", "Ambiguous record", passing());
+    let mut conflicting = pull("Roads/Tunnels", "Conflicting record", passing());
+    conflicting["id"] = "different-node".into();
+    gh.search(&[
+        duplicate.clone(),
+        duplicate,
+        duplicate_id,
+        ambiguous,
+        conflicting,
+        pull("roads/ramps", "Repair east ramp", Value::Null),
+    ]);
+    let screen = Screen::open(&env, &gh.command(&["status", "-i"]), "120", "36");
+    let text = screen.wait("Repair east ramp");
+    assert!(
+        text.contains("needs you 1") && !text.contains("record"),
+        "{text}"
+    );
+    screen.close();
+}
+
+struct Browser<'a>(&'a Reviews<'a>);
+
+impl Browser<'_> {
+    fn pid(&self) -> i32 {
+        self.0.calls("browser").trim().parse().unwrap()
+    }
+
+    fn signal(pid: i32, flag: &str) -> bool {
+        common::command("/bin/kill")
+            .args([flag, &pid.to_string()])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    }
+}
+
+impl Drop for Browser<'_> {
+    fn drop(&mut self) {
+        if let Ok(pid) = self.0.calls("browser").trim().parse() {
+            Self::signal(pid, "-KILL");
+        }
+    }
+}
+
+#[test]
+fn opening_a_review_returns_promptly_and_leaves_the_browser_running() {
+    for mode in ["detached", "inherited"] {
+        let env = Env::new();
+        let gh = Reviews::install(&env);
+        let browser = Browser(&gh);
+        env.write("home/reviews/browse-mode", &format!("{mode}\n"));
+        gh.search(&[pull("roads/bridges", "Repair west pier", passing())]);
+        let screen = Screen::open(&env, &gh.command(&["status", "-i"]), "120", "36");
+        screen.wait("Repair west pier");
+        screen.keys(&["Enter"]);
+        screen.wait("A new deck inspection.");
+        let started = std::time::Instant::now();
+        screen.keys(&["b"]);
+        let text = screen.wait("in browser");
+        let elapsed = started.elapsed();
+        let pid = browser.pid();
+        let alive = Browser::signal(pid, "-0");
+        eprintln!("browser {mode}: {elapsed:?}, alive={alive}");
+        assert!(text.contains("Opened PR in browser"), "{text}");
+        assert!(elapsed < Duration::from_secs(4), "{mode}: {elapsed:?}");
+        assert!(alive, "{mode}: browser was killed");
+        screen.close();
+        assert!(Browser::signal(pid, "-0"), "{mode}: browser died on quit");
+        drop(browser);
+        env.wait_for("private browser teardown", || !Browser::signal(pid, "-0"));
+        eprintln!("browser {mode}: still running on quit, gone after teardown");
+    }
+}
+
+#[test]
+fn browser_launcher_errors_are_safe_and_a_timed_out_launcher_is_reaped() {
+    let env = Env::new();
+    let gh = Reviews::install(&env);
+    let launcher = Browser(&gh);
+    gh.search(&[pull("roads/bridges", "Repair west pier", passing())]);
+    let screen = Screen::open(&env, &gh.command(&["status", "-i"]), "60", "24");
+    screen.wait("Repair west pier");
+    screen.keys(&["Enter"]);
+    screen.wait("A new deck inspection.");
+
+    env.write("home/reviews/browse-mode", "error\n");
+    screen.keys(&["b"]);
+    let text = screen.wait("Cannot open PR in browser");
+    assert!(
+        text.contains("Copy its link with c") && !text.contains("launch error"),
+        "{text}"
+    );
+    screen.keys(&["j"]);
+    screen.wait("Tab next pane");
+
+    env.write("home/reviews/browse-mode", "stall\n");
+    let start = std::time::Instant::now();
+    screen.keys(&["b"]);
+    env.wait_for("launcher to stall", || !gh.calls("browser").is_empty());
+    let pid = launcher.pid();
+    assert!(Browser::signal(pid, "-0"));
+    screen.wait("Cannot open PR in browser");
+    assert!(
+        !Browser::signal(pid, "-0"),
+        "timed-out launcher still running"
+    );
+    fs::remove_file(env.path("home/reviews/browser")).unwrap();
+    eprintln!("stalled launcher reaped after {:?}", start.elapsed());
+    screen.close();
+}
+
+#[test]
+fn search_omits_drafts_pending_failed_unknown_and_incomplete_review_evidence() {
+    let env = Env::new();
+    let gh = Reviews::install(&env);
+    let good = pull("roads/bridges", "Repair west pier", passing());
+    let absent = pull("roads/tunnels", "Inspect east ramp", Value::Null);
+    let mut pulls = Vec::new();
+    for (i, (field, value)) in [
+        ("/isDraft", true.into()),
+        ("/state", "CLOSED".into()),
+        ("/commits/nodes/0/commit/oid", NEW_HEAD.into()),
+        (
+            "/commits/nodes/0/commit/statusCheckRollup/state",
+            "PENDING".into(),
+        ),
+        (
+            "/commits/nodes/0/commit/statusCheckRollup/contexts/nodes/0/conclusion",
+            "FAILURE".into(),
+        ),
+        (
+            "/commits/nodes/0/commit/statusCheckRollup/contexts/nodes/0/conclusion",
+            "UNKNOWN".into(),
+        ),
+        ("/reviewRequests/nodes/0/requestedReviewer/id", "fox".into()),
+        (
+            "/timelineItems/nodes/2/__typename",
+            "ReviewRequestRemovedEvent".into(),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut rejected = pull(
+            &format!("roads/bypass-{i}"),
+            "Unverified construction",
+            passing(),
+        );
+        *rejected.pointer_mut(field).unwrap() = value;
+        pulls.push(rejected);
+    }
+    let mut missing = pull("roads/detour", "Unverified construction", passing());
+    missing["commits"]["nodes"][0]["commit"]
+        .as_object_mut()
+        .unwrap()
+        .remove("statusCheckRollup");
+    pulls.extend([missing, good, absent]);
+    gh.search(&pulls);
+    let screen = Screen::open(&env, &gh.command(&["status", "-i"]), "120", "36");
+    let text = screen.wait("Inspect east ramp");
+    assert!(
+        text.contains("needs you 2") && text.contains("Repair west pier"),
+        "{text}"
+    );
+    assert!(!text.contains("Unverified construction"), "{text}");
+    assert!(!text.contains("reviews may be missing"), "{text}");
+    screen.close();
+}
+
+#[test]
+fn merge_needs_a_visible_confirmation_and_uses_only_an_allowed_method() {
+    let env = Env::new();
+    let gh = Reviews::install(&env);
+    let pr = pull("roads/bridges", "Repair west pier\u{1b}\u{202e}", passing());
+    gh.search(std::slice::from_ref(&pr));
+    gh.exact(&pr);
+    let screen = Screen::open(&env, &gh.command(&["status", "-i"]), "60", "24");
+    screen.wait("Repair west pier");
+    screen.keys(&["Tab"]);
+    screen.wait("[Tree]");
+    screen.keys(&["m", "y", "BTab"]);
+    screen.wait("[Needs you]");
+    assert!(gh.calls("actions").is_empty());
+
+    env.config("review_merge_method: --admin\n");
+    screen.keys(&["m", "y"]);
+    screen.wait("Fix brg config before merging");
+    assert!(gh.calls("actions").is_empty());
+
+    env.config("review_merge_method: squash\n");
+    screen.keys(&["m"]);
+    let confirm = screen.wait("y confirm merge");
+    assert!(
+        confirm.contains("Method: squash") && !confirm.contains('\u{202e}'),
+        "{confirm}"
+    );
+    screen.keys(&["C-y", "Escape"]);
+    screen.wait("Merge cancelled");
+    assert!(gh.calls("actions").is_empty());
+
+    screen.keys(&["m"]);
+    screen.wait("y confirm merge");
+    screen.call(&["resize-window", "-x", "38", "-y", "9"]);
+    screen.wait("Widen or enlarge to confirm");
+    screen.keys(&["y"]);
+    screen.call(&["resize-window", "-x", "60", "-y", "24"]);
+    screen.wait("y confirm merge");
+    assert!(gh.calls("actions").is_empty());
+    assert_eq!(gh.calls("reads"), "search\n");
+
+    env.write("home/reviews/refuse", "");
+    screen.keys(&["y"]);
+    let refusal = screen.wait("Merge outcome unknown");
+    assert!(
+        refusal.contains("Check the PR on GitHub")
+            && !refusal.contains("fake")
+            && !refusal.contains('\u{1b}'),
+        "{refusal}"
+    );
+    assert_eq!(
+        gh.calls("actions"),
+        format!(
+            "pr merge 42 --repo github.com/roads/bridges --squash --match-head-commit {HEAD}\n"
+        ),
+    );
+    screen.close();
+}
+
+#[test]
+fn closing_the_console_ends_its_in_flight_review_read() {
+    let env = Env::new();
+    let gh = Reviews::install(&env);
+    env.write("home/reviews/search-mode", "hang\n");
+    let screen = Screen::open(&env, &gh.command(&["status", "-i"]), "120", "36");
+    screen.wait("> Needs you");
+    env.wait_for("fake gh to stall", || !gh.calls("child").trim().is_empty());
+    let pid = gh.calls("child").trim().parse::<i32>().unwrap();
+    screen.close();
+    let status = common::command("/bin/kill")
+        .args(["-0", &pid.to_string()])
+        .output()
+        .unwrap();
+    assert!(!status.status.success(), "review search still running");
+}

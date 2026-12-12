@@ -54,6 +54,7 @@ impl Env {
         let fake = env!("CARGO_BIN_EXE_fake-agent");
         std::os::unix::fs::symlink(fake, bin.join("claude")).unwrap();
         std::os::unix::fs::symlink(fake, bin.join("codex")).unwrap();
+        common::empty_gh(&bin.join("gh"));
         fs::create_dir_all(env.path("home")).unwrap();
         fs::create_dir_all(env.path("work/a")).unwrap();
         fs::create_dir_all(env.path("work/b")).unwrap();
