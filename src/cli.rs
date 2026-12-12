@@ -265,6 +265,8 @@ enum Command {
     ///
     /// Each member's row shows its ID, vendor and model, state and any unacked
     /// messages. Brackets list the member's plugin processes and their faults.
+    /// Blocked members show their first observed block time in UTC when recorded
+    /// (`blocked_since` in `--json`).
     /// Scheduled run members show `run: <schedule>` (`run` in `--json`).
     /// A role with no member shows only its state; its `--json` row
     /// also gives its vendor and model.

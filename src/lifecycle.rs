@@ -185,6 +185,19 @@ pub fn lock_state(state: &StateDir) -> Result<File, String> {
     lock_file(&path).map_err(|e| format!("cannot lock {}: {e}", path.display()))
 }
 
+/// Status can use the existing lifecycle lock to order observations without
+/// making a reader wait for a start or stop. A reader can still show status
+/// if the lock can't be taken.
+pub(crate) fn try_observe(state: &StateDir) -> Option<File> {
+    let path = state.lifecycle_lock();
+    if !path.is_file() {
+        return None;
+    }
+    let file = state::open_lock(&path).ok()?;
+    file.try_lock().ok()?;
+    Some(file)
+}
+
 /// The publication lock, taken after the team's lifecycle lock.
 /// Without a store identity there are no publications to fence; leave it empty.
 pub(crate) fn lock_bus(state: &StateDir) -> Result<Option<File>, String> {

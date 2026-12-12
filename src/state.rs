@@ -283,6 +283,43 @@ pub fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     fs::rename(&tmp, path)
 }
 
+#[derive(Deserialize, Serialize)]
+struct BlockObservation {
+    start_id: String,
+    since: String,
+}
+
+/// Observe a known state of this start's pane. The caller holds the team's
+/// lifecycle lock when writing, from before it reads the pane.
+pub(crate) fn observe_block(
+    state: &StateDir,
+    member: &str,
+    start_id: &str,
+    blocked: bool,
+    can_write: bool,
+) -> Option<String> {
+    let path = state.member_dir(member).join("blocked.json");
+    if !blocked {
+        if can_write {
+            let _ = remove_if_exists(&path);
+        }
+        return None;
+    }
+    let existing = fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<BlockObservation>(&bytes).ok())
+        .filter(|r| r.start_id == start_id && crate::bus::time::parse_utc(&r.since).is_some());
+    if existing.is_some() || !can_write {
+        return existing.map(|r| r.since);
+    }
+    let record = BlockObservation {
+        start_id: start_id.into(),
+        since: crate::bus::time::utc_now(),
+    };
+    write_private(&path, &serde_json::to_vec(&record).ok()?).ok()?;
+    Some(record.since)
+}
+
 /// Open (creating if needed) a member's send-lock file without following
 /// symlinks or truncating, and check it is a regular file.
 pub fn open_lock(path: &Path) -> std::io::Result<fs::File> {

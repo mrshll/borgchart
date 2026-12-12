@@ -319,6 +319,66 @@ fn status_nests_child_teams_once_with_full_paths_and_states() {
 }
 
 #[test]
+fn nested_status_forgets_a_block_after_unblocking_and_after_a_restart() {
+    let env = department();
+    let dept = env.create("oncall", "work/a");
+    let (child, _) = create_copy(&env, &dept, "dev");
+    env.write("home/fake-agent/codex-trust", "");
+    env.config("auto_trust: false\n");
+    env.ok(&["up", &child]);
+    env.ok(&["create", &format!("{child}/helper")]);
+    let helper = env.member(&child, "helper");
+    let target = format!("=brg-{child}:={helper}");
+    let address = format!("{child}/{helper}");
+    let rows = || env.rows(&dept);
+    let helper_row = || {
+        rows()
+            .into_iter()
+            .find(|r| r["team"] == child && r["member"] == helper)
+            .unwrap()
+    };
+    env.wait_for("nested member at folder trust", || {
+        helper_row()["state"] == "blocked"
+    });
+    let first = helper_row();
+    let first_since = first["blocked_since"]
+        .as_str()
+        .unwrap_or_else(|| panic!("nested member has no block start time: {first}"));
+    assert_eq!(env.row(&child, "helper")["blocked_since"], first_since);
+    assert!(
+        rows()
+            .iter()
+            .filter(|r| r["state"] != "blocked")
+            .all(|r| r.get("blocked_since").is_none())
+    );
+
+    env.tmux(&["send-keys", "-t", &target, "Enter"]);
+    env.wait_for("nested member idle", || helper_row()["state"] == "idle");
+    assert!(helper_row().get("blocked_since").is_none());
+    env.tmux(&["send-keys", "-t", &target, "dialog", "Enter"]);
+    env.wait_for("nested member at another prompt", || {
+        helper_row()["state"] == "blocked"
+    });
+    let second = helper_row();
+    let second_since = second["blocked_since"].as_str().unwrap();
+    assert!(second_since > first_since, "first {first}, second {second}");
+    assert_eq!(second["start_id"], first["start_id"]);
+
+    env.ok(&["stop", &address]);
+    assert!(helper_row().get("blocked_since").is_none());
+    env.ok(&["start", &address]);
+    env.wait_for("fresh start at folder trust", || {
+        helper_row()["state"] == "blocked"
+    });
+    let fresh = helper_row();
+    assert!(
+        fresh["blocked_since"].as_str().unwrap() > second_since,
+        "{fresh}"
+    );
+    assert_ne!(fresh["start_id"], second["start_id"]);
+}
+
+#[test]
 fn nested_status_screens_keep_healthy_members_visible_when_a_child_team_becomes_unreadable() {
     let env = department();
     let dept = env.create("oncall", "work/a");
