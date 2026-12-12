@@ -4452,6 +4452,14 @@ pub(crate) fn status_with_messages(
             Err(error) if error.code == crate::bus::outcome::Code::Timeout => {
                 (None, Some("messages busy; try again".to_string()))
             }
+            Err(error)
+                if error.message
+                    == crate::bus::layout::conversion_hint(
+                        inst.id.split('/').next().expect("team ID"),
+                    ) =>
+            {
+                (None, Some(error.message))
+            }
             Err(_) => (
                 None,
                 Some("messages unavailable; brg msg integrity-check".to_string()),
@@ -4917,13 +4925,17 @@ fn status_with_counts(
         };
         rows.push(row);
     }
-    if let Some(note) = bus_note
-        && let Some(row) = rows.iter_mut().find(|r| r.kind == "member")
-    {
-        row.detail = Some(match row.detail.take() {
-            Some(detail) => format!("{detail}; {note}"),
-            None => note.to_string(),
-        });
+    if let Some(note) = bus_note {
+        if let Some(row) = rows.iter_mut().find(|r| r.kind == "member") {
+            row.detail = Some(match row.detail.take() {
+                Some(detail) => format!("{detail}; {note}"),
+                None => note.to_string(),
+            });
+        } else if note
+            == crate::bus::layout::conversion_hint(inst.id.split('/').next().expect("team ID"))
+        {
+            return Err(note.to_string());
+        }
     }
     for (role_name, role) in &v.team.team_roles {
         let copies: Vec<_> = inst

@@ -30,6 +30,40 @@ pub(super) fn audit(paths: &StorePaths) -> Snapshot {
             load(paths.settled_record(seq), seq, &mut result, &mut names);
         }
     }
+    check_gap(&numbers, &mut names);
+    names.check_last_bucket(numbers.last().copied().unwrap_or(0));
+    load_acks(paths, &numbers, &mut result, &mut names);
+    let mut deleted = BTreeMap::new();
+    for seq in settled {
+        let Some(record) = result.records.get(&seq) else {
+            continue;
+        };
+        if !record.ack_required {
+            continue;
+        }
+        if result.pending(record)
+            && !*deleted
+                .entry(record.to.as_str())
+                .or_insert_with(|| deleted_recipient(paths, &record.to))
+        {
+            names.problems.push(format!(
+                "settled record {} is missing its acknowledgement",
+                record.id
+            ));
+        }
+        if same_recipient_originals(record, &result.records)
+            .any(|original| names.open.contains(&original))
+        {
+            names
+                .problems
+                .push(format!("settled reply {} has an open original", record.id));
+        }
+    }
+    (result.problems, result.strays) = names.finish(paths);
+    result
+}
+
+pub(super) fn check_gap(numbers: &BTreeSet<u64>, names: &mut Names) {
     if let Some(&head) = numbers.last()
         && head != numbers.len() as u64
     {
@@ -44,7 +78,14 @@ pub(super) fn audit(paths: &StorePaths) -> Snapshot {
             head - numbers.len() as u64
         ));
     }
-    names.check_last_bucket(numbers.last().copied().unwrap_or(0));
+}
+
+pub(super) fn load_acks(
+    paths: &StorePaths,
+    numbers: &BTreeSet<u64>,
+    result: &mut Snapshot,
+    names: &mut Names,
+) {
     let problems_before_acks = names.problems.len();
     let acknowledgements = names.entries(&paths.acks_dir());
     result.acks_unavailable = names.problems.len() != problems_before_acks;
@@ -80,34 +121,6 @@ pub(super) fn audit(paths: &StorePaths) -> Snapshot {
             }
         }
     }
-    let mut deleted = BTreeMap::new();
-    for seq in settled {
-        let Some(record) = result.records.get(&seq) else {
-            continue;
-        };
-        if !record.ack_required {
-            continue;
-        }
-        if result.pending(record)
-            && !*deleted
-                .entry(record.to.as_str())
-                .or_insert_with(|| deleted_recipient(paths, &record.to))
-        {
-            names.problems.push(format!(
-                "settled record {} is missing its acknowledgement",
-                record.id
-            ));
-        }
-        if same_recipient_originals(record, &result.records)
-            .any(|original| names.open.contains(&original))
-        {
-            names
-                .problems
-                .push(format!("settled reply {} has an open original", record.id));
-        }
-    }
-    (result.problems, result.strays) = names.finish(paths);
-    result
 }
 
 fn load(path: std::path::PathBuf, seq: u64, result: &mut Snapshot, names: &mut Names) {

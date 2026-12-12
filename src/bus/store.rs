@@ -3,12 +3,14 @@
 
 mod acknowledge;
 mod audit;
+mod convert;
 mod read;
 mod settle;
 mod wait;
 
 pub(crate) use acknowledge::try_ack;
 pub use acknowledge::{AckOutcome, AckResult, ack};
+pub(super) use convert::convert;
 pub use read::{Located, OpenView};
 pub use wait::wait;
 

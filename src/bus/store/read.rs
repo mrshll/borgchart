@@ -223,7 +223,7 @@ impl Names {
     }
 }
 
-fn canonical(name: &str, width: usize) -> Option<u64> {
+pub(super) fn canonical(name: &str, width: usize) -> Option<u64> {
     let number: u64 = name.parse().ok()?;
     (name == format!("{number:0width$}")).then_some(number)
 }

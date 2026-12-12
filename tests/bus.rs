@@ -492,6 +492,8 @@ fn crash_leftovers_are_tolerated() {
     assert_eq!(f.publish(&As::Operator, &note("lead", "one")).code, 0);
     // A crash before linking leaves a stray temporary file.
     fs::write(f.store_dir().join("open/.tmp-999-0-1"), "partial").unwrap();
+    // A crash while replacing the identity can leave a temporary here too.
+    fs::write(f.store_dir().join(".tmp-999-0-2"), "partial identity").unwrap();
     let next = f.publish(&As::Operator, &note("lead", "two"));
     assert_eq!(next.json["id"], "m2");
 
@@ -499,6 +501,7 @@ fn crash_leftovers_are_tolerated() {
     assert_eq!(check.code, 0, "{:?}", check.json);
     let warnings = check.json["warnings"].to_string();
     assert!(warnings.contains(".tmp-999-0-1"), "{warnings}");
+    assert!(warnings.contains(".tmp-999-0-2"), "{warnings}");
 }
 
 #[test]

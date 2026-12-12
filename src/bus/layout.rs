@@ -5,7 +5,7 @@ use crate::state::StateDir;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-const FORMAT: u32 = 5;
+pub(super) const FORMAT: u32 = 5;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StorePaths {
@@ -14,9 +14,15 @@ pub struct StorePaths {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct StoreIdentity {
-    format: u32,
-    root: String,
+pub(super) struct StoreIdentity {
+    pub format: u32,
+    pub root: String,
+}
+
+pub(crate) fn conversion_hint(root: &str) -> String {
+    format!(
+        "team `{root}` uses message store format 4; stop the entire tree with `brg stop {root}`, then run `brg msg convert --team {root}` from outside the tree"
+    )
 }
 
 impl StorePaths {
@@ -63,6 +69,7 @@ impl StorePaths {
                 Some("store.json") if kind.is_file() => identity = true,
                 Some("lock") if kind.is_file() => {}
                 Some("open" | "records" | "acks") if kind.is_dir() => {}
+                Some(name) if name.starts_with(fsx::TMP_PREFIX) && kind.is_file() => {}
                 _ => return Err(damaged("its messages folder holds an unexpected entry")),
             }
         }
@@ -80,9 +87,7 @@ impl StorePaths {
             return Err(damaged("store.json names another tree root"));
         }
         if identity.format == 4 {
-            return Err(format!(
-                "team `{root}` uses message store format 4; stop the entire tree with `brg stop {root}`, then run `brg msg convert --team {root}` from outside the tree"
-            ));
+            return Err(conversion_hint(root));
         }
         if identity.format != FORMAT {
             return Err(damaged("store.json names another format"));

@@ -22,11 +22,19 @@ One store belongs to a whole team tree: its root team and every child team share
 | `records/<bucket:06>/<seq:010>.json` | Settled messages, in groups of 1,000. Bucket 000000 holds IDs m1 through m1000 |
 | `acks/<id>.json` | Recipient acknowledgements, such as `m1.json` |
 
-Each message has one canonical file. IDs run from m1 without gaps across both folders. Message and acknowledgement JSON still use schema 4. Only the root initializes storage. A child team refuses to start if the store is missing or its open messages or numbering tail are damaged. To convert a format-4 store, stop the entire tree with `brg stop ROOT`, then run `brg msg convert --team ROOT` from outside the tree.
+Each message has one canonical file. IDs run from m1 without gaps across both folders. Message and acknowledgement JSON still use schema 4. Only the root initializes storage. A child team refuses to start if the store is missing or its open messages or numbering tail are damaged.
 
 Start records are in brg's own files outside messages: `members/<member>/incarnation.json`, with history in `members/<member>/incarnations/<id>.json`. Routing uses the member/parent entries in `start.json`. A stopped or replaced start cannot act for the member. In-tree publication and acknowledgement recheck this under the tree message lock. Incarnation changes use that same lock. Lock order is registry, lifecycle, then tree store; the typing lock is taken after releasing the store lock.
 
 Directories must be real, owned by you and private (0700; files 0600). Immutable files use a flushed temporary sibling and a no-replace hard link; a crash may leave a `.tmp-*` file, which readers skip. Inbox, wait, status, publication and acknowledgement normally read open messages and check the numbering tail by filename. Individual reads and replies look up their IDs directly. Bodies, including restricted notices, persist under existing plugin read rights.
+
+### Convert a format-4 store
+
+From your own shell, record which trees are active with `brg status`. For each root with a format-4 store, finish `brg stop ROOT` and back up the stopped root's state, including its `messages` directory, before running `brg msg convert --team ROOT`. Use the exact root team ID. The command checks the root and all kept descendants, refuses an unfinished stop or uncertain liveness, and leaves the tree stopped.
+
+Conversion keeps all message and acknowledgement bytes and IDs. Messages for stopped or unknown recipients remain open. Messages for positively deleted recipients can settle without an acknowledgement, and acknowledged replies with an open same-recipient original stay open. The command reports the record, acknowledgement and stray temporary file counts.
+
+If conversion is interrupted, keep the tree stopped and rerun the same command. The format changes only after the new layout is verified. If the command reports damage or conflicting files, compare the store to the stopped backup before retrying. After conversion, run `brg msg integrity-check --team ROOT`. Resume the trees that were active with `brg up ROOT --resume`. Keep stopped trees stopped. Restore the stopped backup before using an older brg with that root. Restoring it discards any publications and acknowledgements made since the backup.
 
 ## Callers and recipients
 

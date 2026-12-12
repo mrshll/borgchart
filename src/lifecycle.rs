@@ -407,6 +407,15 @@ impl Server {
     /// (not running, not reachable from here, or tmux missing); that is not
     /// evidence that anything stopped.
     pub fn panes(&self) -> Result<Vec<PaneRow>, String> {
+        self.read_panes(false)
+    }
+
+    /// Conversion needs to account for every pane before changing the store.
+    pub(crate) fn strict_panes(&self) -> Result<Vec<PaneRow>, String> {
+        self.read_panes(true)
+    }
+
+    fn read_panes(&self, strict: bool) -> Result<Vec<PaneRow>, String> {
         let out = self
             .command()
             .args([
@@ -426,20 +435,34 @@ impl Server {
                 String::from_utf8_lossy(&out.stderr).trim()
             ));
         }
-        Ok(String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .filter_map(|line| {
+        let mut rows = Vec::new();
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let parse = || {
                 let mut p = line.split('|');
-                Some(PaneRow {
+                let row = PaneRow {
                     session: p.next()?.to_string(),
                     window: p.next()?.to_string(),
                     pane_id: p.next()?.to_string(),
                     pane_pid: p.next()?.parse().ok()?,
-                    dead: p.next()? == "1",
+                    dead: match p.next()? {
+                        "1" => true,
+                        "0" => false,
+                        _ if !strict => false,
+                        _ => return None,
+                    },
                     window_id: p.next()?.to_string(),
-                })
-            })
-            .collect())
+                };
+                (!strict || p.next().is_none()).then_some(row)
+            };
+            match parse() {
+                Some(row) => rows.push(row),
+                None if strict => {
+                    return Err(format!("{} returned an unreadable pane", self.describe()));
+                }
+                None => {}
+            }
+        }
+        Ok(rows)
     }
 
     /// An absent or refused recorded socket confirms that the server's
