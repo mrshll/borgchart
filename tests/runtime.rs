@@ -3006,6 +3006,36 @@ fn status_shows_members_waiting_at_folder_trust_with_an_attach_hint() {
 }
 
 #[test]
+fn status_keeps_a_dialogs_first_observation_across_fresh_text_and_json_readers() {
+    let env = codex_trust_env("auto_trust: false\n", "");
+    assert!(env.brg(&["up"]).status.success());
+    env.wait_for("beta at its trust screen", |e| {
+        e.state_of("beta") == "blocked"
+    });
+    let first = status_of(&env, "beta");
+    let since = first["blocked_since"]
+        .as_str()
+        .filter(|s| borgchart::bus::time::parse_utc(s).is_some())
+        .unwrap_or_else(|| panic!("blocked at folder trust without a UTC start time: {first}"));
+    let attach = format!("brg attach {}/{}", env.instance().unwrap(), env.m("beta"));
+    let text = stdout(&env.brg(&["status"]));
+    let line = text
+        .lines()
+        .find(|l| l.contains("blocked (folder trust)") && l.contains(&attach))
+        .unwrap_or_else(|| panic!("folder trust or its attach hint is missing: {text}"));
+    assert!(line.contains(&format!("blocked since {since}")), "{line}");
+    println!("{line}");
+    let again = status_of(&env, "beta");
+    assert_eq!(again["blocked_since"], since, "{again}");
+    assert_eq!(again["rule"], "trust-dialog", "{again}");
+    assert!(
+        again["detail"].as_str().unwrap_or("").contains(&attach),
+        "{again}"
+    );
+    println!("{again}");
+}
+
+#[test]
 fn locked_member_at_a_prompt_before_its_gate_reports_is_stopped() {
     let env = Env::new();
     fs::create_dir_all(env.path("home/fake-agent")).unwrap();

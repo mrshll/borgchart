@@ -265,6 +265,8 @@ enum Command {
     ///
     /// Each member's row shows its ID, vendor and model, state and any unacked
     /// messages. Brackets list the member's plugin processes and their faults.
+    /// Blocked members show their first observed block time in UTC when recorded
+    /// (`blocked_since` in `--json`).
     /// Scheduled run members show `run: <schedule>` (`run` in `--json`).
     /// A role with no member shows only its state; its `--json` row
     /// also gives its vendor and model.
@@ -287,7 +289,27 @@ enum Command {
         /// Seconds between refreshes with --watch.
         #[arg(long, default_value_t = 2)]
         interval: u64,
-        /// Interactive tree (j/k move, a shows all or folds quiet rows, Enter expands a fold or attaches, q quits).
+        /// Interactive status. In the owner shell, Tab and Shift-Tab cycle
+        /// Needs you, Tree, Map and Activity.
+        ///
+        /// In the outside console's Needs you, Tree and details, j/k or arrows
+        /// move and g/G go to the ends. Page Up/Down moves by a page in lists
+        /// and half a page in details. Ctrl-u/Ctrl-d always moves by half a page.
+        /// In Tree, - folds quiet rows, + or = shows all, and Enter expands a
+        /// fold or attaches. In Needs you, Enter or Space shows details, y
+        /// copies via OSC 52, R replies, and t attaches to a blocked member.
+        /// In the list or details, e marks a message done by acknowledging it
+        /// and removes it from Needs you. On a GitHub review, o opens it in
+        /// a browser and m opens the merge confirmation. There y requests a
+        /// merge of the shown head, and n, Esc or q cancels. In Needs you and
+        /// Tree, r rereads local status and GitHub keeps its own refresh interval.
+        /// Esc returns from Tree, Map or Activity to the selected need.
+        /// Esc in the Needs list resets it. Esc or q backs out of details.
+        /// Map counts teams and members that do not fit and plays up to eight
+        /// waiting drawable routes. Activity previews recent messages across
+        /// trees. Space pauses or resumes both from Map or Activity. q quits
+        /// from the top level. Inside a team, j/k or arrows move, a shows all
+        /// or folds quiet rows, Enter expands or attaches, and r refreshes.
         #[arg(short, long)]
         interactive: bool,
     },
@@ -416,20 +438,33 @@ pub fn main() -> ExitCode {
     // Recognize the wait even when clap rejects its flags. Usage errors
     // must back off too, or a broken wait command can spin turns.
     // Explicit help and external termination remain immediate.
-    let mut tokens = args.iter().skip(1);
-    let waiting = if tokens.next().is_some_and(|arg| arg == "msg") {
+    let mut tokens = args.iter().skip(1).map(|arg| arg.to_str().unwrap_or(""));
+    let first = tokens.next();
+    let msg_action = if first == Some("msg") {
         loop {
             match tokens.next() {
-                Some(arg) if arg == "--team" => {
+                Some("--team") => {
                     tokens.next();
                 }
-                Some(arg) if arg.to_str().is_some_and(|s| s.starts_with("--team=")) => {}
-                Some(arg) => break arg == "wait",
-                None => break false,
+                Some(arg) if arg.starts_with("--team=") => {}
+                action => break action,
             }
         }
     } else {
-        false
+        None
+    };
+    let waiting = msg_action == Some("wait");
+    let owner_help = match first {
+        Some("--help" | "-h") => true,
+        Some("help") => matches!(
+            (tokens.next(), tokens.next()),
+            (None, None) | (Some("msg"), Some("send"))
+        ),
+        Some("msg") => {
+            msg_action == Some("send")
+                || (msg_action == Some("help") && tokens.next() == Some("send"))
+        }
+        _ => false,
     };
     let help = args.iter().any(|a| a == "--help" || a == "-h");
     let back_off = || {
@@ -446,6 +481,16 @@ pub fn main() -> ExitCode {
     let cli = match parsed {
         Ok(cli) => cli,
         Err(error) => {
+            if error.kind() == clap::error::ErrorKind::DisplayHelp
+                && owner_help
+                && let Some(guidance) = crate::bus::help::owner_guidance()
+            {
+                if let Err(e) = error.print() {
+                    return fail(e);
+                }
+                print!("{guidance}");
+                return ExitCode::SUCCESS;
+            }
             if error.use_stderr() {
                 back_off();
             }

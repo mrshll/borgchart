@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::IsTerminal;
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -4275,6 +4276,9 @@ pub struct StatusRow {
     pub state: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rule: Option<String>,
+    /// The first status observation of this start's current block.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocked_since: Option<String>,
     /// What a live member's session is about, in its vendor's own words
     /// (the terminal title), when its rules can read that.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -4381,14 +4385,45 @@ pub(crate) fn validated(inst: &Instance) -> Result<Validated, String> {
 
 /// One snapshot of the team.
 pub fn status(inst: &Instance) -> Result<Vec<StatusRow>, String> {
+    status_with_messages(inst, false).0
+}
+
+/// A healthy message observation for the owner panes of the same refresh.
+pub(crate) struct StatusMessages {
+    tree: String,
+    // Keep the file open so a replacement cannot reuse its inode.
+    identity: std::fs::File,
+    snapshot: store::Snapshot,
+}
+
+impl StatusMessages {
+    pub(crate) fn for_store(self, bus: &store::Bus) -> Option<store::Snapshot> {
+        if self.tree != bus.instance {
+            return None;
+        }
+        let before = self.identity.metadata().ok()?;
+        let current = std::fs::symlink_metadata(bus.paths.identity()).ok()?;
+        (current.is_file() && before.dev() == current.dev() && before.ino() == current.ino())
+            .then_some(self.snapshot)
+    }
+}
+
+pub(crate) fn status_with_messages(
+    inst: &Instance,
+    retain_messages: bool,
+) -> (Result<Vec<StatusRow>, String>, Option<StatusMessages>) {
+    let mut messages = None;
     let (counts, bus_note) = {
-        match crate::bus::store::open(&inst.state).and_then(|bus| {
-            let snap = match crate::bus::store::wait_snapshot(
+        match store::open(&inst.state).and_then(|bus| {
+            let identity = retain_messages
+                .then(|| std::fs::File::open(bus.paths.identity()).ok())
+                .flatten();
+            let snap = match store::wait_snapshot(
                 &bus,
                 std::time::Instant::now() + std::time::Duration::from_secs(1),
             )? {
-                crate::bus::store::WaitSnapshot::Ready(snap) => snap,
-                crate::bus::store::WaitSnapshot::TimedOut => {
+                store::WaitSnapshot::Ready(snap) => snap,
+                store::WaitSnapshot::TimedOut => {
                     return Err(crate::bus::outcome::Failure::new(
                         crate::bus::outcome::Code::Timeout,
                         "messages are busy",
@@ -4401,7 +4436,13 @@ pub fn status(inst: &Instance) -> Result<Vec<StatusRow>, String> {
                     "incomplete messages",
                 ));
             }
-            Ok(crate::bus::store::progress(&bus, &snap))
+            let counts = store::progress(&bus, &snap);
+            messages = identity.map(|identity| StatusMessages {
+                tree: bus.instance,
+                identity,
+                snapshot: snap,
+            });
+            Ok(counts)
         }) {
             Ok(counts) => (Some(counts), None),
             Err(error) if error.code == crate::bus::outcome::Code::Timeout => {
@@ -4413,12 +4454,13 @@ pub fn status(inst: &Instance) -> Result<Vec<StatusRow>, String> {
             ),
         }
     };
-    status_with_counts(
+    let rows = status_with_counts(
         inst,
         counts.as_ref(),
         bus_note.as_deref(),
         &crate::watcher::methods::load(),
-    )
+    );
+    (rows, messages)
 }
 
 /// Ignore missing or changed Claude session data and unsafe hyperlink targets.
@@ -4516,6 +4558,7 @@ fn status_with_counts(
                 restricted_access: member.posture == Posture::Locked,
                 state: not_created(member),
                 rule: None,
+                blocked_since: None,
                 plugins: Vec::new(),
                 plugin_member: None,
                 activity: None,
@@ -4594,6 +4637,7 @@ fn status_with_counts(
             expected_running: false,
             start: member.start,
             rule: None,
+            blocked_since: None,
             plugins: Vec::new(),
             plugin_member: None,
             activity: None,
@@ -4634,13 +4678,48 @@ fn status_with_counts(
                         .as_deref()
                         .and_then(claude_remote_control_url);
                 }
-                let screen = tmux.capture(&session, id);
+                let observed_start =
+                    incarnation
+                        .as_ref()
+                        .ok()
+                        .and_then(Option::as_ref)
+                        .filter(|inc| {
+                            inc.member == *id
+                                && !inst.record.stopping
+                                && row.liveness == Some(Liveness::Alive)
+                                && inc.pane.as_ref().is_some_and(|pane| {
+                                    w.pid == Some(pane.pane_pid)
+                                        && pane.session == session
+                                        && pane.window == *id
+                                })
+                        });
+                let before = observed_start.and_then(|_| state::BlockSnapshot::read(state, id));
+                let observed = observed_start
+                    .and_then(|inc| inc.pane.as_ref())
+                    .and_then(|pane| {
+                        tmux.with_socket(&pane.socket)
+                            .capture_with_title(&pane.pane_id, pane.pane_pid)
+                    });
+                let fallback_screen;
+                let (title, screen) = if let Some((title, screen)) = &observed {
+                    (title, screen)
+                } else {
+                    fallback_screen = tmux.capture(&session, id);
+                    (&w.title, &fallback_screen)
+                };
                 match vendor.map(rules::load) {
                     Some(Ok(rules)) => {
-                        let reading = rules.read(&w.title, &screen);
+                        let reading = rules.read(title, screen);
+                        if observed.is_some()
+                            && reading.state != State::Unknown
+                            && let (Some(start), Some(before)) = (observed_start, before)
+                        {
+                            row.blocked_since =
+                                before.observe(state, start, reading.state == State::Blocked);
+                        }
                         row.state = reading.state.as_str().into();
                         row.rule = reading.rule;
-                        row.activity = rules.activity(&w.title);
+                        row.activity = rules.activity(title);
                     }
                     Some(Err(e)) => {
                         row.state = State::Unknown.as_str().into();
@@ -4713,17 +4792,8 @@ fn status_with_counts(
                 }
                 // It waits for a person to answer it.
                 if row.state == "blocked" {
-                    let prompt = match row.rule.as_deref() {
-                        Some(TRUST_RULE) => "folder trust",
-                        Some(REPOSITORY_TRUST_RULE) => "folder trust for the whole repository",
-                        Some(ADD_DIR_RULE) => "Claude's \"Adding a new directory\" prompt",
-                        Some(rule) => rule,
-                        None => "an unknown prompt",
-                    };
-                    details.insert(
-                        0,
-                        format!("waiting at {prompt}: `brg attach {}`", inst.at(id)),
-                    );
+                    let (prompt, attach) = block_prompt(&row);
+                    details.insert(0, format!("waiting at {prompt}: `{attach}`"));
                 }
                 if posture == Posture::Locked && !state.gate_marker(id).exists() {
                     details.push("gate not active: gets no input".to_string());
@@ -4824,6 +4894,7 @@ fn status_with_counts(
             restricted_access: false,
             state: process_state.into(),
             rule: None,
+            blocked_since: None,
             plugins: Vec::new(),
             plugin_member: member,
             activity: None,
@@ -4886,6 +4957,7 @@ fn status_with_counts(
                     NOT_STARTING.into()
                 },
                 rule: None,
+                blocked_since: None,
                 plugins: Vec::new(),
                 plugin_member: None,
                 activity: None,
@@ -4954,6 +5026,7 @@ fn status_with_counts(
                 }
                 .into(),
                 rule: None,
+                blocked_since: None,
                 plugins: Vec::new(),
                 plugin_member: None,
                 activity: None,
@@ -4987,6 +5060,7 @@ fn status_with_counts(
             .filter(|row| row.instance == inst.id && row.kind != "role")
         {
             row.state = "stopping".into();
+            row.blocked_since = None;
             row.expected_running = false;
         }
     }
@@ -5159,6 +5233,17 @@ pub fn vendor_mark(vendor: &str) -> Option<char> {
     }
 }
 
+pub(crate) fn block_prompt(row: &StatusRow) -> (&str, String) {
+    let prompt = match row.rule.as_deref() {
+        Some(TRUST_RULE) => "folder trust",
+        Some(REPOSITORY_TRUST_RULE) => "folder trust for the whole repository",
+        Some(ADD_DIR_RULE) => "Claude's \"Adding a new directory\" prompt",
+        Some(rule) => rule,
+        None => "an unknown prompt",
+    };
+    (prompt, format!("brg attach {}", status_key(row)))
+}
+
 pub fn render_status(header: &str, rows: &[StatusRow]) -> String {
     let terminal = std::io::stdout().is_terminal();
     render_status_as(header, rows, terminal, tree::colour_wanted(terminal), None)
@@ -5222,6 +5307,15 @@ fn status_nodes_as<'a>(rows: impl Iterator<Item = &'a StatusRow>, short: bool) -
         parent: parent_key(r),
         cols: {
             let mut cols = status_cells(r, short);
+            if r.kind == "member"
+                && let Some(since) = &r.blocked_since
+                && let Some(detail) = cols.last_mut()
+            {
+                if !detail.is_empty() {
+                    detail.push_str("; ");
+                }
+                detail.push_str(&format!("blocked since {since}"));
+            }
             if short && cols.len() > 1 {
                 cols.swap(0, 1);
             }
@@ -6269,6 +6363,7 @@ mod tests {
             restricted_access: false,
             state: "working".into(),
             rule: None,
+            blocked_since: None,
             plugins: Vec::new(),
             plugin_member: None,
             activity: Some("Review issues".into()),
@@ -6322,6 +6417,7 @@ mod tests {
             restricted_access: false,
             state: "idle".into(),
             rule: None,
+            blocked_since: None,
             plugins: Vec::new(),
             plugin_member: None,
             activity: None,
@@ -6370,6 +6466,7 @@ mod tests {
             restricted_access: false,
             state: state.into(),
             rule: None,
+            blocked_since: None,
             plugins: Vec::new(),
             plugin_member: None,
             activity: None,
@@ -6431,6 +6528,7 @@ mod tests {
                     restricted_access: false,
                     state: state.into(),
                     rule: None,
+                    blocked_since: None,
                     plugins: Vec::new(),
                     plugin_member: None,
                     activity: None,

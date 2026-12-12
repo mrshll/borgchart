@@ -1,0 +1,87 @@
+//! Drive review reads to completion without a scheduler or GitHub.
+
+use std::sync::mpsc::SyncSender;
+
+use super::*;
+
+pub(in crate::tui) fn review(repo: &str, title: &str) -> Review {
+    Review {
+        target: Target {
+            host: "github.com".into(),
+            repo: repo.into(),
+            number: 42,
+            id: format!("{repo}/42"),
+        },
+        title: title.into(),
+        body: String::new(),
+        head: "8a71dca9bb44021397fac2234119da8861ab3ce0".into(),
+        since: SystemTime::UNIX_EPOCH,
+        viewer: "owl".into(),
+        request: "current".into(),
+        checks: Checks::Passing,
+        merge_queue: false,
+    }
+}
+
+fn begin_read(inbox: &mut Inbox) -> SyncSender<Result<github::Page, github::Unavailable>> {
+    let (sender, result) = mpsc::sync_channel(1);
+    inbox.next = Some(Instant::now() + REFRESH);
+    inbox.pending = Some(Pending {
+        result,
+        cancelled: Arc::new(AtomicBool::new(false)),
+        thread: None,
+    });
+    sender
+}
+
+pub(in crate::tui) fn complete_read(inbox: &mut Inbox, items: Vec<Review>, limited: bool) {
+    assert!(
+        begin_read(inbox)
+            .send(Ok(github::Page { items, limited }))
+            .is_ok()
+    );
+}
+
+#[test]
+fn a_read_started_before_merge_cannot_restore_the_merged_review() {
+    let original = review("roads/bridges", "Repair west pier");
+    let other = review("roads/tunnels", "Inspect east ramp");
+    let mut inbox = Inbox::default();
+    complete_read(&mut inbox, vec![original.clone(), other.clone()], false);
+    inbox.refresh();
+
+    let pending = begin_read(&mut inbox);
+    inbox.merged(&original.target);
+    let _ = pending.send(Ok(github::Page {
+        items: vec![original, other],
+        limited: false,
+    }));
+    inbox.refresh();
+    assert_eq!(
+        inbox.items.iter().map(Review::label).collect::<Vec<_>>(),
+        ["roads/tunnels #42"]
+    );
+}
+
+#[test]
+fn a_failed_refresh_clears_successful_rows_and_the_next_success_clears_its_notice() {
+    let original = review("roads/bridges", "Repair west pier");
+    let mut inbox = Inbox::default();
+    complete_read(&mut inbox, vec![original.clone()], false);
+    inbox.refresh();
+    assert_eq!(inbox.items[0].label(), "roads/bridges #42");
+
+    assert!(
+        begin_read(&mut inbox)
+            .send(Err(github::Unavailable::Retry))
+            .is_ok()
+    );
+    inbox.refresh();
+    assert!(inbox.items.is_empty(), "stale rows survived a failed read");
+    assert!(inbox.notice.is_some());
+
+    complete_read(&mut inbox, vec![original], false);
+    inbox.refresh();
+    assert_eq!(inbox.items[0].label(), "roads/bridges #42");
+    assert!(inbox.notice.is_none());
+}

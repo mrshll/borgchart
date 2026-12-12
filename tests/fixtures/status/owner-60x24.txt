@@ -1,0 +1,24 @@
+borgchart    needs you 2  ! 1 alert  · 6 idle
+[Needs you] │ Tree │ Map │ Activity
+╭ > Needs you ─────────────────────────────────────────────╮
+│ age  kind           tree / repo                          │
+│>38m  message        roads-west                           │
+│      Approve bridge detour?                              │
+│ 20m  folder trust   roads-west                           │
+│      crew-oak                                            │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+╰──────────────────────────────────────────────────────────╯
+enter:details  e:done  R:reply  y:copy  r:refresh
+j/k:move  g/G  pgup/dn  ^u/^d  tab/shift-tab:switch  q:quit

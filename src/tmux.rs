@@ -284,6 +284,30 @@ impl Tmux {
             .unwrap_or_default()
     }
 
+    /// Read the title and screen together from a particular living pane.
+    pub(crate) fn capture_with_title(&self, pane: &str, pid: u32) -> Option<(String, String)> {
+        let capture = self
+            .ok(&[
+                "display-message",
+                "-p",
+                "-t",
+                pane,
+                "#{pane_pid}|#{pane_dead}|#{pane_title}",
+                ";",
+                "capture-pane",
+                "-p",
+                "-t",
+                pane,
+            ])
+            .ok()?;
+        let (header, screen) = capture.split_once('\n')?;
+        let mut header = header.splitn(3, '|');
+        if header.next()?.parse::<u32>().ok()? != pid || header.next()? != "0" {
+            return None;
+        }
+        Some((header.next()?.into(), screen.into()))
+    }
+
     /// Recent output, joined across wrapped lines.
     pub fn history(&self, session: &str, name: &str, lines: usize) -> String {
         let start = format!("-{lines}");

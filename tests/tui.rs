@@ -61,6 +61,7 @@ fn status_i_attaches_detaches_and_quits() {
 
     // Both servers, brg's and the outer one, in the test's private directory.
     let private = common::PrivateTmux::new();
+    common::empty_gh(&private.bin().join("gh"));
     let inner = private.socket("brg-tui-in");
     let outer = private.socket("brg-tui-out");
     let env_line = format!(
@@ -95,7 +96,7 @@ fn status_i_attaches_detaches_and_quits() {
             "-s",
             "o",
             "-x",
-            "140",
+            "210",
             "-y",
             "30",
         ])
@@ -106,6 +107,13 @@ fn status_i_attaches_detaches_and_quits() {
     let clients = || tmux(&private, &inner, &["list-clients"]).lines().count();
     let dump = || format!("outer screen:\n{}", screen());
 
+    wait(
+        "Needs you has focus",
+        || screen().contains("> Needs you"),
+        dump,
+    );
+    tmux(&private, &outer, &["send-keys", "-t", "=o:", "Tab"]);
+    wait("Tree has focus", || screen().contains("> Tree"), dump);
     wait(
         "the status screen",
         || screen().contains(" folder ") && screen().contains("alpha"),
@@ -207,16 +215,12 @@ fn status_i_attaches_detaches_and_quits() {
 
     let folded = || {
         let s = screen();
-        s.contains("└─ ▸ 1 stopped")
-            && s.contains("a show all")
-            && !s.contains("scout")
-            && !s.contains("spare-parked")
+        s.contains("└─ ▸ 1 stopped") && !s.contains("scout") && !s.contains("spare-parked")
     };
     let expanded = || {
         let s = screen();
-        s.contains("a fold")
-            && s.lines()
-                .any(|l| l.contains("scout") && l.contains("not created"))
+        s.lines()
+            .any(|l| l.contains("scout") && l.contains("not created"))
             && s.lines()
                 .any(|l| l.contains("spare-parked") && l.contains("stopped"))
             && !s.contains("▸ 1 stopped")
@@ -227,7 +231,7 @@ fn status_i_attaches_detaches_and_quits() {
     let selected = || {
         screen()
             .lines()
-            .find(|l| l.contains("> "))
+            .find(|l| l.starts_with("│> "))
             .unwrap_or_default()
             .to_string()
     };
@@ -236,13 +240,13 @@ fn status_i_attaches_detaches_and_quits() {
         || selected().contains("watcher"),
         dump,
     );
-    tmux(&private, &outer, &["send-keys", "-t", "=o:", "a"]);
+    tmux(&private, &outer, &["send-keys", "-t", "=o:", "+"]);
     wait("the hidden role and stopped member shown", expanded, dump);
     // The 2 s refresh keeps it.
     std::thread::sleep(Duration::from_millis(2500));
     assert!(expanded(), "{}", dump());
     assert!(selected().contains("watcher"), "{}", dump());
-    tmux(&private, &outer, &["send-keys", "-t", "=o:", "a"]);
+    tmux(&private, &outer, &["send-keys", "-t", "=o:", "-"]);
     wait(
         "the role hidden and the stopped member folded",
         folded,
@@ -296,6 +300,7 @@ fn bare_status_i_shows_every_team_and_attaches_in_the_selected_one() {
     std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_fake-agent"), root.join("bin/claude")).unwrap();
 
     let private = common::PrivateTmux::new();
+    common::empty_gh(&private.bin().join("gh"));
     let inner = private.socket("brg-tui-in");
     let outer = private.socket("brg-tui-out");
     let env_line = format!(
@@ -350,6 +355,12 @@ fn bare_status_i_shows_every_team_and_attaches_in_the_selected_one() {
     };
     wait("two teams", || instances().len() == 2, dump);
     let ids = instances();
+    wait(
+        "owner status defaults to Needs you",
+        || screen().contains("> Needs you") && screen().contains("needs you 0"),
+        dump,
+    );
+    tmux(&private, &outer, &["send-keys", "-t", "=o:", "Tab"]);
     // Each team's header line, then its tree with alpha idle.
     wait(
         "both teams on the screen",
@@ -421,6 +432,7 @@ fn bare_status_i_with_no_teams_says_so_until_one_is_created() {
     std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_fake-agent"), root.join("bin/claude")).unwrap();
 
     let private = common::PrivateTmux::new();
+    common::empty_gh(&private.bin().join("gh"));
     let inner = private.socket("brg-tui-in");
     let outer = private.socket("brg-tui-out");
     let env_line = format!(
@@ -528,6 +540,7 @@ fn status_terminal(no_colour: bool, action: &str) -> (String, String) {
     .unwrap();
     let brg = env!("CARGO_BIN_EXE_brg");
     let private = common::PrivateTmux::new();
+    common::empty_gh(&private.bin().join("gh"));
     let inner = private.socket("status-inner");
     let create = common::command(brg)
         .env_clear()
@@ -654,6 +667,7 @@ fn watch_tabs(all: bool) {
     .unwrap();
     std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_fake-agent"), root.join("bin/claude")).unwrap();
     let private = common::PrivateTmux::new();
+    common::empty_gh(&private.bin().join("gh"));
     let inner = private.socket("graph-inner");
     let outer = private.socket("graph-outer");
     let brg = env!("CARGO_BIN_EXE_brg");
@@ -903,7 +917,7 @@ fn watch_tabs(all: bool) {
 
 #[test]
 fn status_i_clears_old_output_when_alternate_screen_is_disabled() {
-    clears_old_output("-i", "q quit");
+    clears_old_output("-i", "[Needs you]");
 }
 
 #[test]
@@ -915,6 +929,7 @@ fn clears_old_output(mode: &str, ready: &str) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let private = common::PrivateTmux::new();
+    common::empty_gh(&private.bin().join("gh"));
     let outer = private.socket("old-output");
     let config = root.join("tmux.conf");
     fs::write(&config, "set -g alternate-screen off\n").unwrap();
@@ -922,7 +937,8 @@ fn clears_old_output(mode: &str, ready: &str) {
     fs::write(
         &script,
         format!(
-            "printf '\\033[5;5HOLD-OUTPUT\\033[H'\nexec env -i PATH=/usr/bin:/bin HOME={root} TERM=xterm-256color LANG=C.UTF-8 BORGCHART_CONFIG={root}/missing.yaml BORGCHART_STATE_HOME={root}/state {brg} status {mode}\n",
+            "printf '\\033[5;5HOLD-OUTPUT\\033[H'\nexec env -i PATH={guard}:/usr/bin:/bin HOME={root} TERM=xterm-256color LANG=C.UTF-8 BORGCHART_CONFIG={root}/missing.yaml BORGCHART_STATE_HOME={root}/state {brg} status {mode}\n",
+            guard = private.bin().display(),
             root = root.display(),
             brg = env!("CARGO_BIN_EXE_brg"),
         ),
