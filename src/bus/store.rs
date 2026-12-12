@@ -1107,7 +1107,8 @@ pub fn wait(
         .any(|r| r.to == recipient && r.ack_required && !snap.is_acked(r.seq));
     #[cfg(feature = "test-support")]
     if let Some(path) = std::env::var_os("BORGCHART_TEST_WAIT_READY") {
-        fs::write(path, b"").map_err(|e| Failure::io("cannot signal the test wait", e))?;
+        fs::write(path, started.elapsed().as_nanos().to_string())
+            .map_err(|e| Failure::io("cannot signal the test wait", e))?;
     }
     loop {
         check()?;
