@@ -297,11 +297,12 @@ enum Command {
         /// and half a page in details. Ctrl-u/Ctrl-d always moves by half a page.
         /// In Tree, - folds quiet rows, + or = shows all, and Enter expands a
         /// fold or attaches. In Needs you, Enter or Space shows details, y
-        /// copies via OSC 52, a acknowledges, R replies, and t attaches to a
-        /// blocked member. On a GitHub review, o opens it in a browser and m
-        /// opens the merge confirmation. There y requests a merge of the
-        /// shown head, and n, Esc or q cancels. In Needs you and Tree, r
-        /// rereads local status and GitHub keeps its own refresh interval.
+        /// copies via OSC 52, R replies, and t attaches to a blocked member.
+        /// In the list or details, e marks a message done by acknowledging it
+        /// and removes it from Needs you. On a GitHub review, o opens it in
+        /// a browser and m opens the merge confirmation. There y requests a
+        /// merge of the shown head, and n, Esc or q cancels. In Needs you and
+        /// Tree, r rereads local status and GitHub keeps its own refresh interval.
         /// Esc returns from Tree, Map or Activity to the selected need.
         /// Esc in the Needs list resets it. Esc or q backs out of details.
         /// Map counts teams and members that do not fit and plays up to eight

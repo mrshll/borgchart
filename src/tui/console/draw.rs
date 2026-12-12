@@ -388,7 +388,7 @@ fn row(frame: &mut Frame, area: Rect, widths: [Constraint; 4], cells: [String; 4
 
 fn action_hint(need: &Need) -> &'static str {
     match need {
-        Need::Message(_) => "a:acknowledge  R:reply  y:copy",
+        Need::Message(_) => "e:done  R:reply  y:copy",
         Need::Blocked(_) => "t:attach  y:copy",
         Need::Review(_) => "o:open  y:copy  m:merge",
     }

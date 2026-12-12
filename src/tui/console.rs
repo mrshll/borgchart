@@ -364,7 +364,7 @@ impl Console {
                 notice.clear();
                 return Input::Refresh;
             }
-            KeyCode::Char('a' | 'R' | 'y' | 't' | 'm' | 'o') if visible > 0 => {
+            KeyCode::Char('e' | 'R' | 'y' | 't' | 'm' | 'o') if visible > 0 => {
                 return self.action(code, notice);
             }
             _ => {}
@@ -420,7 +420,7 @@ impl Console {
                     Err(e) => format!("cannot write clipboard request: {e}"),
                 };
             }
-            (Some(Need::Message(m)), KeyCode::Char('a')) => {
+            (Some(Need::Message(m)), KeyCode::Char('e')) => {
                 match m.ack() {
                     Ok(()) => {
                         *notice = format!("acknowledged {} {}", m.tree, m.record.id);

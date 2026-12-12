@@ -624,7 +624,7 @@ fn activity_pause_keeps_traffic_still_while_needs_and_tree_keep_working() {
         "Inspect the old ramp?",
         &[],
     );
-    screen.keys(&["a", "R", "Enter", "Down", "t"]);
+    screen.keys(&["e", "R", "Enter", "Down", "t"]);
     let paused = screen.wait("needs you 2");
     assert!(
         paused.contains("Keep the bridge open?") && !paused.contains("Inspect the old ramp?"),
@@ -656,10 +656,12 @@ fn activity_pause_keeps_traffic_still_while_needs_and_tree_keep_working() {
     screen.wait("space:resume");
     screen.keys(&["Tab"]);
     screen.wait("> Needs you");
+    assert_eq!(roads.record(&east, &request)["acked"], false);
+    assert_eq!(roads.record(&east, &incoming)["acked"], false);
     screen.keys(&["Space"]);
     screen.wait("From roads-east/lead-owl");
     assert!(screen.wait("Keep the bridge open?").contains(&request));
-    screen.keys(&["a"]);
+    screen.keys(&["e"]);
     screen.wait("needs you 1");
     assert_eq!(roads.record(&east, &request)["acked"], true);
     assert_eq!(roads.record(&east, &incoming)["acked"], false);
@@ -846,7 +848,7 @@ fn owner_inbox_resolves_only_same_authors_replies_and_other_callers_leave_them_u
     screen.wait("enter:details");
     roads.env.ok(&["msg", "ack", "--team", &west, &older]);
     screen.wait("needs you 2");
-    screen.keys(&["a"]);
+    screen.keys(&["e"]);
     screen.wait("needs you 1");
     assert_eq!(roads.record(&east, &newer)["acked"], true);
     assert_eq!(roads.record(&east, &unrelated)["acked"], false);
@@ -1089,8 +1091,9 @@ fn owner_console_preserves_action_target_over_resize_and_refresh() {
     });
     assert_eq!(roads.env.row(&west, "lead")["unacked"], 0);
 
-    screen.keys(&["R", "q", "y", "o", "R", "Space"]);
-    screen.wait("qyoR ▏");
+    screen.keys(&["R", "e", "q", "y", "o", "R", "Space"]);
+    screen.wait("eqyoR ▏");
+    assert_eq!(roads.record(&west, &original)["acked"], false);
     screen.keys(&["Escape"]);
     screen.wait("enter:details");
     assert_eq!(roads.env.row(&west, "lead")["unacked"], 0);
