@@ -345,7 +345,7 @@ fn recheck_authority(bus: &Bus, caller: &Caller) -> Result<(), Failure> {
 /// mid-publication. Opens the lock read-only and
 /// creates nothing: with no lock file there is no store to read yet.
 fn read_lock(paths: &StorePaths) -> Result<Option<fs::File>, Failure> {
-    match read_lock_until(paths, None)? {
+    match read_lock_until(paths, None, || true)? {
         ReadLock::Held(f) => Ok(Some(f)),
         ReadLock::NoStore => Ok(None),
         ReadLock::TimedOut => Err(Failure::new(Code::Error, "cannot lock messages/lock")),
@@ -362,7 +362,11 @@ enum ReadLock {
 
 /// [`read_lock`], giving up at `deadline` (if any) instead of waiting for a
 /// writer indefinitely.
-fn read_lock_until(paths: &StorePaths, deadline: Option<Instant>) -> Result<ReadLock, Failure> {
+fn read_lock_until(
+    paths: &StorePaths,
+    deadline: Option<Instant>,
+    active: impl Fn() -> bool,
+) -> Result<ReadLock, Failure> {
     use std::os::unix::fs::OpenOptionsExt;
     let file = match fs::OpenOptions::new()
         .read(true)
@@ -379,6 +383,7 @@ fn read_lock_until(paths: &StorePaths, deadline: Option<Instant>) -> Result<Read
         return Ok(ReadLock::Held(file));
     };
     loop {
+        check_read(active())?;
         match file.try_lock_shared() {
             Ok(()) => return Ok(ReadLock::Held(file)),
             Err(fs::TryLockError::WouldBlock) => {
@@ -404,12 +409,30 @@ pub enum WaitSnapshot {
 
 /// A consistent read for a bounded wait; never waits past `deadline`.
 pub fn wait_snapshot(bus: &Bus, deadline: Instant) -> Result<WaitSnapshot, Failure> {
-    let _lock = match read_lock_until(&bus.paths, Some(deadline))? {
+    wait_snapshot_with(bus, deadline, || true)
+}
+
+pub(crate) fn wait_snapshot_with(
+    bus: &Bus,
+    deadline: Instant,
+    active: impl Fn() -> bool,
+) -> Result<WaitSnapshot, Failure> {
+    check_read(active())?;
+    let _lock = match read_lock_until(&bus.paths, Some(deadline), &active)? {
         ReadLock::TimedOut => return Ok(WaitSnapshot::TimedOut),
         ReadLock::NoStore => None,
         ReadLock::Held(f) => Some(f),
     };
+    check_read(active())?;
     Ok(WaitSnapshot::Ready(scan(&bus.paths)))
+}
+
+fn check_read(active: bool) -> Result<(), Failure> {
+    if active {
+        Ok(())
+    } else {
+        Err(Failure::new(Code::Error, "message read cancelled"))
+    }
 }
 
 /// A consistent read of the whole store, under `messages/lock` shared.
@@ -1043,7 +1066,11 @@ fn wait_read_lock(
 ) -> Result<Option<fs::File>, Failure> {
     loop {
         check()?;
-        match read_lock_until(&bus.paths, Some(deadline.min(Instant::now() + POLL)))? {
+        match read_lock_until(
+            &bus.paths,
+            Some(deadline.min(Instant::now() + POLL)),
+            || true,
+        )? {
             ReadLock::NoStore => return Ok(None),
             ReadLock::Held(lock) => return Ok(Some(lock)),
             ReadLock::TimedOut if Instant::now() >= deadline => {

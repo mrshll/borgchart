@@ -67,10 +67,12 @@ the lists and by half a page in details.
 Ctrl-u and Ctrl-d move by half a page.
 In Tree, press - to fold quiet rows or + or = to show all rows. Enter
 expands a fold or attaches to a member. Detach with the tmux prefix, then d.
-Press r in Tree or Needs you to reread local status. GitHub keeps its own
-refresh interval. Tab and Shift-Tab cycle panes. Esc returns from Tree, Map
-or Activity to the selected need and clears feedback. Esc in the Needs you
-list selects the first need.
+Press r in Tree or Needs you to reread local status. Keys stay active during
+the read. Repeated presses during a read queue one more pass. After four
+seconds without fresh local data, the header shows its age until a new pass
+lands. GitHub keeps its own refresh interval. Tab and Shift-Tab cycle panes.
+Esc returns from Tree, Map or Activity to the selected need and clears
+feedback. Esc in the Needs you list selects the first need.
 Press q to quit from the top level or Ctrl-C to quit from any pane.
 
 ## Owner console reviews

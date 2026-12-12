@@ -47,6 +47,14 @@ struct Pause {
     visible: Option<usize>,
 }
 
+/// What a pass learned about messages, without the terminal's playback state.
+#[derive(Default)]
+pub(super) struct Observations {
+    seen: BTreeMap<String, u64>,
+    incoming: BTreeMap<(String, Slot), Routes>,
+    latest: BTreeMap<String, BTreeMap<Endpoints, Route>>,
+}
+
 #[derive(Default)]
 pub(super) struct Traffic {
     seen: BTreeMap<String, u64>,
@@ -59,7 +67,92 @@ pub(super) struct Traffic {
     phase: Option<usize>,
 }
 
+impl Observations {
+    pub(super) fn observe(
+        &mut self,
+        tree: &str,
+        snap: &Snapshot,
+        colour: bool,
+        extent: impl Fn(&str, &str) -> Option<Slot>,
+    ) {
+        // A readable baseline never starts playback. Leave the watermark in
+        // place through a partial read so a missing record can be seen on repair.
+        if !snap.healthy() {
+            return;
+        }
+        let high = snap.records.last_key_value().map_or(0, |(&seq, _)| seq);
+        let start = match self.seen.get_mut(tree) {
+            Some(prior) if high > *prior => Some(std::mem::replace(prior, high)),
+            Some(_) => return,
+            None => {
+                self.seen.insert(tree.into(), high);
+                None
+            }
+        };
+
+        let route = |record: &Record| {
+            let at = parse_utc(&record.at)?;
+            let slot = extent(&record.from, &record.to)?;
+            Some((
+                slot,
+                Route {
+                    order: (at, Reverse(tree.to_owned()), record.seq),
+                    from: record.from.clone(),
+                    to: record.to.clone(),
+                },
+            ))
+        };
+        let records = if let Some(start) = start {
+            snap.records.range((Excluded(start), Unbounded))
+        } else {
+            snap.records.range(..)
+        };
+        let latest = self.latest.entry(tree.into()).or_default();
+        for (slot, next) in records.rev().filter_map(|(_, r)| route(r)) {
+            keep_latest(latest, next.clone());
+            if start.is_some() && colour {
+                // Each group has the same clipping behavior. Keep enough
+                // candidates for the final queue after every tree has synced.
+                enqueue(self.incoming.entry((tree.into(), slot)).or_default(), next);
+            }
+        }
+    }
+}
+
+fn keep_latest(latest: &mut BTreeMap<Endpoints, Route>, next: Route) {
+    let key = next.endpoints();
+    if latest
+        .get(&key)
+        .is_none_or(|route| next.order > route.order)
+    {
+        latest.insert(key, next);
+    }
+}
+
 impl Traffic {
+    pub(super) fn observations(&self) -> Observations {
+        Observations {
+            seen: self.seen.clone(),
+            ..Observations::default()
+        }
+    }
+
+    pub(super) fn apply(&mut self, next: Observations) {
+        self.seen = next.seen;
+        for (slot, routes) in next.incoming {
+            let incoming = self.incoming.entry(slot).or_default();
+            for route in routes.into_values() {
+                enqueue(incoming, route);
+            }
+        }
+        for (tree, routes) in next.latest {
+            let latest = self.latest.entry(tree).or_default();
+            for route in routes.into_values() {
+                keep_latest(latest, route);
+            }
+        }
+    }
+
     pub(super) fn retain(
         &mut self,
         has_tree: impl Fn(&str) -> bool,
@@ -103,62 +196,6 @@ impl Traffic {
             .cloned();
         if let Some(pause) = &mut self.paused {
             pause.visible = pause.routes.iter().position(|(route, _)| drawable(route));
-        }
-    }
-
-    pub(super) fn observe(
-        &mut self,
-        tree: &str,
-        snap: &Snapshot,
-        colour: bool,
-        extent: impl Fn(&str, &str) -> Option<Slot>,
-    ) {
-        // A readable baseline never starts playback. Leave the watermark in
-        // place through a partial read so a missing record can be seen on repair.
-        if !snap.healthy() {
-            return;
-        }
-        let high = snap.records.last_key_value().map_or(0, |(&seq, _)| seq);
-        let start = match self.seen.get_mut(tree) {
-            Some(prior) if high > *prior => Some(std::mem::replace(prior, high)),
-            Some(_) => return,
-            None => {
-                self.seen.insert(tree.into(), high);
-                None
-            }
-        };
-
-        let route = |record: &Record| {
-            let at = parse_utc(&record.at)?;
-            let slot = extent(&record.from, &record.to)?;
-            Some((
-                slot,
-                Route {
-                    order: (at, Reverse(tree.to_owned()), record.seq),
-                    from: record.from.clone(),
-                    to: record.to.clone(),
-                },
-            ))
-        };
-        let records = if let Some(start) = start {
-            snap.records.range((Excluded(start), Unbounded))
-        } else {
-            snap.records.range(..)
-        };
-        let latest = self.latest.entry(tree.into()).or_default();
-        for (slot, next) in records.rev().filter_map(|(_, r)| route(r)) {
-            let key = next.endpoints();
-            if latest
-                .get(&key)
-                .is_none_or(|route| next.order > route.order)
-            {
-                latest.insert(key, next.clone());
-            }
-            if start.is_some() && colour {
-                // Each group has the same clipping behavior. Keep enough
-                // candidates for the final queue after every tree has synced.
-                enqueue(self.incoming.entry((tree.into(), slot)).or_default(), next);
-            }
         }
     }
 

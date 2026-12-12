@@ -1,22 +1,28 @@
 //! The outside caller's Needs you, Tree, Map and Activity panes share one focus.
 
 use std::io::{self, Write};
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::address::Instance;
 use crate::config::ReviewMergeMethod;
 use crate::runtime::{self, SendError};
+use crate::tmux::StatusRead;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use super::Section;
 use super::activity::Activity;
 use super::needs::{Blocked, Message, Need, Needs};
 use super::reviews::{Inbox as ReviewInbox, Review};
+use super::{REFRESH, Section};
 
 mod draw;
+mod local;
 mod map;
 #[cfg(test)]
 mod tests;
+
+pub(super) use local::Refresh;
+
+const STALE_AFTER: Duration = REFRESH.saturating_mul(2);
 
 pub(super) struct Console {
     focus: Pane,
@@ -32,6 +38,8 @@ pub(super) struct Console {
     detail_last: usize,
     modal: Option<Modal>,
     refreshed: SystemTime,
+    displayed: Instant,
+    pub(super) empty_note: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -168,41 +176,38 @@ impl Default for Console {
             detail_last: 0,
             modal: None,
             refreshed: SystemTime::now(),
+            displayed: Instant::now(),
+            empty_note: None,
         }
     }
 }
 
 impl Console {
-    pub(super) fn refresh(
+    pub(super) fn load(
         &mut self,
-        instances: Vec<Instance>,
+        one: Option<&Instance>,
         colour: bool,
-        load: impl FnMut(Instance) -> (Section, Option<runtime::StatusMessages>),
-    ) -> Vec<Section> {
-        self.map
-            .prepare(instances.iter().map(|inst| inst.id.as_str()));
-        let mut next = Needs::default();
-        let mut activity = Activity::default();
-        let sections: Vec<_> = instances
-            .into_iter()
-            .map(load)
-            .map(|(section, messages)| {
-                self.map.sync_section(&section);
-                next.read_inbox(&section.inst, messages, &mut activity, |snapshot| {
-                    self.map.observe(&section.inst.id, snapshot, colour);
-                });
-                section
-            })
-            .collect();
-        self.map.finish();
+    ) -> Result<Vec<Section>, String> {
+        let local = local::Local::collect(one, colour, self.map.update(), &StatusRead::default())?;
+        Ok(self.apply(local))
+    }
+
+    pub(super) fn apply(&mut self, local: local::Local) -> Vec<Section> {
+        let local::Local {
+            sections,
+            needs: mut next,
+            activity,
+            map,
+            empty_note,
+        } = local;
+        self.map.apply(map);
         self.refreshed = SystemTime::now();
+        self.displayed = Instant::now();
+        self.empty_note = empty_note;
         self.reviews.refresh();
-        next.items.extend(
-            self.reviews
-                .items
-                .iter()
-                .map(|review| Need::Review(Box::new(review.clone()))),
-        );
+        for review in &self.reviews.items {
+            next.add_review(review);
+        }
         if let Some(Modal::Merge(confirmation)) = &mut self.modal
             && !self
                 .reviews
@@ -214,7 +219,6 @@ impl Console {
             // have been sent for it before the refresh invalidated it.
             confirmation.stale = true;
         }
-        next.finish(&sections, self.refreshed);
         self.activity = activity;
         let index = self.selected().and_then(|selected| {
             next.items
@@ -225,6 +229,18 @@ impl Console {
             index.unwrap_or_else(|| self.selected.min(next.items.len().saturating_sub(1)));
         self.needs = next;
         sections
+    }
+
+    fn stale_age(&self, now: Instant) -> Option<u64> {
+        let age = now.saturating_duration_since(self.displayed);
+        (age >= STALE_AFTER).then_some(age.as_secs())
+    }
+
+    pub(super) fn next_age(&self, now: Instant) -> Instant {
+        self.displayed
+            + self
+                .stale_age(now)
+                .map_or(STALE_AFTER, |secs| Duration::from_secs(secs + 1))
     }
 
     fn selected(&self) -> Option<&Need> {
@@ -243,7 +259,12 @@ impl Console {
         }
     }
 
-    pub(super) fn key(&mut self, key: KeyEvent, notice: &mut String) -> Input {
+    pub(super) fn key(
+        &mut self,
+        key: KeyEvent,
+        notice: &mut String,
+        before_write: impl FnOnce(),
+    ) -> Input {
         let code = key.code;
         if code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
             return Input::Quit;
@@ -260,19 +281,19 @@ impl Console {
                     notice.clear();
                 }
                 KeyCode::Enter if key.modifiers.is_empty() && !draft.trim().is_empty() => {
+                    before_write();
                     match message.reply(draft) {
                         Ok(out) => {
                             *notice = out.message;
                             self.modal = None;
-                            return Input::Refresh;
                         }
                         Err(err @ (SendError::Committed { .. } | SendError::Uncertain(_))) => {
                             *notice = err.message().into();
                             self.modal = None;
-                            return Input::Refresh;
                         }
                         Err(err) => *notice = err.message().into(),
                     }
+                    return Input::Refresh;
                 }
                 KeyCode::Char(c) if unmodified_or_shift(key.modifiers) => {
                     self.paste(c.encode_utf8(&mut [0; 4]), notice);
@@ -365,7 +386,7 @@ impl Console {
                 return Input::Refresh;
             }
             KeyCode::Char('e' | 'R' | 'y' | 't' | 'm' | 'o') if visible > 0 => {
-                return self.action(code, notice);
+                return self.action(code, notice, before_write);
             }
             _ => {}
         }
@@ -403,7 +424,7 @@ impl Console {
         Input::Handled
     }
 
-    fn action(&mut self, code: KeyCode, notice: &mut String) -> Input {
+    fn action(&mut self, code: KeyCode, notice: &mut String, before_write: impl FnOnce()) -> Input {
         let need = match &self.modal {
             Some(Modal::Detail(need, _)) => Some(need),
             _ => self.selected(),
@@ -421,6 +442,7 @@ impl Console {
                 };
             }
             (Some(Need::Message(m)), KeyCode::Char('e')) => {
+                before_write();
                 match m.ack() {
                     Ok(()) => {
                         *notice = format!("acknowledged {} {}", m.tree, m.record.id);

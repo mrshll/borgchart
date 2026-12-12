@@ -412,19 +412,24 @@ impl Section {
     }
 
     fn new(inst: Instance, header: String, rows: Vec<StatusRow>, all: bool) -> Self {
-        let tree_rows = runtime::display_rows(&rows);
-        let tree = if all {
+        let mut section = Self {
+            inst,
+            header,
+            rows,
+            tree: Vec::new(),
+            unavailable: false,
+        };
+        section.refold(all);
+        section
+    }
+
+    fn refold(&mut self, all: bool) {
+        let tree_rows = runtime::display_rows(&self.rows);
+        self.tree = if all {
             live_first(tree_rows)
         } else {
             fold(runtime::hide_empty_roles(tree_rows))
         };
-        Self {
-            inst,
-            header,
-            rows,
-            tree,
-            unavailable: false,
-        }
     }
 }
 
@@ -572,11 +577,41 @@ fn replace_sections(
     sections: &mut Vec<Section>,
     table_state: &mut TableState,
 ) {
-    let selected = table_state
+    let selected = selected_key(sections, headers, table_state);
+    *sections = new;
+    restore_selection(selected, sections, headers, table_state);
+}
+
+fn refold_sections(
+    sections: &mut [Section],
+    all: bool,
+    headers: bool,
+    table_state: &mut TableState,
+) {
+    let selected = selected_key(sections, headers, table_state);
+    for section in sections.iter_mut() {
+        section.refold(all);
+    }
+    restore_selection(selected, sections, headers, table_state);
+}
+
+fn selected_key(
+    sections: &[Section],
+    headers: bool,
+    table_state: &TableState,
+) -> Option<(String, Option<String>)> {
+    table_state
         .selected()
         .and_then(|i| entries(sections, headers).get(i).copied())
-        .map(|line| line_key(sections, line));
-    *sections = new;
+        .map(|line| line_key(sections, line))
+}
+
+fn restore_selection(
+    selected: Option<(String, Option<String>)>,
+    sections: &[Section],
+    headers: bool,
+    table_state: &mut TableState,
+) {
     if let Some(at) = selected.and_then(|key| {
         entries(sections, headers)
             .into_iter()
@@ -997,80 +1032,6 @@ fn draw_tree(
     (usize::from(height), heights)
 }
 
-/// Refresh the global panes before scoping the Tree pane.
-fn load_console(
-    owner: &mut console::Console,
-    one: Option<&Instance>,
-    all: bool,
-    colour: bool,
-) -> Result<Vec<Section>, String> {
-    let mut sections = owner.refresh(address::every()?, colour, |inst| {
-        let (rows, messages) = runtime::status_with_messages(&inst, true);
-        (Section::from_status(inst, rows, all), messages)
-    });
-    if let Some(inst) = one {
-        if let Some(index) = sections.iter().position(|s| s.inst.id == inst.id) {
-            return Ok(vec![sections.swap_remove(index)]);
-        }
-        let root = inst.id.split('/').next().unwrap_or(&inst.id);
-        if let Some(section) = sections.iter().find(|s| s.inst.id == root)
-            && let Some(named) = child_section(section, inst, all)
-        {
-            return Ok(vec![named]);
-        }
-        return Ok(load(one, all).unwrap_or_else(|error| {
-            vec![Section::new(
-                inst.clone(),
-                format!("{}: {error}", inst.id),
-                Vec::new(),
-                all,
-            )]
-        }));
-    }
-    Ok(sections)
-}
-
-fn child_section(root: &Section, inst: &Instance, all: bool) -> Option<Section> {
-    let team = root
-        .rows
-        .iter()
-        .find(|row| row.kind == "team" && row.instance == inst.id)?;
-    if team.state == "unreadable" {
-        let error = team.detail.as_deref()?;
-        return Some(Section::new(
-            inst.clone(),
-            format!("{}: {error}", inst.id),
-            Vec::new(),
-            all,
-        ));
-    }
-    // Both scopes share the same message snapshot when both can open it.
-    // An unstarted child or damaged start metadata needs its own status note.
-    crate::bus::store::open(&root.inst.state).ok()?;
-    crate::bus::store::open(&inst.state).ok()?;
-    let descendant = format!("{}/", inst.id);
-    let rows = root
-        .rows
-        .iter()
-        .filter(|row| {
-            (row.instance == inst.id && row.kind != "team") || row.instance.starts_with(&descendant)
-        })
-        .cloned()
-        .map(|mut row| {
-            if row.instance == inst.id && row.parent.as_deref() == Some(&inst.id) {
-                row.parent = None;
-            }
-            row
-        })
-        .collect();
-    Some(Section::new(
-        inst.clone(),
-        runtime::header_as(inst, true),
-        rows,
-        all,
-    ))
-}
-
 /// `brg status -i`. With no team, every team, each under its
 /// header line; Enter attaches in the selected member's own team.
 pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
@@ -1082,7 +1043,7 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
     let (mut sections, mut terminal) = match &mut owner {
         Some(owner) => {
             let terminal = interactive_terminal(true)?;
-            match load_console(owner, one, all, colour) {
+            match owner.load(one, colour) {
                 Ok(sections) => (sections, terminal),
                 Err(error) => {
                     restore_interactive(true);
@@ -1104,88 +1065,119 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
     let mut last = Instant::now();
     let mut last_spin = Instant::now();
     let mut spin: usize = 0;
+    let mut refresh = console::Refresh::new();
+    let mut redraw = true;
+    let mut animate = false;
+    let mut map_at = None;
+    let mut age_at = None;
+    let mut lines = Vec::new();
+    let (mut tree_height, mut tree_rows) = (0, Vec::new());
     let result = 'interactive: loop {
-        if last.elapsed() >= REFRESH {
-            if let Some(owner) = &mut owner {
-                if let Ok(new) = load_console(owner, one, all, colour) {
-                    replace_sections(new, headers, &mut sections, &mut table_state);
+        if let Some(owner) = &mut owner {
+            if let Some(local) = refresh.take_ready() {
+                let mut new = owner.apply(local);
+                if all {
+                    for section in &mut new {
+                        section.refold(all);
+                    }
                 }
-            } else {
-                reload(one, all, headers, &mut sections, &mut table_state);
+                replace_sections(new, headers, &mut sections, &mut table_state);
+                redraw = true;
             }
+            refresh.start_due(owner, one, colour);
+        } else if last.elapsed() >= REFRESH {
+            reload(one, all, headers, &mut sections, &mut table_state);
             last = Instant::now();
         }
-        let animate = colour && working(&sections);
-        if animate && last_spin.elapsed() >= SPIN_INTERVAL {
+
+        let now = Instant::now();
+        if redraw || !owner_mode {
+            animate = colour && working(&sections);
+        }
+        if animate && now.duration_since(last_spin) >= SPIN_INTERVAL {
             spin = spin.wrapping_add(1);
-            last_spin = Instant::now();
+            last_spin = now;
+            redraw = true;
         }
-        let lines = entries(&sections, headers);
-        // The list can shrink on a refresh.
-        if owner_mode {
-            table_state.select(
-                (!lines.is_empty())
-                    .then(|| table_state.selected().unwrap_or(0).min(lines.len() - 1)),
-            );
-        } else if table_state.selected().is_some_and(|s| s >= lines.len()) {
-            table_state.select(Some(lines.len().saturating_sub(1)));
-        }
-        let note = (headers && sections.is_empty()).then(address::known);
-        let map_step = Instant::now();
-        let mut map_timeout = None;
-        let (mut tree_height, mut tree_rows) = (0, Vec::new());
-        if let Err(e) = terminal.draw(|f| {
-            if let Some(owner) = &mut owner {
-                let rows: Vec<_> = sections.iter().flat_map(|s| s.rows.clone()).collect();
-                map_timeout = owner.draw(f, &rows, all, &message, colour, |f, area, focused| {
-                    let title = if headers {
-                        format!("{}Tree", if focused { "> " } else { "" })
-                    } else {
-                        let header = sections.first().map_or(title.as_str(), |s| &s.header);
-                        format!("{}Tree · {header}", if focused { "> " } else { "" })
-                    };
-                    let mut unfocused = table_state.with_selected(None);
-                    let state = if focused {
-                        &mut table_state
-                    } else {
-                        &mut unfocused
-                    };
-                    (tree_height, tree_rows) = draw_tree(
+        if !owner_mode
+            || redraw
+            || map_at.is_some_and(|at| now >= at)
+            || age_at.is_some_and(|at| now >= at)
+        {
+            redraw = false;
+            age_at = owner.as_ref().map(|owner| owner.next_age(now));
+            lines = entries(&sections, headers);
+            // The list can shrink on a refresh.
+            if owner_mode {
+                table_state.select(
+                    (!lines.is_empty())
+                        .then(|| table_state.selected().unwrap_or(0).min(lines.len() - 1)),
+                );
+            } else if table_state.selected().is_some_and(|s| s >= lines.len()) {
+                table_state.select(Some(lines.len().saturating_sub(1)));
+            }
+            let note = (!owner_mode && headers && sections.is_empty()).then(address::known);
+            (tree_height, tree_rows) = (0, Vec::new());
+            if let Err(e) = terminal.draw(|f| {
+                if let Some(owner) = &mut owner {
+                    let rows: Vec<_> = sections.iter().flat_map(|s| s.rows.clone()).collect();
+                    let empty_note = owner.empty_note.clone();
+                    map_at = owner
+                        .draw(f, &rows, all, &message, colour, |f, area, focused| {
+                            let title = if headers {
+                                format!("{}Tree", if focused { "> " } else { "" })
+                            } else {
+                                let header = sections.first().map_or(title.as_str(), |s| &s.header);
+                                format!("{}Tree · {header}", if focused { "> " } else { "" })
+                            };
+                            let mut unfocused = table_state.with_selected(None);
+                            let state = if focused {
+                                &mut table_state
+                            } else {
+                                &mut unfocused
+                            };
+                            (tree_height, tree_rows) = draw_tree(
+                                f,
+                                area,
+                                &title,
+                                &sections,
+                                &lines,
+                                state,
+                                empty_note.as_deref(),
+                                colour,
+                                animate.then_some(spin),
+                                focused,
+                            );
+                        })
+                        .map(|timeout| now + timeout);
+                } else {
+                    draw(
                         f,
-                        area,
                         &title,
                         &sections,
-                        &lines,
-                        state,
+                        headers,
+                        &mut table_state,
+                        &message,
                         note.as_deref(),
                         colour,
                         animate.then_some(spin),
-                        focused,
+                        all,
                     );
-                });
-            } else {
-                draw(
-                    f,
-                    &title,
-                    &sections,
-                    headers,
-                    &mut table_state,
-                    &message,
-                    note.as_deref(),
-                    colour,
-                    animate.then_some(spin),
-                    all,
-                );
+                }
+            }) {
+                break Err(e.to_string());
             }
-        }) {
-            break Err(e.to_string());
         }
-        let mut timeout = REFRESH.saturating_sub(last.elapsed());
+        let mut timeout = if owner_mode {
+            refresh.timeout()
+        } else {
+            REFRESH.saturating_sub(last.elapsed())
+        };
         if animate {
             timeout = timeout.min(SPIN_INTERVAL.saturating_sub(last_spin.elapsed()));
         }
-        if let Some(map_timeout) = map_timeout {
-            timeout = timeout.min(map_timeout.saturating_sub(map_step.elapsed()));
+        for at in [map_at, age_at].into_iter().flatten() {
+            timeout = timeout.min(at.saturating_duration_since(Instant::now()));
         }
         let polled = event::poll(timeout).map_err(|e| e.to_string());
         match polled {
@@ -1193,6 +1185,7 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
             Ok(false) => continue,
             Ok(true) => {}
         }
+        redraw = true;
         let key = match event::read() {
             Ok(Event::Key(key)) if key.kind == KeyEventKind::Press => key,
             Ok(Event::Paste(text)) => {
@@ -1201,14 +1194,15 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
                 }
                 continue;
             }
+            Err(error) if owner_mode => break Err(error.to_string()),
             _ => continue,
         };
         let blocked_target = if let Some(owner) = &mut owner {
-            match owner.key(key, &mut message) {
+            match owner.key(key, &mut message, || refresh.stop()) {
                 console::Input::Quit => break Ok(()),
                 console::Input::Handled => continue,
                 console::Input::Refresh => {
-                    last = Instant::now() - REFRESH;
+                    refresh.request();
                     continue;
                 }
                 console::Input::Tree => None,
@@ -1223,14 +1217,17 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
                     message.clear();
                     continue;
                 }
-                console::Input::Attach(blocked) => match blocked.target() {
-                    Ok(inst) => Some((inst, blocked.member)),
-                    Err(e) => {
-                        message = e;
-                        last = Instant::now() - REFRESH;
-                        continue;
+                console::Input::Attach(blocked) => {
+                    refresh.stop();
+                    match blocked.target() {
+                        Ok(inst) => Some((inst, blocked.member)),
+                        Err(e) => {
+                            message = e;
+                            refresh.request();
+                            continue;
+                        }
                     }
-                },
+                }
             }
         } else {
             None
@@ -1262,13 +1259,13 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
                     let show_all = key.code != KeyCode::Char('-');
                     if all != show_all {
                         all = show_all;
-                        reload(one, all, headers, &mut sections, &mut table_state);
+                        refold_sections(&mut sections, all, headers, &mut table_state);
                     }
                     message.clear();
                 }
                 KeyCode::Char('r') => {
                     if owner_mode {
-                        last = Instant::now() - REFRESH;
+                        refresh.request();
                     } else {
                         reload(one, all, headers, &mut sections, &mut table_state);
                     }
@@ -1289,7 +1286,11 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
                     };
                     if is_fold(row) {
                         all = true;
-                        reload(one, all, headers, &mut sections, &mut table_state);
+                        if owner_mode {
+                            refold_sections(&mut sections, all, headers, &mut table_state);
+                        } else {
+                            reload(one, all, headers, &mut sections, &mut table_state);
+                        }
                         message.clear();
                         continue 'interactive;
                     }
@@ -1303,10 +1304,16 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
                         continue 'interactive;
                     }
                     let name = row.name.clone();
+                    if owner_mode {
+                        refresh.stop();
+                    }
                     let inst = match address::instance(&row.instance) {
                         Ok(inst) => inst,
                         Err(e) => {
                             message = e;
+                            if owner_mode {
+                                refresh.request();
+                            }
                             continue 'interactive;
                         }
                     };
@@ -1326,8 +1333,13 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
             Ok(()) => format!("back from {name}"),
             Err(e) => e,
         };
-        last = Instant::now() - REFRESH;
+        if owner_mode {
+            refresh.request();
+        } else {
+            last = Instant::now() - REFRESH;
+        }
     };
+    refresh.stop();
     restore_interactive(owner_mode);
     result
 }

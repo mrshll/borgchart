@@ -3,7 +3,7 @@
 use crate::composer::{self, Geometry};
 use crate::lifecycle::PaneIdentity;
 use crate::team::Vendor;
-use crate::tmux::{self, Tmux};
+use crate::tmux::{self, StatusRead, Tmux};
 
 /// Recognized by the submission check when this payload remains in the composer.
 pub const REMINDER: &str =
@@ -33,10 +33,19 @@ pub struct Snapshot {
 
 /// Read the pane if it is still the incarnation's own.
 pub fn snapshot(tmux: &Tmux, expect: &PaneIdentity) -> Option<Snapshot> {
+    snapshot_with(tmux, expect, &StatusRead::default())
+}
+
+pub(crate) fn snapshot_with(
+    tmux: &Tmux,
+    expect: &PaneIdentity,
+    read: &StatusRead<'_>,
+) -> Option<Snapshot> {
     let format = "#{pane_id}\t#{pane_pid}\t#{pane_dead}\t#{session_name}\t#{window_name}\t#{pane_in_mode}\t#{pane_width}\t#{cursor_x}\t#{cursor_y}\t#{pane_title}";
-    let out = tmux
-        .ok(&["display-message", "-p", "-t", &expect.pane_id, format])
-        .ok()?;
+    let out = tmux.status_ok(
+        &["display-message", "-p", "-t", &expect.pane_id, format],
+        read,
+    )?;
     let line = out.lines().next()?;
     let f: Vec<&str> = line.splitn(10, '\t').collect();
     if f.len() < 10
@@ -53,9 +62,7 @@ pub fn snapshot(tmux: &Tmux, expect: &PaneIdentity) -> Option<Snapshot> {
         cursor_x: f[7].parse().ok()?,
         cursor_y: f[8].parse().ok()?,
     };
-    let screen = tmux
-        .ok(&["capture-pane", "-p", "-e", "-t", &expect.pane_id])
-        .ok()?;
+    let screen = tmux.status_ok(&["capture-pane", "-p", "-e", "-t", &expect.pane_id], read)?;
     Some(Snapshot {
         title: f[9].to_string(),
         screen,

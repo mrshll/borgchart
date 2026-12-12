@@ -459,20 +459,21 @@ fn map_evicts_the_oldest_pending_route_after_all_trees_load() {
 
     // During the next refresh, the first tree publishes before the second
     // tree reports that four of the queued routes have lost an endpoint.
-    map.prepare([east, west].into_iter());
-    map.sync_section(&road(east));
+    let mut update = map.update();
+    update.prepare([east, west].into_iter());
+    update.sync_section(&road(east));
     for seq in 2..=6 {
         let from = format!("external:east-{seq}");
         early
             .records
             .extend([record(seq, 8 + seq, &from, "roads-east/lead-owl")]);
     }
-    map.observe(east, &early, true);
+    update.observe(east, &early, true);
     let mut west_now = road(west);
     west_now.rows.remove(1);
-    map.sync_section(&west_now);
-    map.observe(west, &later, true);
-    map.finish();
+    update.sync_section(&west_now);
+    update.observe(west, &later, true);
+    map.apply(update);
     map.fit(50, 18);
 
     let labels = [
