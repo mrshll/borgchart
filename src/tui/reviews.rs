@@ -7,6 +7,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
 mod github;
+#[cfg(test)]
+pub(super) mod tests;
 
 use crate::config::ReviewMergeMethod;
 
@@ -141,7 +143,7 @@ impl Inbox {
             match result {
                 Ok(page) => {
                     self.items = page.items;
-                    self.notice = page.limited.then_some("GitHub review list is limited");
+                    self.notice = page.limited.then_some("GitHub reviews may be missing");
                 }
                 Err(error) => {
                     self.items.clear();

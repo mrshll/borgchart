@@ -162,8 +162,6 @@ impl Console {
                 "Tab pane · q quit · Inbox unavailable: {}",
                 self.needs.unavailable.join(", ")
             )
-        } else if let Some(review_notice) = self.reviews.notice {
-            review_notice.into()
         } else if self.focus == Pane::Tree {
             "Tab/Shift-Tab pane · q quit · detach prefix then d".into()
         } else {
@@ -178,8 +176,21 @@ impl Console {
 
     fn draw_needs(&mut self, frame: &mut Frame, area: Rect, wide: bool, colour: bool) {
         let block = panel("Needs you", self.focus == Pane::Needs, colour);
-        let inner = block.inner(area);
+        let mut inner = block.inner(area);
         frame.render_widget(block, area);
+        if let Some(notice) = self.reviews.notice
+            && !inner.is_empty()
+        {
+            inner.height -= 1;
+            frame.render_widget(
+                Paragraph::new(format!(" {notice}")),
+                Rect {
+                    y: inner.bottom(),
+                    height: 1,
+                    ..inner
+                },
+            );
+        }
         if self.needs.items.is_empty() {
             frame.render_widget(Paragraph::new(" Nothing needs you"), inner);
             return;

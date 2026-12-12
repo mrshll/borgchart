@@ -15,6 +15,8 @@ use super::reviews::{Inbox as ReviewInbox, Review};
 
 mod draw;
 mod map;
+#[cfg(test)]
+mod tests;
 
 pub(super) struct Console {
     focus: Pane,
@@ -59,6 +61,12 @@ struct Confirmation {
     method: ReviewMergeMethod,
     drawn_at: Option<(u16, u16)>,
     stale: bool,
+}
+
+impl Confirmation {
+    fn accepts_at(&self, size: Option<(u16, u16)>) -> bool {
+        !self.stale && self.drawn_at.is_some() && self.drawn_at == size
+    }
 }
 
 pub(super) enum Input {
@@ -284,10 +292,7 @@ impl Console {
                 let Some(Modal::Merge(confirmation)) = self.modal.take() else {
                     return Input::Handled;
                 };
-                if confirmation.stale
-                    || confirmation.drawn_at.is_none()
-                    || crossterm::terminal::size().ok() != confirmation.drawn_at
-                {
+                if !confirmation.accepts_at(crossterm::terminal::size().ok()) {
                     self.modal = Some(Modal::Merge(confirmation));
                     return Input::Handled;
                 }

@@ -1,8 +1,10 @@
 //! Bounded requests to the caller's GitHub CLI and strict eligibility checks.
 
 use std::io;
-use std::process::{Command, Output};
+use std::os::unix::process::CommandExt;
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::AtomicBool;
+use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::Value;
@@ -25,6 +27,7 @@ fragment ReviewDetails on PullRequest {
     nodes { requestedReviewer { __typename ... on User { id } } }
   }
   timelineItems(last: 50, itemTypes: [REVIEW_REQUESTED_EVENT, REVIEW_REQUEST_REMOVED_EVENT]) {
+    pageInfo { hasPreviousPage }
     nodes {
       __typename
       ... on ReviewRequestedEvent {
@@ -98,7 +101,7 @@ impl Gh {
         })
     }
 
-    fn run(&self, args: &[&str], cancelled: Option<&AtomicBool>) -> Result<Output, Error> {
+    fn command(args: &[&str]) -> Command {
         let mut command = Command::new("gh");
         command
             .args(args)
@@ -108,6 +111,12 @@ impl Gh {
             .env("GH_NO_EXTENSION_UPDATE_NOTIFIER", "1")
             .env_remove("GH_FORCE_TTY")
             .env_remove("GH_DEBUG");
+        command
+    }
+
+    fn run(&self, args: &[&str], cancelled: Option<&AtomicBool>) -> Result<Output, Error> {
+        let mut command = Self::command(args);
+        command.env_remove("CLICOLOR_FORCE");
         let limits = Limits {
             deadline: self.deadline,
             stdout_bytes: 2 * 1024 * 1024,
@@ -116,6 +125,40 @@ impl Gh {
         match cancelled {
             Some(flag) => bounded_process::run_cancellable(&mut command, limits, flag),
             None => bounded_process::run(&mut command, None, limits),
+        }
+    }
+
+    fn browse(&self, target: &Target) -> bool {
+        let Ok(mut launcher) = Self::command(&[
+            "browse",
+            &target.number.to_string(),
+            "--repo",
+            &target.gh_repo(),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn() else {
+            return false;
+        };
+        // Only the launcher belongs to the console. A browser can inherit its
+        // process group and must be able to keep running after gh exits.
+        loop {
+            match launcher.try_wait() {
+                Ok(Some(status)) => return status.success(),
+                Ok(None) => {
+                    let remaining = self.deadline.saturating_duration_since(Instant::now());
+                    if !remaining.is_zero() {
+                        thread::sleep(remaining.min(Duration::from_millis(25)));
+                        continue;
+                    }
+                }
+                Err(_) => {}
+            }
+            let _ = launcher.kill();
+            let _ = launcher.wait();
+            return false;
         }
     }
 
@@ -208,24 +251,14 @@ pub(super) fn search(cancelled: &AtomicBool) -> Result<Page, Unavailable> {
     items.sort_by(|a, b| {
         (a.since, &a.target.repo, a.target.number).cmp(&(b.since, &b.target.repo, b.target.number))
     });
-    Ok(Page { items, limited })
+    Ok(Page {
+        items,
+        limited: limited || nodes.iter().any(nested_page_limited),
+    })
 }
 
 pub(super) fn open_browser(target: &Target) -> String {
-    if Gh::new().is_ok_and(|gh| {
-        gh.host == target.host
-            && gh
-                .run(
-                    &[
-                        "browse",
-                        &target.number.to_string(),
-                        "--repo",
-                        &target.gh_repo(),
-                    ],
-                    None,
-                )
-                .is_ok_and(|out| out.status.success())
-    }) {
+    if Gh::new().is_ok_and(|gh| gh.host == target.host && gh.browse(target)) {
         "Opened PR in browser".into()
     } else {
         "Cannot open PR in browser. Copy its link with c".into()
@@ -268,13 +301,35 @@ pub(super) fn merge(shown: &Review, method: ReviewMergeMethod) -> Result<(), &'s
     );
     match output {
         Ok(out) if out.status.success() => Ok(()),
-        Ok(_) | Err(Error::Spawn(_)) => Err("Merge refused by gh. Check the PR on GitHub"),
-        Err(_) => Err("Merge outcome unknown. Check the PR on GitHub"),
+        Err(Error::Spawn(_)) => Err("Cannot start gh. Check the PR on GitHub"),
+        Ok(_) | Err(_) => Err("Merge outcome unknown. Check the PR on GitHub"),
     }
 }
 
 fn viewer(data: &Value) -> Option<&str> {
     data["viewer"]["id"].as_str().filter(|id| !id.is_empty())
+}
+
+fn nested_page_limited(pr: &Value) -> bool {
+    let timeline = &pr["timelineItems"];
+    forward_page_limited(&pr["reviewRequests"])
+        || timeline["pageInfo"]["hasPreviousPage"] == true
+        || timeline["nodes"]
+            .as_array()
+            .is_some_and(|nodes| nodes.len() > 50)
+        || forward_page_limited(
+            &pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"],
+        )
+}
+
+fn forward_page_limited(connection: &Value) -> bool {
+    connection["pageInfo"]["hasNextPage"] == true
+        || connection["nodes"].as_array().is_some_and(|nodes| {
+            nodes.len() > 50
+                || connection["totalCount"]
+                    .as_u64()
+                    .is_some_and(|n| n > nodes.len() as u64)
+        })
 }
 
 fn complete(connection: &Value) -> Option<&[Value]> {
@@ -303,7 +358,7 @@ fn requested(pr: &Value, viewer: &str) -> Option<(String, SystemTime)> {
         return None;
     }
     let events = pr["timelineItems"]["nodes"].as_array()?;
-    if events.len() > 50 {
+    if pr["timelineItems"]["pageInfo"]["hasPreviousPage"].as_bool()? || events.len() > 50 {
         return None;
     }
     for event in events.iter().rev() {
