@@ -588,6 +588,7 @@ fn nested_status_screens_keep_healthy_members_visible_when_a_child_team_becomes_
         vec!["status", "-i"],
         vec!["status", &dept, "-i"],
     ] {
+        let watch = args.contains(&"-w");
         let cmd = env.cmd(&args);
         let quoted = borgchart::state::shell_quote;
         let vars: Vec<_> = cmd
@@ -615,7 +616,7 @@ fn nested_status_screens_keep_healthy_members_visible_when_a_child_team_becomes_
                 "-s",
                 "screen",
                 "-x",
-                "220",
+                if watch { "220" } else { "110" },
                 "-y",
                 "40",
             ])
@@ -623,6 +624,11 @@ fn nested_status_screens_keep_healthy_members_visible_when_a_child_team_becomes_
             .output()
             .unwrap();
         assert!(out.status.success(), "{}", both(&out));
+        if !watch {
+            env.wait_for("owner console", || screen().contains("[Needs you]"));
+            keys(&["Tab"]);
+            env.wait_for("Tree has focus", || screen().contains("> Tree"));
+        }
         let copy_name = copy.rsplit('/').next().unwrap();
         env.wait_for("nested screen", || {
             screen().contains(copy_name) && screen().contains(&lead)
@@ -660,7 +666,7 @@ fn nested_status_screens_keep_healthy_members_visible_when_a_child_team_becomes_
         env.wait_for("screen recovers restored child team", || {
             screen().lines().filter(|line| line.contains(&lead)).count() == 2
         });
-        if args.contains(&"-w") {
+        if watch {
             env.ok(&["stop", &format!("{copy}/{lead}")]);
             env.wait_for("watch folds the stopped child team", || {
                 let text = screen();
@@ -670,8 +676,6 @@ fn nested_status_screens_keep_healthy_members_visible_when_a_child_team_becomes_
             });
             env.ok(&["start", &format!("{copy}/{lead}")]);
         } else {
-            keys(&["Tab"]);
-            env.wait_for("Tree has focus", || screen().contains("> Tree"));
             // The screen leaves out member-less roles that are on demand or
             // `start: false`.
             let rows: Vec<_> = env

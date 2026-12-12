@@ -143,8 +143,9 @@ impl Needs {
         inst: &Instance,
         observed: Option<StatusMessages>,
         activity: &mut Activity,
+        observe: impl FnOnce(&Snapshot),
     ) {
-        match inbox(inst, observed, activity) {
+        match inbox(inst, observed, activity, observe) {
             Ok(Some((records, complete))) => {
                 self.items.extend(records.into_iter().map(|record| {
                     Need::Message(Message {
@@ -189,6 +190,7 @@ fn inbox(
     inst: &Instance,
     observed: Option<StatusMessages>,
     activity: &mut Activity,
+    observe: impl FnOnce(&Snapshot),
 ) -> Result<Option<(Vec<Record>, bool)>, Failure> {
     let bus = match store::open(&inst.state) {
         Ok(bus) => bus,
@@ -205,6 +207,7 @@ fn inbox(
         None => resolve(&bus)?,
     };
     let recipient = Recipient::External(OWNER.into());
+    observe(&snap);
     for record in snap.records.values().rev() {
         activity.record(&inst.id, record);
     }

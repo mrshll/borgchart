@@ -53,12 +53,21 @@ impl Console {
         if wide || self.focus == Pane::Tree {
             draw_tree(frame, tree, self.focus == Pane::Tree);
         }
+        let (map, activity) = if wide {
+            let right = Rect::new(left.right(), body.y, 52, body.height);
+            let [map, activity] =
+                Layout::vertical([Constraint::Min(6), Constraint::Length(12)]).areas(right);
+            (map, activity)
+        } else {
+            (body, body)
+        };
+        if wide || self.focus == Pane::Map {
+            let block = panel("Map", self.focus == Pane::Map, colour);
+            let inner = block.inner(map);
+            frame.render_widget(block, map);
+            self.map.draw(frame, inner, colour);
+        }
         if wide || self.focus == Pane::Activity {
-            let activity = if wide {
-                Rect::new(left.right(), body.bottom() - 12, 52, 12)
-            } else {
-                body
-            };
             self.draw_activity(frame, activity, colour);
         }
         if let Some(modal) = &mut self.modal {
@@ -86,9 +95,10 @@ impl Console {
         );
         let hint = if !wide {
             match self.focus {
-                Pane::Needs => "[Needs you] │ Tree │ Activity",
-                Pane::Tree => "Needs you │ [Tree] │ Activity",
-                Pane::Activity => "Needs you │ Tree │ [Activity]",
+                Pane::Needs => "[Needs you] │ Tree │ Map │ Activity",
+                Pane::Tree => "Needs you │ [Tree] │ Map │ Activity",
+                Pane::Map => "Needs you │ Tree │ [Map] │ Activity",
+                Pane::Activity => "Needs you │ Tree │ Map │ [Activity]",
             }
             .into()
         } else if !self.needs.unavailable.is_empty() {
@@ -98,6 +108,11 @@ impl Console {
         };
         frame.render_widget(Paragraph::new(vec![summary, Line::raw(hint)]), band);
 
+        let traffic_action = if self.paused.is_some() {
+            "resume"
+        } else {
+            "pause"
+        };
         let keys = match &self.modal {
             Some(Modal::Reply(..)) => "Enter send · Esc cancel".into(),
             Some(Modal::Detail(need, _)) => {
@@ -107,13 +122,11 @@ impl Console {
                 "j/k move · Enter attach/expand · {} · r refresh",
                 all_hint(all)
             ),
+            None if self.focus == Pane::Map => {
+                format!("◆ team  ● working  ○ idle  ? blocked  Space {traffic_action}")
+            }
             None if self.focus == Pane::Activity => {
-                let action = if self.paused.is_some() {
-                    "resume"
-                } else {
-                    "pause"
-                };
-                format!("Space {action} traffic · newest first · UTC")
+                format!("Space {traffic_action} traffic · newest first · UTC")
             }
             None => self.selected().map_or_else(String::new, |need| {
                 format!("j/k move · Enter open · {}", action_hint(need))
@@ -396,19 +409,19 @@ mod tests {
     use ratatui::{Terminal, backend::TestBackend};
 
     use super::*;
-    use crate::address::Instance;
     use crate::bus::{
         SCHEMA,
         record::Record,
+        store::Snapshot,
         time::{format_utc, parse_utc},
     };
     use crate::graph::layout::tests::row;
-    use crate::state::StateDir;
+    use crate::tui::console::map::tests::{bridge, section};
     use crate::tui::needs::{Blocked, Message, Needs};
-    use crate::tui::{Section, TableState, draw_tree, fold_tests::paint};
+    use crate::tui::{TableState, draw_tree, fold_tests::paint};
 
     #[test]
-    fn owner_screen_shows_activity_below_the_empty_right_slot_and_on_its_own_when_focused() {
+    fn owner_screen_places_map_above_activity_and_keeps_the_route_when_resized() {
         let now = parse_utc("2026-01-01T12:00:00Z").unwrap();
         let mut lead = row("roads-west", "lead-owl", None);
         lead.state = "idle".into();
@@ -420,21 +433,16 @@ mod tests {
         blocked.blocked_since = Some(format_utc(now - Duration::from_secs(1200)));
         blocked.detail = Some("waiting at folder trust: `brg attach roads-west/crew-oak`".into());
         let trust = Need::Blocked(Blocked::observed(&blocked, now).unwrap());
-        let section = Section::new(
-            Instance {
-                id: "roads-west".into(),
-                state: StateDir::from_root(std::path::Path::new("/example/state/roads-west")),
-                record: serde_json::from_value(serde_json::json!({
-                    "schema": 1, "id": "roads-west", "template": "roads",
-                    "template_dir": "/example/roads", "folder": "/example/bridges",
-                    "created_at": "2026-01-01T00:00:00Z", "members": {}
-                }))
-                .unwrap(),
-            },
-            "roads-west  folder /example/bridges".into(),
-            vec![lead, blocked],
-            false,
-        );
+        let mut east = vec![row("roads-east", "lead-owl", None)];
+        east.extend(bridge());
+        let sections = [
+            section("roads-east", east),
+            section("roads-west", vec![lead, blocked]),
+        ];
+        let rows: Vec<_> = sections
+            .iter()
+            .flat_map(|section| section.rows.clone())
+            .collect();
         let request = Record {
             ack_required: true,
             schema: SCHEMA,
@@ -448,18 +456,16 @@ mod tests {
         };
         let mut activity = crate::tui::activity::Activity::default();
         activity.record("roads-west", &request);
-        activity.record(
-            "roads-west",
-            &Record {
-                id: "m2".into(),
-                seq: 2,
-                at: format_utc(now - Duration::from_secs(3)),
-                from: "roads-west/crew-oak".into(),
-                to: "roads-west/lead-owl".into(),
-                body: "Tunnel lights passed the night test.".into(),
-                ..request.clone()
-            },
-        );
+        let route = Record {
+            id: "m2".into(),
+            seq: 2,
+            at: format_utc(now - Duration::from_secs(3)),
+            from: "roads-east/span-fir/crew-ash".into(),
+            to: "roads-east/span-fir/crew-elm".into(),
+            body: "Tunnel lights passed the night test.".into(),
+            ..request.clone()
+        };
+        activity.record("roads-east", &route);
         let message = Need::Message(Message {
             tree: "roads-west".into(),
             record: request,
@@ -473,15 +479,24 @@ mod tests {
             refreshed: now,
             ..Console::default()
         };
+        console.map.sync(&sections);
+        console.map.observe(
+            "roads-east",
+            &Snapshot {
+                records: [(route.seq, route)].into(),
+                ..Snapshot::default()
+            },
+            true,
+        );
         let mut terminal = Terminal::new(TestBackend::new(120, 36)).unwrap();
         let render = |terminal: &mut Terminal<TestBackend>, console: &mut Console| {
             paint(terminal, |frame| {
-                console.draw(frame, &section.rows, false, "", true, |f, area, focused| {
+                console.draw(frame, &rows, false, "", true, |f, area, focused| {
                     draw_tree(
                         f,
                         area,
                         "Tree",
-                        std::slice::from_ref(&section),
+                        &sections,
                         true,
                         &mut TableState::default(),
                         None,
@@ -503,7 +518,15 @@ mod tests {
             crossterm::event::KeyCode::BackTab.into(),
             &mut String::new(),
         );
-        let focused = render(&mut terminal, &mut console);
+        let activity = render(&mut terminal, &mut console);
+        console.key(
+            crossterm::event::KeyCode::BackTab.into(),
+            &mut String::new(),
+        );
+        let map = render(&mut terminal, &mut console);
+        println!(
+            "120x36\n{wide}\n60x24 Needs you\n{narrow}\n60x24 Activity\n{activity}\n60x24 Map\n{map}\nend fixtures"
+        );
         assert_eq!(
             wide,
             include_str!("../../../tests/fixtures/status/owner-120x36.txt").trim_end()
@@ -513,8 +536,12 @@ mod tests {
             include_str!("../../../tests/fixtures/status/owner-60x24.txt").trim_end()
         );
         assert_eq!(
-            focused,
+            activity,
             include_str!("../../../tests/fixtures/status/activity-60x24.txt").trim_end()
+        );
+        assert_eq!(
+            map,
+            include_str!("../../../tests/fixtures/status/map-60x24.txt").trim_end()
         );
     }
 
