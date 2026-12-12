@@ -457,7 +457,7 @@ fn a_start_refuses_unreadable_records_full_or_member() {
     for (verb, target) in [("up", a.clone()), ("start", format!("{a}/{lead}"))] {
         let err = env.fails(&[verb, &target]);
         assert!(
-            err.contains("can't be read") && err.contains("brg create"),
+            err.contains(&format!("brg msg integrity-check --team {a}")),
             "{target}: {err}"
         );
     }

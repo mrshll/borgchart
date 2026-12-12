@@ -1613,30 +1613,62 @@ fn linked_records_and_acks_report_uncertain_durability() {
     );
     assert_eq!(ids(&f.inbox(&As::Operator, &["--member", "lead"])), ["m1"]);
 
-    let ack = output(
-        f.command(&As::Member("lead"), &["msg", "ack", "m1", "--json"])
-            .env("BORGCHART_TEST_PUBLISH_SYNC_ERROR", "m1.json")
-            .output()
-            .unwrap(),
-    );
-    assert_eq!(ack.code, 1, "{:?}", ack.json);
-    assert_eq!(ack.json["outcome"], "uncertain");
-    assert_eq!(ack.json["store"], TEAM);
-    assert_eq!(ack.json["id"], "m1");
-    assert!(f.store_dir().join("open/0000000001.json").is_file());
-    assert!(
-        !f.store_dir()
-            .join("records/000000/0000000001.json")
-            .exists()
-    );
-    let repeated = f.brg(&As::Member("lead"), &["msg", "ack", "m1", "--json"], None);
-    assert_eq!(repeated.code, 0, "{:?}", repeated.json);
-    assert_eq!(repeated.json["acked"][0]["outcome"], "already");
-    assert!(
-        f.store_dir()
-            .join("records/000000/0000000001.json")
-            .is_file()
-    );
+    for json in [true, false] {
+        let f = Fixture::new();
+        let lead = As::Member("lead");
+        for body in ["first", "second", "third"] {
+            assert_eq!(f.publish(&As::Operator, &note("lead", body)).code, 0);
+        }
+
+        let mut args = vec!["msg", "ack", "m1", "m2", "m3"];
+        if json {
+            args.push("--json");
+        }
+        let ack = output(
+            f.command(&lead, &args)
+                .env("BORGCHART_TEST_PUBLISH_SYNC_ERROR", "m2.json")
+                .output()
+                .unwrap(),
+        );
+        assert_eq!(ack.code, 1, "{:?} {}", ack.json, ack.stderr);
+        let warning = if json {
+            assert_eq!(ack.json["outcome"], "uncertain");
+            assert_eq!(ack.json["store"], TEAM);
+            assert_eq!(ack.json["id"], "m2");
+            assert_eq!(
+                ack.json["acked"],
+                json!([{"id": "m1", "outcome": "acked"}, {"id": "m2", "outcome": "uncertain"}])
+            );
+            assert_eq!(ack.json["unattempted"], json!(["m3"]));
+            ack.json["warning"].as_str().unwrap()
+        } else {
+            let text = ack.json.as_str().unwrap();
+            assert!(text.contains("m1: acked"), "{text}");
+            assert!(text.contains("m2: uncertain"), "{text}");
+            assert!(text.contains("unattempted: m3"), "{text}");
+            text
+        };
+        assert!(
+            warning.contains(&format!("brg msg read m2 --team {TEAM}")),
+            "{warning}"
+        );
+        assert_eq!(ids(&f.inbox(&lead, &[])), ["m3"]);
+        let read = f.brg(&As::Operator, &["msg", "read", "m2", "--json"], None);
+        assert_eq!(read.code, 0, "{:?}", read.json);
+        assert_eq!(read.json["record"]["acked"], true);
+
+        let repeated = f.brg(&lead, &["msg", "ack", "m1", "m2", "m3", "--json"], None);
+        assert_eq!(repeated.code, 0, "{:?}", repeated.json);
+        assert_eq!(
+            repeated.json["acked"],
+            json!([
+                {"id": "m1", "outcome": "already"},
+                {"id": "m2", "outcome": "already"},
+                {"id": "m3", "outcome": "acked"},
+            ])
+        );
+        assert!(ids(&f.inbox(&lead, &[])).is_empty());
+    }
 }
 
 #[test]

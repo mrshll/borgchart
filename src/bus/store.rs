@@ -518,21 +518,35 @@ pub fn snapshot(bus: &Bus) -> Result<Snapshot, Failure> {
 
 /// Validate the entire root store before settling deleted or previously acked
 /// work. An unsuccessful audit changes no store files.
-pub(crate) fn check_before_root_start(paths: &StorePaths) -> Result<(), Failure> {
+pub(crate) fn check_before_root_start(paths: &StorePaths, root: &str) -> Result<(), Failure> {
     let lock = existing_lock(paths)?;
     if let Some(lock) = &lock {
         lock.lock()
             .map_err(|e| Failure::io("cannot lock messages/lock", e))?;
     }
+    let inspect_damage = |detail| {
+        read::damage(
+            paths,
+            format!("{detail}. Run `brg msg integrity-check --team {root}` from your own shell"),
+        )
+    };
     let audit = audit::audit(paths);
-    require_healthy(&audit.problems)?;
+    if let Some(first) = audit.problems.first() {
+        return Err(inspect_damage(format!(
+            "the full message audit found damage ({first})"
+        )));
+    }
     if lock.is_none() {
         // An unused store may have no lock yet. Publications always create it
         // before writing any records.
         return Ok(());
     }
     let view = scan_open(paths);
-    view.require_healthy()?;
+    if !view.healthy() {
+        return Err(inspect_damage(
+            "the open messages or numbering tail are damaged".into(),
+        ));
+    }
     settle::settle(paths, &view, true)
         .map_err(|e| read::damage(paths, format!("cannot settle messages at start: {e}")))
 }

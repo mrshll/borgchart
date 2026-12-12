@@ -639,13 +639,19 @@ fn start_members(
         let paths = StorePaths::new(state);
         if paths.validate(&state.id)? {
             if !state.id.contains('/') {
-                store::check_before_root_start(&paths)
-                    .map_err(|e| unreadable_store(inst, &e.message))?;
+                store::check_before_root_start(&paths, &state.id)
+                    .map_err(|e| message_start_error(inst, &e.message))?;
             }
             let snap =
-                store::open_view_of(&paths).map_err(|e| unreadable_store(inst, &e.message))?;
+                store::open_view_of(&paths).map_err(|e| message_start_error(inst, &e.message))?;
             if !snap.healthy() {
-                return Err(unreadable_store(inst, "incomplete messages"));
+                let root = state.id.split('/').next().expect("tree ID");
+                return Err(message_start_error(
+                    inst,
+                    &format!(
+                        "the open messages or numbering tail are damaged. Run `brg msg integrity-check --team {root}` from your own shell"
+                    ),
+                ));
             }
             if let Some(old) = &previous {
                 let bus = store::open(state).map_err(|e| e.message)?;
@@ -2654,10 +2660,10 @@ fn full_start_members(
         .collect())
 }
 
-/// Why a start refuses a team whose messages can't be read.
-fn unreadable_store(inst: &Instance, e: &str) -> String {
+/// Why a start could not proceed after checking the message store.
+fn message_start_error(inst: &Instance, e: &str) -> String {
     format!(
-        "team `{}`'s messages can't be read ({e}), so nothing was started; create a new team instead (`brg create`), and send its open work again",
+        "nothing was started for team `{}` ({e}). Fix the reported problem and retry the start",
         inst.id
     )
 }

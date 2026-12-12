@@ -64,9 +64,10 @@ pub enum MsgCommand {
     },
     /// Acknowledge records addressed to you (acking twice is a no-op).
     ///
-    /// Checks every ID before writing. If a write fails after an earlier ack
-    /// commits, the command exits nonzero and reports where it stopped and how
-    /// to retry. Earlier acknowledgements stay committed.
+    /// Checks every ID before writing. A write failure after an earlier ack
+    /// commits, or uncertain durability after linking an ack, exits nonzero.
+    /// The result includes earlier outcomes, where the batch stopped, any
+    /// unattempted IDs and retry advice. Earlier acknowledgements stay committed.
     Ack {
         /// Record IDs (`m<number>`), all addressed to you.
         #[arg(required = true)]
@@ -102,9 +103,10 @@ pub enum MsgCommand {
     },
     /// Convert one stopped root tree's format-4 store to format 5.
     ///
-    /// Name a root team with --team ROOT from outside any team. Stop the
-    /// entire tree and back up its state first. If interrupted, rerun the
-    /// same command before starting the tree.
+    /// Name a root team with --team ROOT from outside any team. Stop affected
+    /// trees with the old binary before replacing it. Back up the stopped
+    /// state for rollback. If interrupted, rerun the same command while the
+    /// tree is stopped. Convert and check every store before resuming trees.
     Convert,
 }
 
@@ -319,23 +321,25 @@ pub fn msg(instance: Option<&str>, command: MsgCommand, started: Instant) -> Exi
                     .outcomes
                     .last()
                     .filter(|(_, outcome)| *outcome == store::AckOutcome::Uncertain);
-                let (code, outcome) = if let Some((id, message)) = results.incomplete {
-                    let unattempted = &ids[results.outcomes.len() + 1..];
+                let (code, outcome, attempted) = if let Some((id, message)) = results.incomplete {
                     text.push_str(&format!("error: {message}\n"));
-                    if !unattempted.is_empty() {
-                        text.push_str(&format!("unattempted: {}\n", unattempted.join(", ")));
-                    }
                     data["id"] = id.into();
                     data["message"] = message.into();
-                    data["unattempted"] = json!(unattempted);
-                    (Code::Error, "incomplete")
+                    (Code::Error, "incomplete", Some(results.outcomes.len() + 1))
                 } else if let Some((id, _)) = uncertain {
                     data["id"] = id.clone().into();
                     data["store"] = bus.instance.split('/').next().expect("tree ID").into();
-                    (Code::Error, "uncertain")
+                    (Code::Error, "uncertain", Some(results.outcomes.len()))
                 } else {
-                    (Code::Ok, "ok")
+                    (Code::Ok, "ok", None)
                 };
+                if let Some(attempted) = attempted {
+                    let unattempted = &ids[attempted..];
+                    if !unattempted.is_empty() {
+                        text.push_str(&format!("unattempted: {}\n", unattempted.join(", ")));
+                    }
+                    data["unattempted"] = json!(unattempted);
+                }
                 data["ok"] = (code == Code::Ok).into();
                 data["code"] = code.exit().into();
                 data["outcome"] = outcome.into();

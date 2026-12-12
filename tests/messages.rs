@@ -377,6 +377,7 @@ fn status_shows_unacked_counts_and_survives_store_damage() {
     let env = Env::new();
     let instance = env.create("oncall", "work/a");
     env.ok(&["create", &format!("{instance}/helper")]);
+    env.ok(&["create", &format!("{instance}/scout")]);
     let lead = env.member(&instance, "lead");
     let helper = env.member(&instance, "helper");
     send(&env, &instance, &lead, "one");
@@ -395,6 +396,7 @@ fn status_shows_unacked_counts_and_survives_store_damage() {
         rows.iter().find(|r| r["member"] == helper).unwrap()["unacked"],
         1
     );
+    assert_eq!(env.row(&instance, "scout")["unacked"], 0);
     let text = stdout(&env.ok(&["status", &instance]));
     assert!(
         text.contains("2 unacked") && text.contains("1 unacked"),
@@ -405,6 +407,7 @@ fn status_shows_unacked_counts_and_survives_store_damage() {
         .unwrap();
     assert!(out.status.success(), "{}", both(&out));
     assert_eq!(env.row(&instance, "lead")["unacked"], 0);
+    assert_eq!(env.row(&instance, "helper")["unacked"], 1);
     fs::write(
         env.path(&format!("state/{instance}/messages/store.json")),
         "bad",
@@ -542,8 +545,17 @@ fn damaged_settled_history_does_not_block_open_work() {
     }
     let check = env.brg(&["msg", "integrity-check", "--team", &instance, "--json"]);
     assert_eq!(check.status.code(), Some(7), "{}", both(&check));
+    let recovery = format!("brg msg integrity-check --team {instance}");
+    for (verb, target) in [
+        ("create", format!("{instance}/helper")),
+        ("start", format!("{instance}/{lead}")),
+    ] {
+        let err = env.fails(&[verb, &target]);
+        assert!(err.contains(&recovery), "{verb} {target}: {err}");
+    }
     env.ok(&["stop", &instance]);
-    assert!(env.fails(&["up", &instance]).contains("incomplete"));
+    let err = env.fails(&["up", &instance]);
+    assert!(err.contains(&recovery), "{err}");
     assert_eq!(
         send(&env, &instance, &lead, "after the failed audit")["id"],
         "m3005"

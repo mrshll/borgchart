@@ -249,6 +249,11 @@ fn damaged_store(case: &str) {
             json!({"format": 5, "root": "other-2345"}).to_string(),
         )
         .unwrap(),
+        "format" => fs::write(
+            store.join("store.json"),
+            json!({"format": 999, "root": instance}).to_string(),
+        )
+        .unwrap(),
         "file" => fs::write(store.join("extra.txt"), "example\n").unwrap(),
         "directory" => fs::create_dir(store.join("extra-folder")).unwrap(),
         "records" => fs::create_dir(store.join("records")).unwrap(),
@@ -267,6 +272,10 @@ fn damaged_store(case: &str) {
 #[test]
 fn a_store_for_another_team_is_refused_without_writes() {
     damaged_store("foreign");
+}
+#[test]
+fn an_unknown_future_store_format_is_refused_without_writes() {
+    damaged_store("format");
 }
 #[test]
 fn an_unexpected_file_is_refused_without_writes() {
