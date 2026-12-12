@@ -387,13 +387,10 @@ fn submissions(env: &Env, member: &str) -> Vec<String> {
 }
 
 fn record_for(env: &Env, role: &str, body: &str) -> serde_json::Value {
-    let records = env.path(&format!(
-        "state/{}/messages/records",
-        env.instance().unwrap()
-    ));
-    let record = fs::read_dir(records)
-        .unwrap()
-        .filter_map(Result::ok)
+    let store = env.path(&format!("state/{}/messages", env.instance().unwrap()));
+    let entries = |dir: &Path| fs::read_dir(dir).into_iter().flatten().flatten();
+    let record = entries(&store.join("open"))
+        .chain(entries(&store.join("records")).flat_map(|bucket| entries(&bucket.path())))
         .filter_map(|entry| {
             serde_json::from_slice::<serde_json::Value>(&fs::read(entry.path()).ok()?).ok()
         })
@@ -3343,11 +3340,13 @@ fn plugin_send_without_external_author_is_refused_before_recording() {
         .unwrap();
     assert_eq!(output.status.code(), Some(2));
     assert!(submissions(&env, "beta").is_empty());
-    let records = env.path(&format!(
-        "state/{}/messages/records",
-        env.instance().unwrap()
-    ));
-    assert!(!records.exists() || fs::read_dir(records).unwrap().next().is_none());
+    for directory in ["open", "records"] {
+        let records = env.path(&format!(
+            "state/{}/messages/{directory}",
+            env.instance().unwrap()
+        ));
+        assert!(!records.exists() || fs::read_dir(records).unwrap().next().is_none());
+    }
 }
 
 #[test]

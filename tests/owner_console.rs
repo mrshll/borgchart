@@ -101,9 +101,14 @@ impl Roads {
 
     fn set_message_time(&self, tree: &str, id: &str, at: &str) {
         let seq = id.strip_prefix('m').unwrap().parse::<u64>().unwrap();
-        let path = self
-            .env
-            .path(&format!("state/{tree}/messages/records/{seq:010}.json"));
+        let root = self.env.path(&format!("state/{tree}/messages"));
+        let paths = borgchart::bus::layout::StorePaths::from_root(&root);
+        let open = paths.open_record(seq);
+        let path = if open.is_file() {
+            open
+        } else {
+            paths.settled_record(seq)
+        };
         let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         record["at"] = at.into();
         fs::write(path, serde_json::to_vec(&record).unwrap()).unwrap();
@@ -329,7 +334,7 @@ fn owner_panes_discard_a_snapshot_when_the_same_tree_name_gets_a_new_store() {
         &[],
     );
     assert_eq!(old, new, "the replacement must reuse the same local ID");
-    let damaged_record = store.join("records/0000000002.json");
+    let damaged_record = store.join("open/0000000002.json");
     fs::write(&damaged_record, "unreadable").unwrap();
     roads.env.write("gates/first.go", "");
 
@@ -392,7 +397,7 @@ fn outside_activity_shows_published_traffic_across_trees_without_exposing_it_els
     ] {
         roads.set_message_time(tree, id, at);
     }
-    let records = roads.env.path(&format!("state/{closed}/messages/records"));
+    let records = roads.env.path(&format!("state/{closed}/messages/open"));
     fs::rename(&records, records.with_extension("hidden")).unwrap();
     fs::write(&records, "unreadable").unwrap();
     let lock = fs::File::open(roads.env.path(&format!("state/{west}/messages/lock"))).unwrap();
@@ -746,7 +751,7 @@ fn owner_inbox_resolves_only_same_authors_replies_and_other_callers_leave_them_u
         "Unreadable inbox",
         &[],
     );
-    let records = roads.env.path(&format!("state/{closed}/messages/records"));
+    let records = roads.env.path(&format!("state/{closed}/messages/open"));
     fs::rename(&records, records.with_extension("hidden")).unwrap();
     fs::write(&records, "unreadable").unwrap();
 

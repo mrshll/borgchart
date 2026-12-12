@@ -6,7 +6,6 @@ mod team_env;
 
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
@@ -214,7 +213,7 @@ fn ack_refresh_catches_up_the_locked_tail_before_validating_acks() {
             "at": "2026-11-08T00:00:00Z", "from": "external:ops", "to": format!("{instance}/{to}"),
             "body": "published during ack refresh"});
         borgchart::bus::fsx::write_new(
-            &store.join(format!("records/{seq:010}.json")),
+            &store.join(format!("open/{seq:010}.json")),
             record.to_string().as_bytes(),
         )
         .unwrap();
@@ -346,32 +345,30 @@ fn an_empty_wait_times_out_and_a_replaced_wait_is_fenced() {
 }
 
 #[test]
-fn polling_does_not_reread_an_old_record() {
+fn polling_does_not_read_damaged_settled_history() {
     let env = Env::new();
     let instance = env.create("oncall", "work/a");
     let lead = env.member(&instance, "lead");
     send(&env, &instance, &lead, "old");
+    let ack = member(&env, &instance, &lead, &["msg", "ack", "m1"])
+        .output()
+        .unwrap();
+    assert!(ack.status.success(), "{}", both(&ack));
+    let ready = env.path("wait-ready");
     let mut cmd = waiter(&env, &instance, &lead);
-    cmd.env("BORGCHART_WAIT_MIN_MS", "2000")
-        .env("BORGCHART_WAIT_TIMEOUT_MS", "3000");
+    cmd.env("BORGCHART_TEST_WAIT_READY", &ready)
+        .env("BORGCHART_WAIT_TIMEOUT_MS", "5000");
     let child = cmd.spawn().unwrap();
-    std::thread::sleep(Duration::from_millis(350));
-    let records = env.path(&format!("state/{instance}/messages/records"));
-    let old = records.join("0000000001.json");
-    fs::set_permissions(&old, fs::Permissions::from_mode(0o000)).unwrap();
-    // Simulate a whole committed next record: a real sender still refuses
-    // damaged old data. This tests the wait's incremental reader only.
-    let record = json!({"schema": 4, "id": "m2", "seq": 2, "ack_required": true, "at": "2026-11-08T00:00:00Z", "from": "external:ops", "to": format!("{instance}/{lead}"), "body": "new"});
-    borgchart::bus::fsx::write_new(
-        &records.join("0000000002.json"),
-        record.to_string().as_bytes(),
-    )
-    .unwrap();
+    env.wait_for("wait startup", || ready.exists());
+    let old = env.path(&format!(
+        "state/{instance}/messages/records/000000/0000000001.json"
+    ));
+    fs::write(old, "corrupt old body").unwrap();
+    assert_eq!(send(&env, &instance, &lead, "new")["id"], "m2");
     let out = finish(child);
-    fs::set_permissions(old, fs::Permissions::from_mode(0o600)).unwrap();
     assert!(out.status.success(), "{}", both(&out));
     let inbox: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(inbox["records"][1]["body"], "new");
+    assert_eq!(inbox["records"][0]["body"], "new");
     env.ok(&["stop", &instance]);
 }
 
@@ -451,9 +448,7 @@ fn a_damaged_store_and_an_unreadable_next_record_wait_before_erroring() {
         let child = waiter(&env, &instance, &lead).spawn().unwrap();
         if !startup {
             std::thread::sleep(Duration::from_millis(300));
-            let path = env.path(&format!(
-                "state/{instance}/messages/records/0000000001.json"
-            ));
+            let path = env.path(&format!("state/{instance}/messages/open/0000000001.json"));
             borgchart::bus::fsx::write_new(&path, b"bad json").unwrap();
         }
         let out = finish(child);
@@ -479,4 +474,132 @@ fn wait_help_does_not_back_off() {
             "help waited its minimum: msg wait {flag}"
         );
     }
+}
+
+#[test]
+fn damaged_settled_history_does_not_block_open_work() {
+    let env = Env::new();
+    let instance = env.create("oncall", "work/a");
+    let lead = env.member(&instance, "lead");
+    let store = env.path(&format!("state/{instance}/messages"));
+    let first = send(&env, &instance, &lead, "first open message");
+    assert_eq!(first["id"], "m1");
+    let mut paths = Vec::new();
+    let start = env.starts(&lead).last().unwrap().clone();
+    let incarnation = &start["env"]["BORGCHART_INCARNATION"];
+    fs::create_dir_all(store.join("acks")).unwrap();
+    for seq in 2..=3003 {
+        let id = format!("m{seq}");
+        let path = if seq <= 3001 {
+            let bucket = (seq - 1) / 1000;
+            let dir = store.join(format!("records/{bucket:06}"));
+            fs::create_dir_all(&dir).unwrap();
+            dir.join(format!("{seq:010}.json"))
+        } else {
+            store.join(format!("open/{seq:010}.json"))
+        };
+        fs::write(
+            &path,
+            json!({
+                "schema": 4, "id": id, "seq": seq, "at": "2026-01-01T00:00:00Z",
+                "from": "external:ops", "to": format!("{instance}/{lead}"),
+                "body": "Historical message", "ack_required": true
+            })
+            .to_string(),
+        )
+        .unwrap();
+        if seq <= 3001 {
+            let ack = json!({
+                "schema": 4, "id": id, "at": "2026-01-01T00:00:01Z",
+                "by": {"type": "member", "member": format!("{instance}/{lead}"), "incarnation": incarnation}
+            });
+            fs::write(store.join(format!("acks/{id}.json")), ack.to_string()).unwrap();
+            paths.push(path);
+        }
+    }
+    env.ok(&["msg", "integrity-check", "--team", &instance, "--json"]);
+    for path in paths {
+        fs::write(path, b"damaged historical message").unwrap();
+    }
+    fs::remove_file(store.join("records/000000/0000000002.json")).unwrap();
+    let listed = member(&env, &instance, &lead, &["msg", "list", "--json"])
+        .output()
+        .unwrap();
+    assert!(listed.status.success(), "{}", both(&listed));
+    let listed: Value = serde_json::from_slice(&listed.stdout).unwrap();
+    assert_eq!(listed["unacked"], 3);
+    assert_eq!(listed["store"], "ok");
+    assert_eq!(env.row(&instance, "lead")["unacked"], 3);
+    assert_eq!(send(&env, &instance, &lead, "new work")["id"], "m3004");
+    let ack = member(&env, &instance, &lead, &["msg", "ack", "m1", "--json"])
+        .output()
+        .unwrap();
+    assert!(ack.status.success(), "{}", both(&ack));
+    assert_eq!(env.row(&instance, "lead")["unacked"], 3);
+    for (id, code) in [("m2", 7), ("m3", 7), ("m9000", 10)] {
+        let read = env.brg(&["msg", "read", id, "--team", &instance, "--json"]);
+        assert_eq!(read.status.code(), Some(code), "{}", both(&read));
+    }
+    let check = env.brg(&["msg", "integrity-check", "--team", &instance, "--json"]);
+    assert_eq!(check.status.code(), Some(7), "{}", both(&check));
+    env.ok(&["stop", &instance]);
+    assert!(env.fails(&["up", &instance]).contains("incomplete"));
+    assert_eq!(
+        send(&env, &instance, &lead, "after the failed audit")["id"],
+        "m3005"
+    );
+}
+
+#[test]
+fn interrupted_ack_disappears_from_inbox_and_the_next_ack_settles_it() {
+    let env = Env::new();
+    let instance = env.create("oncall", "work/a");
+    let lead = env.member(&instance, "lead");
+    env.ok(&["create", &format!("{instance}/helper")]);
+    let helper = env.member(&instance, "helper");
+    send(&env, &instance, &lead, "first message");
+    send(&env, &instance, &helper, "second message");
+    let gate = env.path("ack-commit");
+    let mut first_ack = member(&env, &instance, &lead, &["msg", "ack", "m1"])
+        .env("BORGCHART_TEST_ACK_COMMITTED_PAUSE", &gate)
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !gate.with_extension("waiting").exists() {
+        if let Some(status) = first_ack.try_wait().unwrap() {
+            panic!("ack exited {status} before reaching the commit pause");
+        }
+        if Instant::now() >= deadline {
+            first_ack.kill().unwrap();
+            first_ack.wait().unwrap();
+            panic!("ack never reached the commit pause");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    first_ack.kill().unwrap();
+    first_ack.wait().unwrap();
+
+    let inbox = member(&env, &instance, &lead, &["msg", "list", "--json"])
+        .output()
+        .unwrap();
+    assert!(inbox.status.success(), "{}", both(&inbox));
+    let value: Value = serde_json::from_slice(&inbox.stdout).unwrap();
+    assert_eq!(value["unacked"], 0);
+    let second_ack = member(&env, &instance, &helper, &["msg", "ack", "m2"])
+        .output()
+        .unwrap();
+    assert!(second_ack.status.success(), "{}", both(&second_ack));
+
+    let store = env.path(&format!("state/{instance}/messages"));
+    let first = store.join("records/000000/0000000001.json");
+    assert!(
+        first.is_file(),
+        "the original committed ack was never settled"
+    );
+    assert!(!store.join("open/0000000001.json").exists());
+    // The retained acknowledgement is still visible through a point lookup.
+    let read = env.ok(&["msg", "read", "m1", "--team", &instance, "--json"]);
+    let value: Value = serde_json::from_slice(&read.stdout).unwrap();
+    assert_eq!(value["record"]["acked"], true);
+    env.ok(&["stop", &instance]);
 }

@@ -703,15 +703,33 @@ fn deleting_a_child_team_preserves_history_without_leaving_pending_work() {
     let tree = Tree::new();
     let sent = tree.publish(false, "Child team task", &[]);
     let id = sent["id"].as_str().unwrap();
+    let kept = tree.publish(true, "Parent work to keep", &[]);
+    let kept_id = kept["id"].as_str().unwrap();
     tree.env.ok(&["stop", &tree.child]);
     let refused = tree.env.fails(&["delete", &tree.child]);
     assert!(refused.contains(id), "{refused}");
     tree.env.ok(&["delete", &tree.child, "--force"]);
+    let store = tree.env.path(&format!("state/{}/messages", tree.parent));
+    tree.env.ok(&["stop", &tree.parent]);
+    tree.env.ok(&["up", &tree.parent]);
+    assert!(store.join("records/000000/0000000001.json").is_file());
+    assert!(store.join("open/0000000002.json").is_file());
+    let still_pending = value(tree.env.ok(&[
+        "msg",
+        "list",
+        "--team",
+        &tree.parent,
+        "--member",
+        &tree.parent_member,
+        "--json",
+    ]));
+    assert_eq!(still_pending["records"][0]["id"], kept_id);
     let read = value(
         tree.env
             .ok(&["msg", "read", id, "--team", &tree.parent, "--json"]),
     );
     assert_eq!(read["record"]["body"], "Child team task");
+    assert_eq!(read["record"]["acked"], false);
     assert_eq!(
         read["record"]["to"],
         format!("{}/{}", tree.child, tree.child_member)
@@ -724,7 +742,7 @@ fn deleting_a_child_team_preserves_history_without_leaving_pending_work() {
     );
     assert_eq!(refused.status.code(), Some(3), "{}", both(&refused));
     tree.env.ok(&["stop", &tree.parent]);
-    tree.env.ok(&["delete", &tree.parent]);
+    tree.env.ok(&["delete", &tree.parent, "--force"]);
 }
 
 #[test]
@@ -804,7 +822,7 @@ fn a_child_team_cannot_initialize_or_ignore_a_damaged_tree_store() {
         if damage == "missing" {
             fs::remove_dir_all(&store).unwrap();
         } else {
-            fs::write(store.join("records/0000000001.json"), b"damaged").unwrap();
+            fs::write(store.join("open/0000000001.json"), b"damaged").unwrap();
         }
         let out = tree.env.brg(&["up", &tree.child]);
         assert!(!out.status.success(), "{}", both(&out));

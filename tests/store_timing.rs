@@ -75,7 +75,7 @@ impl Fixture {
     // The CLI creates the tree and initializes the store. Bulk seeding
     // uses the current layout and types without a full scan per record.
     fn seed(&self) {
-        create_private_dirs(&self.paths.records_dir()).unwrap();
+        create_private_dirs(&self.paths.open_dir()).unwrap();
         create_private_dirs(&self.paths.acks_dir()).unwrap();
         borgchart::state::open_lock(&self.paths.bus_lock()).unwrap();
         let actor = Actor::Member {
@@ -95,12 +95,18 @@ impl Fixture {
                 reply_to: vec![],
                 body: BODY.into(),
             };
-            fs::write(
-                self.paths.record(seq),
-                serde_json::to_vec_pretty(&record).unwrap(),
-            )
-            .unwrap();
-            if pending.next_if_eq(&&record.id).is_none() {
+            let open = pending.next_if_eq(&&record.id).is_some();
+            let path = if open {
+                self.paths.open_record(seq)
+            } else {
+                let path = self.paths.settled_record(seq);
+                if !path.parent().unwrap().is_dir() {
+                    create_private_dirs(path.parent().unwrap()).unwrap();
+                }
+                path
+            };
+            fs::write(path, serde_json::to_vec_pretty(&record).unwrap()).unwrap();
+            if !open {
                 let ack = Ack {
                     schema: SCHEMA,
                     id: record.id,
@@ -136,7 +142,7 @@ impl Fixture {
     fn check_inbox(&self, inbox: &Value, published: Option<&str>) {
         let records = inbox["records"].as_array().unwrap();
         assert_eq!(inbox["store"], "ok", "{inbox}");
-        assert_eq!(inbox["total"], self.total + u64::from(published.is_some()));
+        assert_eq!(inbox["checked"], "open-and-tail");
         assert_eq!(inbox["unacked"], self.pending.len());
         assert_eq!(records.len(), self.pending.len());
         let last = self.pending.len() - 1;
@@ -192,7 +198,12 @@ impl Fixture {
         self.check_inbox(&self.list().1, Some(&answer));
 
         // Restore the exact starting record and ack counts outside the timer.
-        fs::remove_file(self.paths.record(self.total + 1)).unwrap();
+        fs::remove_file(self.paths.open_record(self.total + 1)).unwrap();
+        fs::rename(
+            self.paths.settled_record(self.total),
+            self.paths.open_record(self.total),
+        )
+        .unwrap();
         fs::remove_file(self.paths.ack(probe)).unwrap();
 
         [list, wait, send, ack, status]

@@ -333,7 +333,11 @@ mod tests {
             body: "PRIVATE-MARKER-7f49".into(),
             reply_to: vec![],
         };
-        fsx::write_new(&paths.record(seq), &serde_json::to_vec(&record).unwrap()).unwrap();
+        fsx::write_new(
+            &paths.open_record(seq),
+            &serde_json::to_vec(&record).unwrap(),
+        )
+        .unwrap();
     }
     fn render(feed: &Feed, nodes: &[Node], milliseconds: u64) -> ratatui::buffer::Buffer {
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
@@ -599,7 +603,9 @@ mod tests {
             at: time::format_utc(UNIX_EPOCH),
         };
         fsx::write_new(&paths.ack("m2"), &serde_json::to_vec(&ack).unwrap()).unwrap();
-        send(&paths, 3, "external:\x1b[31m", "demo/beta-abcd");
+        let settled = paths.settled_record(2);
+        std::fs::create_dir_all(settled.parent().unwrap()).unwrap();
+        std::fs::rename(paths.open_record(2), settled).unwrap();
         let feed = Feed::open(paths).unwrap();
         let nodes = route_nodes(&feed);
         assert!(!feed.moving(Duration::ZERO));
@@ -772,7 +778,11 @@ mod tests {
             body: "PRIVATE-MARKER-7f49".into(),
             reply_to: vec![],
         };
-        fsx::write_new(&paths.record(2), &serde_json::to_vec(&record).unwrap()).unwrap();
+        fsx::write_new(
+            &paths.settled_record(2),
+            &serde_json::to_vec(&record).unwrap(),
+        )
+        .unwrap();
         feed.poll(Duration::ZERO).unwrap();
         let buffer = render(&feed, &nodes, 9000);
         for label in labels {
@@ -803,7 +813,7 @@ mod tests {
             body: "PRIVATE-MARKER-7f49".into(),
             reply_to: vec![],
         };
-        fsx::write_new(&paths.record(1), &serde_json::to_vec(&r).unwrap()).unwrap();
+        fsx::write_new(&paths.open_record(1), &serde_json::to_vec(&r).unwrap()).unwrap();
         feed.poll(Duration::ZERO).unwrap();
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
         let rows = vec![layout::tests::row("demo", "lead-abcd", None)];

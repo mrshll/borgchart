@@ -239,7 +239,7 @@ pub fn open_work(state: &StateDir) -> Result<OpenWork, String> {
         Err(f) if f.code == Code::NotConfigured => return Ok(OpenWork::default()),
         Err(f) => return Err(f.message),
     };
-    let snap = store::snapshot(&bus).map_err(|f| f.message)?;
+    let snap = store::open_view(&bus).map_err(|f| f.message)?;
     if !snap.healthy() {
         return Err(format!("team `{}`'s messages are incomplete", bus.instance));
     }
@@ -250,16 +250,12 @@ pub fn open_work(state: &StateDir) -> Result<OpenWork, String> {
 /// The snapshot's caller holds the publication lock while deleting a member.
 pub(crate) fn unacked_work(
     bus: &crate::bus::store::Bus,
-    snap: &crate::bus::store::Snapshot,
+    snap: &crate::bus::store::OpenView,
     only: Option<&str>,
     ignore_sender: Option<&str>,
 ) -> OpenWork {
     let mut work = OpenWork::default();
-    for r in snap
-        .records
-        .values()
-        .filter(|r| r.ack_required && !snap.is_acked(r.seq))
-    {
+    for r in snap.pending() {
         if only.is_none() && !bus.instance.contains('/') && r.to.starts_with("external:") {
             work.items.push(format!("unread {} to {}", r.id, r.to));
             continue;

@@ -70,7 +70,7 @@ pub enum MsgCommand {
         /// Acknowledge as this outside caller (default: owner without team context).
         #[arg(long)]
         external: Option<String>,
-        /// Print each ID's outcome (`acked` or `already`) as JSON.
+        /// Print each ID's outcome and any warning as JSON.
         #[arg(long)]
         json: bool,
     },
@@ -124,6 +124,7 @@ pub struct InboxArgs {
 pub(crate) struct Output {
     pub(crate) json: Value,
     pub(crate) text: String,
+    code: Code,
 }
 
 pub(crate) fn finish(json: bool, result: Result<Output, Failure>) -> ExitCode {
@@ -134,7 +135,7 @@ pub(crate) fn finish(json: bool, result: Result<Output, Failure>) -> ExitCode {
             } else {
                 print!("{}", out.text);
             }
-            ExitCode::SUCCESS
+            ExitCode::from(out.code.exit())
         }
         Err(f) => {
             if json {
@@ -207,15 +208,28 @@ pub fn msg(instance: Option<&str>, command: MsgCommand, started: Instant) -> Exi
                 }
                 Err(error) => {
                     if json {
-                        let outcome = match error.code() {
-                            2 => "usage",
-                            3 => "not-alive",
-                            4 => "blocked",
-                            _ => "refused",
+                        let outcome = match &error {
+                            runtime::SendError::Committed {
+                                durability_uncertain: true,
+                                ..
+                            } => "uncertain",
+                            _ => match error.code() {
+                                2 => "usage",
+                                3 => "not-alive",
+                                4 => "blocked",
+                                _ => "refused",
+                            },
                         };
                         let mut value = serde_json::json!({"ok": false, "code": error.code(), "outcome": outcome, "message": error.message()});
-                        if let runtime::SendError::Committed { id, delivery, .. } = &error {
+                        if let runtime::SendError::Committed {
+                            id,
+                            store,
+                            delivery,
+                            ..
+                        } = &error
+                        {
                             value["id"] = id.clone().into();
+                            value["store"] = store.clone().into();
                             value["delivery"] = (*delivery).into();
                             value["reason"] = error.message().into();
                         }
@@ -225,8 +239,11 @@ pub fn msg(instance: Option<&str>, command: MsgCommand, started: Instant) -> Exi
                             "brg: {}{}",
                             error.message(),
                             match &error {
-                                runtime::SendError::Committed { id, .. } =>
-                                    format!(" (committed {id})"),
+                                runtime::SendError::Committed {
+                                    id,
+                                    durability_uncertain: false,
+                                    ..
+                                } => format!(" (committed {id})"),
                                 _ => String::new(),
                             }
                         );
@@ -247,20 +264,16 @@ pub fn msg(instance: Option<&str>, command: MsgCommand, started: Instant) -> Exi
             json,
             (|| {
                 let bus = open_bus(instance)?;
-                if parse_record_id(&id).is_none() {
-                    return Err(Failure::new(
-                        Code::Usage,
-                        format!("`{id}` is not a record ID"),
-                    ));
-                }
-                let snap = store::snapshot(&bus)?;
-                let rec = snap
-                    .get(&id)
+                let seq = parse_record_id(&id).ok_or_else(|| {
+                    Failure::new(Code::Usage, format!("`{id}` is not a record ID"))
+                })?;
+                let point = store::lookup(&bus.paths, seq)?
                     .ok_or_else(|| Failure::new(Code::NotFound, format!("no record `{id}`")))?;
-                let acked = snap.is_acked(rec.seq);
+                let acked = point.ack.is_some();
                 Ok(Output {
-                    json: ok_json("ok", json!({"record": store::full(rec, acked)})),
-                    text: render(rec, acked, true),
+                    json: ok_json("ok", json!({"record": store::full(&point.record, acked)})),
+                    text: render(&point.record, acked, true),
+                    code: Code::Ok,
                 })
             })(),
         ),
@@ -274,16 +287,31 @@ pub fn msg(instance: Option<&str>, command: MsgCommand, started: Instant) -> Exi
                 let caller = context::caller(external.as_deref())?;
                 let bus = open_bus(instance)?;
                 let results = store::ack(&bus, &caller, &ids)?;
-                Ok(Output {
-                    json: ok_json(
-                        "ok",
-                        json!({"acked": results.iter().map(|(id, o)| json!({"id": id, "outcome": o.as_str()})).collect::<Vec<_>>()}),
-                    ),
-                    text: results
-                        .iter()
-                        .map(|(id, o)| format!("{id}: {}\n", o.as_str()))
-                        .collect(),
-                })
+                let mut text: String = results
+                    .outcomes
+                    .iter()
+                    .map(|(id, o)| format!("{id}: {}\n", o.as_str()))
+                    .collect();
+                let mut data = json!({"acked": results.outcomes.iter().map(|(id, o)| json!({"id": id, "outcome": o.as_str()})).collect::<Vec<_>>()});
+                if let Some(warning) = results.warning {
+                    text.push_str(&format!("warning: {warning}\n"));
+                    data["warning"] = warning.into();
+                }
+                let uncertain = results
+                    .outcomes
+                    .last()
+                    .filter(|(_, outcome)| *outcome == store::AckOutcome::Uncertain);
+                let (code, json) = if let Some((id, _)) = uncertain {
+                    data["ok"] = false.into();
+                    data["code"] = Code::Error.exit().into();
+                    data["outcome"] = "uncertain".into();
+                    data["id"] = id.clone().into();
+                    data["store"] = bus.instance.split('/').next().expect("tree ID").into();
+                    (Code::Error, data)
+                } else {
+                    (Code::Ok, ok_json("ok", data))
+                };
+                Ok(Output { json, text, code })
             })(),
         ),
     }
@@ -320,31 +348,30 @@ fn target(bus: &Bus, who: &Who) -> Result<Target, Failure> {
     }
 }
 
-fn inbox_output(t: &Target, page: &Inbox, snap: &store::Snapshot, full: bool) -> Output {
+fn inbox_output(t: &Target, page: &Inbox, view: &store::OpenView, full: bool) -> Output {
     let records: Vec<Value> = page
         .records
         .iter()
         .map(|r| {
-            let acked = snap.is_acked(r.seq);
             if full {
-                store::full(r, acked)
+                store::full(r, false)
             } else {
-                store::header(r, acked)
+                store::header(r, false)
             }
         })
         .collect();
     let mut text = String::new();
-    if !snap.healthy() {
+    if !view.healthy() {
         text.push_str(
             "warning: the store is incomplete; `brg msg integrity-check` lists the problems\n",
         );
     }
     for r in &page.records {
-        text.push_str(&render(r, snap.is_acked(r.seq), full));
+        text.push_str(&render(r, false, full));
     }
     text.push_str(&format!(
-        "{} unacknowledged of {} for {}\n",
-        page.unacked, page.total, t.recipient,
+        "{} unacknowledged for {} (checked open messages and numbering tail)\n",
+        page.unacked, t.recipient,
     ));
     Output {
         json: ok_json(
@@ -353,11 +380,12 @@ fn inbox_output(t: &Target, page: &Inbox, snap: &store::Snapshot, full: bool) ->
                 "recipient": t.recipient.to_string(),
                 "records": records,
                 "unacked": page.unacked,
-                "total": page.total,
-                "store": if snap.healthy() { "ok" } else { "incomplete" },
+                "checked": "open-and-tail",
+                "store": if view.healthy() { "ok" } else { "incomplete" },
             }),
         ),
         text,
+        code: Code::Ok,
     }
 }
 
@@ -401,9 +429,9 @@ fn list(instance: Option<&str>, args: InboxArgs) -> ExitCode {
             if matches!(caller, Caller::Member { .. }) {
                 store::actor_for(&bus, &caller)?;
             }
-            let snap = match store::wait_snapshot(&bus, Instant::now() + Duration::from_secs(1))? {
-                store::WaitSnapshot::Ready(snap) => snap,
-                store::WaitSnapshot::TimedOut => {
+            let snap = match store::wait_open(&bus, Instant::now() + Duration::from_secs(1))? {
+                store::WaitOpen::Ready(snap) => snap,
+                store::WaitOpen::TimedOut => {
                     return Err(Failure::new(
                         Code::Timeout,
                         "message store is busy; try the inbox again",

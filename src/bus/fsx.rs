@@ -40,6 +40,12 @@ pub enum Written {
     Exists,
 }
 
+pub(super) enum Publication {
+    Created,
+    Exists,
+    Uncertain(io::Error),
+}
+
 /// Create `dir` and any missing ancestors, each with mode 0700, syncing the
 /// directory that holds each new entry so the new names survive a crash.
 /// Existing directories are left as they are.
@@ -62,6 +68,14 @@ pub fn create_private_dirs(dir: &Path) -> io::Result<()> {
 /// Write `contents` to `path` (mode 0600) only if `path` does not exist yet.
 /// Missing parent directories are created as by [`create_private_dirs`].
 pub fn write_new(path: &Path, contents: &[u8]) -> io::Result<Written> {
+    match publish_new(path, contents)? {
+        Publication::Created => Ok(Written::Created),
+        Publication::Exists => Ok(Written::Exists),
+        Publication::Uncertain(error) => Err(error),
+    }
+}
+
+pub(super) fn publish_new(path: &Path, contents: &[u8]) -> io::Result<Publication> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("path has no parent directory"))?;
@@ -76,17 +90,28 @@ pub fn write_new(path: &Path, contents: &[u8]) -> io::Result<Written> {
         file.write_all(contents)?;
         file.sync_all()?;
         match fs::hard_link(&tmp, path) {
-            Ok(()) => Ok(Written::Created),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(Written::Exists),
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
             Err(e) => Err(e),
         }
     })();
     let _ = fs::remove_file(&tmp);
-    let written = result?;
-    if written == Written::Created {
-        sync_dir(parent)?;
+    match result? {
+        true => {
+            #[cfg(feature = "test-support")]
+            if std::env::var_os("BORGCHART_TEST_PUBLISH_SYNC_ERROR").as_deref() == path.file_name()
+            {
+                return Ok(Publication::Uncertain(io::Error::other(
+                    "test directory sync failure",
+                )));
+            }
+            Ok(match sync_dir(parent) {
+                Ok(()) => Publication::Created,
+                Err(error) => Publication::Uncertain(error),
+            })
+        }
+        false => Ok(Publication::Exists),
     }
-    Ok(written)
 }
 
 /// Replace `path` atomically with `contents` (mode 0600), using a unique
