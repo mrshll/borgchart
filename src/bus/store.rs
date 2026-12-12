@@ -358,7 +358,7 @@ fn recheck_authority(bus: &Bus, caller: &Caller) -> Result<(), Failure> {
 /// mid-publication. Opens the lock read-only and
 /// creates nothing: with no lock file there is no store to read yet.
 fn read_lock(paths: &StorePaths) -> Result<Option<fs::File>, Failure> {
-    match read_lock_until(paths, None)? {
+    match read_lock_until(paths, None, || true)? {
         ReadLock::Held(f) => Ok(Some(f)),
         ReadLock::NoStore => Ok(None),
         ReadLock::TimedOut => Err(Failure::new(Code::Error, "cannot lock messages/lock")),
@@ -375,7 +375,11 @@ enum ReadLock {
 
 /// [`read_lock`], giving up at `deadline` (if any) instead of waiting for a
 /// writer indefinitely.
-fn read_lock_until(paths: &StorePaths, deadline: Option<Instant>) -> Result<ReadLock, Failure> {
+fn read_lock_until(
+    paths: &StorePaths,
+    deadline: Option<Instant>,
+    active: impl Fn() -> bool,
+) -> Result<ReadLock, Failure> {
     let Some(file) = existing_lock(paths)? else {
         return Ok(ReadLock::NoStore);
     };
@@ -384,10 +388,18 @@ fn read_lock_until(paths: &StorePaths, deadline: Option<Instant>) -> Result<Read
             .map_err(|e| Failure::io("cannot lock messages/lock", e))?;
         return Ok(ReadLock::Held(file));
     };
+    #[cfg(feature = "test-support")]
+    let mut waiting = std::env::var_os("BORGCHART_TEST_READ_LOCK_WAITING");
     loop {
+        check_read(active())?;
         match file.try_lock_shared() {
             Ok(()) => return Ok(ReadLock::Held(file)),
             Err(fs::TryLockError::WouldBlock) => {
+                #[cfg(feature = "test-support")]
+                if let Some(path) = waiting.take() {
+                    fs::write(path, b"")
+                        .map_err(|e| Failure::io("cannot signal the test read lock", e))?;
+                }
                 let now = Instant::now();
                 if now >= deadline {
                     return Ok(ReadLock::TimedOut);
@@ -398,6 +410,14 @@ fn read_lock_until(paths: &StorePaths, deadline: Option<Instant>) -> Result<Read
                 return Err(Failure::io("cannot lock messages/lock", e));
             }
         }
+    }
+}
+
+fn check_read(active: bool) -> Result<(), Failure> {
+    if active {
+        Ok(())
+    } else {
+        Err(Failure::new(Code::Error, "message read cancelled"))
     }
 }
 
@@ -426,7 +446,7 @@ pub enum WaitOpen {
 }
 
 pub fn wait_open(bus: &Bus, deadline: Instant) -> Result<WaitOpen, Failure> {
-    wait_observation(bus, deadline, false).map(|(open, _)| open)
+    wait_observation(bus, deadline, false, || true).map(|(open, _)| open)
 }
 
 /// Observe counts and optionally console history under the same shared lock.
@@ -434,13 +454,17 @@ pub(crate) fn wait_observation(
     bus: &Bus,
     deadline: Instant,
     retain_history: bool,
+    active: impl Fn() -> bool,
 ) -> Result<(WaitOpen, Option<Snapshot>), Failure> {
-    let _lock = match read_lock_until(&bus.paths, Some(deadline))? {
+    check_read(active())?;
+    let _lock = match read_lock_until(&bus.paths, Some(deadline), &active)? {
         ReadLock::TimedOut => return Ok((WaitOpen::TimedOut, None)),
         ReadLock::NoStore => None,
         ReadLock::Held(f) => Some(f),
     };
+    check_read(active())?;
     let open = scan_open(&bus.paths);
+    check_read(active())?;
     let history = (retain_history && open.healthy())
         .then(|| audit::audit(&bus.paths))
         .filter(Snapshot::healthy);
@@ -468,11 +492,21 @@ pub enum WaitSnapshot {
 
 /// The owner console still observes the whole store.
 pub fn wait_snapshot(bus: &Bus, deadline: Instant) -> Result<WaitSnapshot, Failure> {
-    let _lock = match read_lock_until(&bus.paths, Some(deadline))? {
+    wait_snapshot_with(bus, deadline, || true)
+}
+
+pub(crate) fn wait_snapshot_with(
+    bus: &Bus,
+    deadline: Instant,
+    active: impl Fn() -> bool,
+) -> Result<WaitSnapshot, Failure> {
+    check_read(active())?;
+    let _lock = match read_lock_until(&bus.paths, Some(deadline), &active)? {
         ReadLock::TimedOut => return Ok(WaitSnapshot::TimedOut),
         ReadLock::NoStore => None,
         ReadLock::Held(f) => Some(f),
     };
+    check_read(active())?;
     Ok(WaitSnapshot::Ready(audit::audit(&bus.paths)))
 }
 
@@ -515,7 +549,7 @@ pub fn lookup(paths: &StorePaths, seq: u64) -> Result<Option<Located>, Failure> 
 pub(crate) fn delivery_acknowledged(paths: &StorePaths, id: &str) -> Result<bool, Failure> {
     let seq = parse_record_id(id)
         .ok_or_else(|| Failure::new(Code::Invalid, "invalid delivery record ID"))?;
-    let _lock = match read_lock_until(paths, Some(Instant::now()))? {
+    let _lock = match read_lock_until(paths, Some(Instant::now()), || true)? {
         ReadLock::TimedOut => return Err(Failure::new(Code::Timeout, "messages are busy")),
         ReadLock::Held(lock) => Some(lock),
         ReadLock::NoStore => None,
@@ -955,7 +989,7 @@ pub(crate) fn ack_of(paths: &StorePaths, id: &str, to: &str) -> Result<Option<Ac
 
 /// Follow an immutable publication. A busy writer is tried on the next poll.
 pub(crate) fn next_record(paths: &StorePaths, seq: u64) -> Result<Option<Record>, Failure> {
-    let _lock = match read_lock_until(paths, Some(Instant::now()))? {
+    let _lock = match read_lock_until(paths, Some(Instant::now()), || true)? {
         ReadLock::TimedOut => return Ok(None),
         ReadLock::Held(lock) => Some(lock),
         ReadLock::NoStore => None,

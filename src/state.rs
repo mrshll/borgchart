@@ -353,19 +353,23 @@ impl BlockSnapshot {
         state: &StateDir,
         start: &lifecycle::Incarnation,
         blocked: bool,
+        active: impl Fn() -> bool,
     ) -> Option<String> {
-        if !blocked && self.before.is_none() {
+        if !active() || (!blocked && self.before.is_none()) {
             return None;
         }
         let latest = read_block_file(&self.path).ok()?;
         if blocked && let Some(since) = block_since(latest.as_ref(), &start.incarnation) {
             return Some(since);
         }
-        if !self.matches(latest.as_ref()) {
+        if !self.matches(latest.as_ref()) || !active() {
             return None;
         }
 
         let _lock = lifecycle::try_observe(state)?;
+        if !active() {
+            return None;
+        }
         // Delete unregisters a team before removing its directory. A member
         // delete can also leave files behind after persisting its tombstone.
         if !registry::load().ok()?.instances.contains_key(&state.id) {
@@ -387,7 +391,7 @@ impl BlockSnapshot {
         if blocked && let Some(since) = block_since(latest.as_ref(), &start.incarnation) {
             return Some(since);
         }
-        if !self.matches(latest.as_ref()) {
+        if !self.matches(latest.as_ref()) || !active() {
             return None;
         }
         if !blocked {

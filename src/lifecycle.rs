@@ -15,6 +15,7 @@ use crate::bus::layout::StorePaths;
 use crate::bus::time::utc_now;
 use crate::config_snapshot::hex;
 use crate::state::{self, Meta, StateDir};
+use crate::tmux::StatusRead;
 use serde::{Deserialize, Serialize};
 
 /// A member's current incarnation: `members/<member>/incarnation.json`.
@@ -407,26 +408,24 @@ impl Server {
     /// (not running, not reachable from here, or tmux missing); that is not
     /// evidence that anything stopped.
     pub fn panes(&self) -> Result<Vec<PaneRow>, String> {
-        self.read_panes(false)
+        self.read_panes(&StatusRead::default(), false)
     }
 
     /// Conversion needs to account for every pane before changing the store.
     pub(crate) fn strict_panes(&self) -> Result<Vec<PaneRow>, String> {
-        self.read_panes(true)
+        self.read_panes(&StatusRead::default(), true)
     }
 
-    fn read_panes(&self, strict: bool) -> Result<Vec<PaneRow>, String> {
-        let out = self
-            .command()
-            .args([
+    fn read_panes(&self, read: &StatusRead<'_>, strict: bool) -> Result<Vec<PaneRow>, String> {
+        let out = read
+            .output(self.command().args([
                 "list-panes",
                 "-a",
                 "-F",
                 // `|` rather than a tab: without a UTF-8 locale tmux
                 // replaces tabs in its output. No field can contain `|`.
                 "#{session_name}|#{window_name}|#{pane_id}|#{pane_pid}|#{pane_dead}|#{window_id}",
-            ])
-            .output()
+            ]))
             .map_err(|e| format!("cannot start tmux: {e}"))?;
         if !out.status.success() {
             return Err(format!(
@@ -565,9 +564,13 @@ fn pane_in(rows: &[PaneRow], pane_id: &str, pane_pid: u32) -> Liveness {
 /// hidden, or no tmux here) is `Unknown`, unless the pane's own process has
 /// exited: then the pane no longer runs it, as when a listing shows it dead.
 pub fn pane_liveness(pane: &PaneIdentity) -> Liveness {
-    match Server::from_recorded(&pane.socket).panes() {
+    pane_liveness_with(pane, &StatusRead::default())
+}
+
+fn pane_liveness_with(pane: &PaneIdentity, read: &StatusRead<'_>) -> Liveness {
+    match Server::from_recorded(&pane.socket).read_panes(read, false) {
         Ok(rows) => pane_in(&rows, &pane.pane_id, pane.pane_pid),
-        Err(_) if process_exited(pane.pane_pid) => Liveness::Gone,
+        Err(_) if process_exited_with(pane.pane_pid, read) => Liveness::Gone,
         Err(_) => Liveness::Unknown,
     }
 }
@@ -576,16 +579,20 @@ pub fn pane_liveness(pane: &PaneIdentity) -> Liveness {
 /// not `pid`. Any process with that ID (even a reused one) is not proof, and
 /// neither is a `ps` that can't run or doesn't list this process.
 pub(crate) fn process_exited(pid: u32) -> bool {
+    process_exited_with(pid, &StatusRead::default())
+}
+
+fn process_exited_with(pid: u32, read: &StatusRead<'_>) -> bool {
     let me = std::process::id();
     if pid == 0 || pid == me {
         return false;
     }
-    let Ok(out) = Command::new("ps")
-        .args(["-o", "pid=", "-p", &format!("{me},{pid}")])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-    else {
+    let Ok(out) = read.output(
+        Command::new("ps")
+            .args(["-o", "pid=", "-p", &format!("{me},{pid}")])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null()),
+    ) else {
         return false;
     };
     let listed: Vec<u32> = String::from_utf8_lossy(&out.stdout)
@@ -597,8 +604,20 @@ pub(crate) fn process_exited(pid: u32) -> bool {
 
 /// Whether `member`'s incarnation `incarnation` may still be running.
 pub fn liveness(state: &StateDir, member: &str, incarnation: &str) -> Liveness {
+    status_liveness(state, member, incarnation, &StatusRead::default())
+}
+
+pub(crate) fn status_liveness(
+    state: &StateDir,
+    member: &str,
+    incarnation: &str,
+    read: &StatusRead<'_>,
+) -> Liveness {
     liveness_with(state, member, incarnation, |inc| {
-        let live = inc.pane.as_ref().map_or(Liveness::Unknown, pane_liveness);
+        let live = inc
+            .pane
+            .as_ref()
+            .map_or(Liveness::Unknown, |pane| pane_liveness_with(pane, read));
         if live == Liveness::Unknown && previous_boot(inc) {
             Liveness::Gone
         } else {

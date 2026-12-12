@@ -1458,3 +1458,6 @@ fn only_top_level_root_help_explains_how_to_reach_the_owner() {
 
 #[path = "owner_console/reviews.rs"]
 mod reviews;
+
+#[path = "owner_console/refresh.rs"]
+mod refresh;

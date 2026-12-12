@@ -31,7 +31,7 @@ use crate::state::{
     self, MemberMeta, Meta, PluginMeta, StateDir, shell_quote, write_private, write_script,
 };
 use crate::team::{Posture, Vendor};
-use crate::tmux::{self, Tmux, target};
+use crate::tmux::{self, StatusRead, Tmux, target};
 use crate::tree;
 use crate::validate::{Validated, validate};
 
@@ -4388,7 +4388,7 @@ pub(crate) fn validated(inst: &Instance) -> Result<Validated, String> {
 
 /// One snapshot of the team.
 pub fn status(inst: &Instance) -> Result<Vec<StatusRow>, String> {
-    status_with_messages(inst, false).0
+    status_with_messages(inst, false, &StatusRead::default()).0
 }
 
 /// A healthy message observation for the owner panes of the same refresh.
@@ -4414,7 +4414,11 @@ impl StatusMessages {
 pub(crate) fn status_with_messages(
     inst: &Instance,
     retain_messages: bool,
+    read: &StatusRead<'_>,
 ) -> (Result<Vec<StatusRow>, String>, Option<StatusMessages>) {
+    if let Err(error) = read.check() {
+        return (Err(error), None);
+    }
     let mut messages = None;
     let (counts, bus_note) = {
         match store::open(&inst.state).and_then(|bus| {
@@ -4422,7 +4426,8 @@ pub(crate) fn status_with_messages(
             let identity = retain_messages
                 .then(|| std::fs::File::open(bus.paths.identity()).ok())
                 .flatten();
-            let (open, history) = store::wait_observation(&bus, deadline, identity.is_some())?;
+            let (open, history) =
+                store::wait_observation(&bus, deadline, identity.is_some(), || read.active())?;
             let snap = match open {
                 store::WaitOpen::Ready(snap) => snap,
                 store::WaitOpen::TimedOut => {
@@ -4471,6 +4476,7 @@ pub(crate) fn status_with_messages(
         counts.as_ref(),
         bus_note.as_deref(),
         &crate::watcher::methods::load(),
+        read,
     );
     (rows, messages)
 }
@@ -4528,12 +4534,15 @@ fn status_with_counts(
     counts: Option<&std::collections::BTreeMap<String, store::Progress>>,
     bus_note: Option<&str>,
     wake_rules: &Result<crate::watcher::methods::WakeRules, String>,
+    read: &StatusRead<'_>,
 ) -> Result<Vec<StatusRow>, String> {
+    read.check()?;
     let v = validated(inst)?;
     let state = &inst.state;
     let session = state.session();
     let tmux = tmux_for(state);
-    let windows = tmux.windows(&session);
+    let windows = tmux.status_windows(&session, read);
+    read.check()?;
     let meta = state::read_meta(state).ok().flatten().unwrap_or_default();
     let nodes = member_nodes(inst, &v, |_| String::new());
     // The team runs while any member has a live window; one stopped on
@@ -4543,6 +4552,7 @@ fn status_with_counts(
         .any(|w| !w.dead && inst.record.members.contains_key(&w.name));
     let mut rows = Vec::new();
     for (i, _) in tree::order(&nodes) {
+        read.check()?;
         let id = &nodes[i].id;
         let Some(role) = inst.record.role_of(id) else {
             // A role with no member yet.
@@ -4641,7 +4651,7 @@ fn status_with_counts(
                 .as_ref()
                 .ok()
                 .and_then(|i| i.as_ref())
-                .map(|inc| lifecycle::liveness(state, id, &inc.incarnation)),
+                .map(|inc| lifecycle::status_liveness(state, id, &inc.incarnation, read)),
             restricted_access: posture == Posture::Locked,
             state: if ran { STOPPED } else { NOT_STARTED }.into(),
             unacked: counts.map(|all| all.get(&inst.at(id)).copied().unwrap_or_default().unread),
@@ -4666,6 +4676,7 @@ fn status_with_counts(
                 .worktree
                 .then(|| crate::worktree::path(&inst.at(id)).display().to_string()),
         };
+        read.check()?;
         if let Some(w) = window {
             if w.dead {
                 row.state = "exited".into();
@@ -4709,16 +4720,21 @@ fn status_with_counts(
                 let observed = observed_start
                     .and_then(|inc| inc.pane.as_ref())
                     .and_then(|pane| {
-                        tmux.with_socket(&pane.socket)
-                            .capture_with_title(&pane.pane_id, pane.pane_pid)
+                        tmux.with_socket(&pane.socket).capture_with_title(
+                            &pane.pane_id,
+                            pane.pane_pid,
+                            read,
+                        )
                     });
+                read.check()?;
                 let fallback_screen;
                 let (title, screen) = if let Some((title, screen)) = &observed {
                     (title, screen)
                 } else {
-                    fallback_screen = tmux.capture(&session, id);
+                    fallback_screen = tmux.status_capture(&session, id, read);
                     (&w.title, &fallback_screen)
                 };
+                read.check()?;
                 match vendor.map(rules::load) {
                     Some(Ok(rules)) => {
                         let reading = rules.read(title, screen);
@@ -4726,8 +4742,12 @@ fn status_with_counts(
                             && reading.state != State::Unknown
                             && let (Some(start), Some(before)) = (observed_start, before)
                         {
-                            row.blocked_since =
-                                before.observe(state, start, reading.state == State::Blocked);
+                            row.blocked_since = before.observe(
+                                state,
+                                start,
+                                reading.state == State::Blocked,
+                                || read.active(),
+                            );
                         }
                         row.state = reading.state.as_str().into();
                         row.rule = reading.rule;
@@ -4779,7 +4799,8 @@ fn status_with_counts(
                             .and_then(|i| i.as_ref())
                             .and_then(|i| i.pane.as_ref()),
                     )
-                    && let Some(snap) = crate::wake::snapshot(&tmux.with_socket(&pane.socket), pane)
+                    && let Some(snap) =
+                        crate::wake::snapshot_with(&tmux.with_socket(&pane.socket), pane, read)
                 {
                     match crate::composer::view(&snap.screen, Some(snap.geometry)) {
                         Err(reason) => {
@@ -4993,14 +5014,16 @@ fn status_with_counts(
             });
         }
         for (id, _) in copies {
+            read.check()?;
             let full_id = inst.at(id);
             let (copy, mut children, error) = match address::instance(&full_id).and_then(|copy| {
-                status_with_counts(&copy, counts, bus_note, wake_rules)
+                status_with_counts(&copy, counts, bus_note, wake_rules, read)
                     .map(|children| (copy, children))
             }) {
                 Ok((copy, children)) => (Some(copy), children, None),
                 Err(error) => (None, Vec::new(), Some(error)),
             };
+            read.check()?;
             let running = children
                 .iter()
                 .filter(|r| {

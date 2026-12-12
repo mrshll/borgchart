@@ -24,7 +24,7 @@ fn render(console: &mut Console, (width, height): (u16, u16), notice: &str) -> S
 
 fn publish(console: &mut Console, items: Vec<Review>, limited: bool) {
     complete_read(&mut console.reviews, items, limited);
-    console.refresh(Vec::new(), false, |_| unreachable!());
+    console.apply(local::Local::default());
 }
 
 fn show_confirmation(console: &mut Console, review: &Review) {
@@ -34,6 +34,17 @@ fn show_confirmation(console: &mut Console, review: &Review) {
         drawn_at: None,
         stale: false,
     }));
+}
+
+#[test]
+fn local_age_starts_at_two_intervals_and_ticks_from_the_display_time() {
+    let console = Console::default();
+    let threshold = console.displayed + 2 * REFRESH;
+    assert_eq!(console.stale_age(threshold - Duration::from_nanos(1)), None);
+    assert_eq!(console.stale_age(threshold), Some(4));
+    let later = threshold + Duration::from_millis(1900);
+    assert_eq!(console.stale_age(later), Some(5));
+    assert_eq!(console.next_age(later), threshold + Duration::from_secs(2));
 }
 
 #[test]
@@ -86,7 +97,8 @@ fn a_refreshed_head_keeps_the_selected_review_and_invalidates_its_confirmation()
         assert!(matches!(
             console.key(
                 KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE),
-                &mut notice
+                &mut notice,
+                || {}
             ),
             Input::Handled
         ));

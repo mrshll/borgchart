@@ -302,7 +302,9 @@ enum Command {
         /// and removes it from Needs you. On a GitHub review, o opens it in
         /// a browser and m opens the merge confirmation. There y requests a
         /// merge of the shown head, and n, Esc or q cancels. In Needs you and
-        /// Tree, r rereads local status and GitHub keeps its own refresh interval.
+        /// Tree, r rereads local status in the background. The header shows
+        /// the data's age after four seconds without a fresh read. GitHub
+        /// keeps its own refresh interval.
         /// Esc returns from Tree, Map or Activity to the selected need.
         /// Esc in the Needs list resets it. Esc or q backs out of details.
         /// Map counts teams and members that do not fit and plays up to eight

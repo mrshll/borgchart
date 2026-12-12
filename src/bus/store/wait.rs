@@ -37,7 +37,11 @@ fn wait_read_lock(
 ) -> Result<Option<fs::File>, Failure> {
     loop {
         check()?;
-        match read_lock_until(&bus.paths, Some(deadline.min(Instant::now() + POLL)))? {
+        match read_lock_until(
+            &bus.paths,
+            Some(deadline.min(Instant::now() + POLL)),
+            || true,
+        )? {
             ReadLock::NoStore => return Ok(None),
             ReadLock::Held(lock) => return Ok(Some(lock)),
             ReadLock::TimedOut if Instant::now() >= deadline => {

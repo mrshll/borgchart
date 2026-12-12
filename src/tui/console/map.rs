@@ -14,7 +14,7 @@ use crate::tree::Tone;
 use crate::tui::{Section, tone_style};
 
 use self::layout::Tree;
-use self::traffic::Traffic;
+use self::traffic::{Observations, Traffic};
 
 #[derive(Default)]
 pub(super) struct Map {
@@ -26,59 +26,97 @@ pub(super) struct Map {
     changed: bool,
 }
 
-impl Map {
+/// Topology and bounded message changes collected without layout or playback.
+#[derive(Default)]
+pub(super) struct Update {
+    trees: BTreeMap<String, Tree>,
+    observations: Observations,
+}
+
+impl Update {
     pub(super) fn prepare<'a>(&mut self, ids: impl Iterator<Item = &'a str> + Clone) {
-        let present: BTreeSet<_> = ids.clone().collect();
-        self.trees.retain(|id, _| present.contains(id.as_str()));
-        self.starts.retain(|_, id| present.contains(id.as_str()));
-        let mut occupied: BTreeSet<_> = self.trees.values().map(|tree| tree.order).collect();
-        let mut vacancy = 0;
-        for id in ids {
-            self.trees.entry(id.to_owned()).or_insert_with(|| {
-                while !occupied.insert(vacancy) {
-                    vacancy += 1;
-                }
-                Tree::new(vacancy)
-            });
-        }
-        self.changed = true;
+        prepare(&mut self.trees, ids);
     }
 
     pub(super) fn sync_section(&mut self, section: &Section) {
-        let id = &section.inst.id;
-        if let Some(tree) = self.trees.get_mut(id) {
-            tree.unavailable = section.unavailable;
-            if !tree.unavailable {
-                tree.sync(id, &section.rows);
-            }
-        }
-    }
-
-    #[cfg(test)]
-    pub(super) fn sync(&mut self, sections: &[Section]) {
-        self.prepare(sections.iter().map(|s| s.inst.id.as_str()));
-        for section in sections {
-            self.sync_section(section);
-        }
-        self.finish();
+        sync_section(&mut self.trees, section);
     }
 
     pub(super) fn observe(&mut self, id: &str, snapshot: &Snapshot, colour: bool) {
         if let Some(tree) = self.trees.get(id) {
-            self.traffic.observe(id, snapshot, colour, |from, to| {
+            self.observations.observe(id, snapshot, colour, |from, to| {
                 (!tree.unavailable)
                     .then(|| tree.extent(id, from, to))
                     .flatten()
             });
-            self.changed = true;
         }
+    }
+}
+
+fn prepare<'a>(trees: &mut BTreeMap<String, Tree>, ids: impl Iterator<Item = &'a str> + Clone) {
+    let present: BTreeSet<_> = ids.clone().collect();
+    trees.retain(|id, _| present.contains(id.as_str()));
+    let mut occupied: BTreeSet<_> = trees.values().map(|tree| tree.order).collect();
+    let mut vacancy = 0;
+    for id in ids {
+        trees.entry(id.to_owned()).or_insert_with(|| {
+            while !occupied.insert(vacancy) {
+                vacancy += 1;
+            }
+            Tree::new(vacancy)
+        });
+    }
+}
+
+fn sync_section(trees: &mut BTreeMap<String, Tree>, section: &Section) {
+    let id = &section.inst.id;
+    if let Some(tree) = trees.get_mut(id) {
+        tree.unavailable = section.unavailable;
+        if !tree.unavailable {
+            tree.sync(id, &section.rows);
+        }
+    }
+}
+
+impl Map {
+    pub(super) fn update(&self) -> Update {
+        Update {
+            trees: self.trees.clone(),
+            observations: self.traffic.observations(),
+        }
+    }
+
+    pub(super) fn apply(&mut self, update: Update) {
+        self.trees = update.trees;
+        self.starts.retain(|_, id| self.trees.contains_key(id));
+        self.traffic.apply(update.observations);
+        self.finish();
+        self.changed = true;
+    }
+
+    #[cfg(test)]
+    pub(super) fn sync(&mut self, sections: &[Section]) {
+        let mut update = self.update();
+        update.prepare(sections.iter().map(|s| s.inst.id.as_str()));
+        for section in sections {
+            update.sync_section(section);
+        }
+        self.apply(update);
+    }
+
+    #[cfg(test)]
+    pub(super) fn observe(&mut self, id: &str, snapshot: &Snapshot, colour: bool) {
+        let mut update = self.update();
+        update.observe(id, snapshot, colour);
+        self.traffic.apply(update.observations);
+        self.changed = true;
     }
 
     pub(super) fn toggle(&mut self, now: Instant) {
         self.traffic.toggle(now);
     }
 
-    pub(super) fn finish(&mut self) {
+    fn finish(&mut self) {
         self.traffic.retain(
             |id| self.trees.contains_key(id),
             |route| {

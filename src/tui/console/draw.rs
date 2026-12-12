@@ -104,6 +104,15 @@ impl Console {
                 tone_style(Tone::Team, colour),
             ),
         );
+        if let Some(age) = self.stale_age(Instant::now()) {
+            summary.spans.insert(
+                3,
+                Span::styled(
+                    format!("data {age}s old  "),
+                    tone_style(Tone::Faded, colour),
+                ),
+            );
+        }
         let hint = if !wide {
             match self.focus {
                 Pane::Needs => "[Needs you] │ Tree │ Map │ Activity",
@@ -645,11 +654,13 @@ mod tests {
         console.key(
             crossterm::event::KeyCode::BackTab.into(),
             &mut String::new(),
+            || {},
         );
         let activity = render(&mut terminal, &mut console);
         console.key(
             crossterm::event::KeyCode::BackTab.into(),
             &mut String::new(),
+            || {},
         );
         let map = render(&mut terminal, &mut console);
         assert_eq!(

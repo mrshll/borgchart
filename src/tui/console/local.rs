@@ -1,0 +1,213 @@
+//! Collection and scheduling for the outside console's local data.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant, SystemTime};
+
+use crate::address::{self, Instance};
+use crate::runtime;
+use crate::tmux::StatusRead;
+
+use super::{Activity, Console, Needs, Section, map};
+use crate::tui::REFRESH;
+
+const COMPLETION_POLL: Duration = Duration::from_millis(40);
+
+#[derive(Default)]
+pub(in crate::tui) struct Local {
+    pub(super) sections: Vec<Section>,
+    pub(super) needs: Needs,
+    pub(super) activity: Activity,
+    pub(super) map: map::Update,
+    pub(super) empty_note: Option<String>,
+}
+
+impl Local {
+    pub(super) fn collect(
+        one: Option<&Instance>,
+        colour: bool,
+        mut map: map::Update,
+        read: &StatusRead<'_>,
+    ) -> Result<Self, String> {
+        read.check()?;
+        let instances = address::every()?;
+        let empty_note = (one.is_none() && instances.is_empty()).then(address::known);
+        map.prepare(instances.iter().map(|inst| inst.id.as_str()));
+        let mut needs = Needs::default();
+        let mut activity = Activity::default();
+        let mut sections = Vec::new();
+        for inst in instances {
+            read.check()?;
+            let (rows, messages) = runtime::status_with_messages(&inst, true, read);
+            read.check()?;
+            let section = Section::from_status(inst, rows, false);
+            map.sync_section(&section);
+            read.check()?;
+            needs.read_inbox(
+                &section.inst,
+                messages,
+                &mut activity,
+                |snapshot| map.observe(&section.inst.id, snapshot, colour),
+                read,
+            );
+            sections.push(section);
+        }
+        needs.add_blocks(&sections, SystemTime::now());
+        needs.sort();
+        read.check()?;
+        if let Some(inst) = one {
+            // The other panes always cover all trees, even for a named child.
+            let section = if let Some(index) = sections.iter().position(|s| s.inst.id == inst.id) {
+                sections.swap_remove(index)
+            } else {
+                let root = inst.id.split('/').next().unwrap_or(&inst.id);
+                sections
+                    .iter()
+                    .find(|s| s.inst.id == root)
+                    .and_then(|section| child_section(section, inst))
+                    .unwrap_or_else(|| {
+                        let (rows, _) = runtime::status_with_messages(inst, false, read);
+                        Section::from_status(inst.clone(), rows, false)
+                    })
+            };
+            sections = vec![section];
+        }
+        read.check()?;
+        Ok(Self {
+            sections,
+            needs,
+            activity,
+            map,
+            empty_note,
+        })
+    }
+}
+
+struct Pending {
+    cancelled: Arc<AtomicBool>,
+    // The handle also owns the single result slot until the terminal takes it.
+    result: JoinHandle<Result<Local, String>>,
+}
+
+pub(in crate::tui) struct Refresh {
+    pending: Option<Pending>,
+    due: Instant,
+    requested: bool,
+}
+
+impl Refresh {
+    pub(in crate::tui) fn new() -> Self {
+        Self {
+            pending: None,
+            due: Instant::now() + REFRESH,
+            requested: false,
+        }
+    }
+
+    pub(in crate::tui) fn request(&mut self) {
+        if self.pending.is_some() {
+            self.requested = true;
+        } else {
+            self.due = Instant::now();
+        }
+    }
+
+    pub(in crate::tui) fn stop(&mut self) {
+        self.requested = false;
+        if let Some(pending) = self.pending.take() {
+            pending.cancelled.store(true, Ordering::Relaxed);
+            let _ = pending.result.join();
+        }
+    }
+
+    pub(in crate::tui) fn take_ready(&mut self) -> Option<Local> {
+        let ready = self
+            .pending
+            .take_if(|pending| pending.result.is_finished())?;
+        let result = ready.result.join();
+        self.due = Instant::now()
+            + if std::mem::take(&mut self.requested) {
+                Duration::ZERO
+            } else {
+                REFRESH
+            };
+        result.ok()?.ok()
+    }
+
+    pub(in crate::tui) fn start_due(
+        &mut self,
+        owner: &Console,
+        one: Option<&Instance>,
+        colour: bool,
+    ) {
+        if self.pending.is_some() || Instant::now() < self.due {
+            return;
+        }
+        let one = one.cloned();
+        let map = owner.map.update();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let worker = Arc::clone(&cancelled);
+        match thread::Builder::new().spawn(move || {
+            Local::collect(one.as_ref(), colour, map, &StatusRead::background(&worker))
+        }) {
+            Ok(result) => self.pending = Some(Pending { cancelled, result }),
+            Err(_) => self.due = Instant::now() + REFRESH,
+        }
+    }
+
+    pub(in crate::tui) fn timeout(&self) -> Duration {
+        if self.pending.is_some() {
+            COMPLETION_POLL
+        } else {
+            self.due.saturating_duration_since(Instant::now())
+        }
+    }
+}
+
+impl Drop for Refresh {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn child_section(root: &Section, inst: &Instance) -> Option<Section> {
+    let team = root
+        .rows
+        .iter()
+        .find(|row| row.kind == "team" && row.instance == inst.id)?;
+    if team.state == "unreadable" {
+        let error = team.detail.as_deref()?;
+        return Some(Section::new(
+            inst.clone(),
+            format!("{}: {error}", inst.id),
+            Vec::new(),
+            false,
+        ));
+    }
+    // Both scopes share the same message snapshot when both can open it.
+    // An unstarted child or damaged start metadata needs its own status note.
+    crate::bus::store::open(&root.inst.state).ok()?;
+    crate::bus::store::open(&inst.state).ok()?;
+    let descendant = format!("{}/", inst.id);
+    let rows = root
+        .rows
+        .iter()
+        .filter(|row| {
+            (row.instance == inst.id && row.kind != "team") || row.instance.starts_with(&descendant)
+        })
+        .cloned()
+        .map(|mut row| {
+            if row.instance == inst.id && row.parent.as_deref() == Some(&inst.id) {
+                row.parent = None;
+            }
+            row
+        })
+        .collect();
+    Some(Section::new(
+        inst.clone(),
+        runtime::header_as(inst, true),
+        rows,
+        false,
+    ))
+}

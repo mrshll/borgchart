@@ -9,6 +9,7 @@ use crate::bus::record::{Draft, Recipient, Record};
 use crate::bus::store::{self, Bus, Snapshot, WaitSnapshot};
 use crate::bus::time::parse_utc;
 use crate::runtime::{self, SendError, SendOutcome, StatusMessages, StatusRow};
+use crate::tmux::StatusRead;
 
 use super::{Section, activity::Activity, reviews::Review};
 
@@ -148,8 +149,9 @@ impl Needs {
         observed: Option<StatusMessages>,
         activity: &mut Activity,
         observe: impl FnOnce(&Snapshot),
+        read: &StatusRead<'_>,
     ) {
-        match inbox(inst, observed, activity, observe) {
+        match inbox(inst, observed, activity, observe, read) {
             Ok(Some((records, complete))) => {
                 self.items.extend(records.into_iter().map(|record| {
                     Need::Message(Message {
@@ -166,23 +168,35 @@ impl Needs {
         }
     }
 
-    pub(super) fn finish(&mut self, sections: &[Section], now: SystemTime) {
+    pub(super) fn add_blocks(&mut self, sections: &[Section], now: SystemTime) {
         self.items.extend(
             sections
                 .iter()
                 .flat_map(|s| &s.rows)
                 .filter_map(|row| Blocked::observed(row, now).map(Need::Blocked)),
         );
+    }
+
+    pub(super) fn sort(&mut self) {
         // Per-store order is already by sequence. Keep it for equal timestamps.
         self.items.sort_by_cached_key(|need| {
             let since = need.since();
             (since.is_none(), since)
         });
     }
+
+    pub(super) fn add_review(&mut self, review: &Review) {
+        // Keep locally collected needs ahead of reviews at the same time.
+        let index = self
+            .items
+            .partition_point(|need| need.since().is_some_and(|since| since <= review.since));
+        self.items
+            .insert(index, Need::Review(Box::new(review.clone())));
+    }
 }
 
-fn snapshot(bus: &Bus) -> Result<Snapshot, Failure> {
-    match store::wait_snapshot(bus, Instant::now())? {
+fn snapshot(bus: &Bus, read: &StatusRead<'_>) -> Result<Snapshot, Failure> {
+    match store::wait_snapshot_with(bus, Instant::now(), || read.active())? {
         WaitSnapshot::Ready(snap) => Ok(snap),
         WaitSnapshot::TimedOut => Err(Failure::new(Code::Timeout, "messages are busy")),
     }
@@ -195,6 +209,7 @@ fn inbox(
     observed: Option<StatusMessages>,
     activity: &mut Activity,
     observe: impl FnOnce(&Snapshot),
+    read: &StatusRead<'_>,
 ) -> Result<Option<(Vec<Record>, bool)>, Failure> {
     let bus = match store::open(&inst.state) {
         Ok(bus) => bus,
@@ -208,7 +223,7 @@ fn inbox(
         .filter(|snap| resolution_ids(snap, |author| root_author(&bus, author)).is_empty());
     let (snap, complete) = match observed {
         Some(snap) => (snap, true),
-        None => resolve(&bus)?,
+        None => resolve(&bus, read)?,
     };
     let recipient = Recipient::External(OWNER.into()).to_string();
     observe(&snap);
@@ -225,16 +240,16 @@ fn inbox(
     )))
 }
 
-fn resolve(bus: &Bus) -> Result<(Snapshot, bool), Failure> {
-    let mut snap = snapshot(bus)?;
+fn resolve(bus: &Bus, read: &StatusRead<'_>) -> Result<(Snapshot, bool), Failure> {
+    let mut snap = snapshot(bus, read)?;
     let mut complete = snap.healthy();
     if complete {
         let ids = resolution_ids(&snap, |author| root_author(bus, author));
-        if !ids.is_empty() {
+        if !ids.is_empty() && read.active() {
             complete = store::try_ack(bus, &caller(), &ids).is_ok();
             // Some writes may have succeeded even on error. If the next read
             // is busy, keep the readable inbox until another refresh.
-            match snapshot(bus) {
+            match snapshot(bus, read) {
                 Ok(new) => snap = new,
                 Err(_) => complete = false,
             }

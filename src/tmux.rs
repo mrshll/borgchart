@@ -1,11 +1,68 @@
 //! A thin wrapper over borgchart's private tmux server.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
+use crate::bounded_process::{self, Limits};
 use crate::state::tmux_socket;
+
+/// A status pass shares this through nested pane reads. A failed bounded
+/// command aborts the pass, even where an ordinary tmux exit means "absent".
+#[derive(Default)]
+pub(crate) struct StatusRead<'a> {
+    cancelled: Option<&'a AtomicBool>,
+    failed: Cell<bool>,
+}
+
+impl<'a> StatusRead<'a> {
+    pub(crate) fn background(cancelled: &'a AtomicBool) -> Self {
+        Self {
+            cancelled: Some(cancelled),
+            failed: Cell::new(false),
+        }
+    }
+
+    pub(crate) fn check(&self) -> Result<(), String> {
+        if self
+            .cancelled
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+        {
+            return Err("local refresh cancelled".into());
+        }
+        if self.failed.get() {
+            return Err("local status read did not finish; press r to retry".into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn active(&self) -> bool {
+        !self.failed.get()
+            && self
+                .cancelled
+                .is_none_or(|flag| !flag.load(Ordering::Relaxed))
+    }
+
+    pub(crate) fn output(&self, command: &mut Command) -> Result<Output, String> {
+        let Some(cancelled) = self.cancelled else {
+            return command.output().map_err(|e| e.to_string());
+        };
+        self.check()?;
+        let limits = Limits {
+            deadline: Instant::now() + Duration::from_secs(10),
+            stdout_bytes: 4 * 1024 * 1024,
+            stderr_bytes: 64 * 1024,
+        };
+        bounded_process::run_cancellable(command, limits, cancelled).map_err(|error| {
+            self.failed.set(true);
+            error.to_string()
+        })
+    }
+}
 
 /// The tmux config brg's private server runs with. Your own `~/.tmux.conf` is
 /// read only when brg's configuration opts in (`tmux.user_config`).
@@ -194,8 +251,22 @@ impl Tmux {
     }
 
     pub fn windows(&self, session: &str) -> Vec<WindowInfo> {
+        self.status_windows(session, &StatusRead::default())
+    }
+
+    pub(crate) fn status_ok(&self, args: &[&str], read: &StatusRead<'_>) -> Option<String> {
+        let out = read.output(self.command().args(args)).ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    pub(crate) fn status_windows(&self, session: &str, read: &StatusRead<'_>) -> Vec<WindowInfo> {
         let format = "#{window_name}\t#{pane_dead}\t#{pane_dead_status}\t#{pane_pid}\t#{pane_in_mode}\t#{pane_title}";
-        let Ok(out) = self.ok(&["list-windows", "-t", &format!("={session}"), "-F", format]) else {
+        let Some(out) = self.status_ok(
+            &["list-windows", "-t", &format!("={session}"), "-F", format],
+            read,
+        ) else {
             return Vec::new();
         };
         out.lines()
@@ -280,14 +351,28 @@ impl Tmux {
 
     /// The visible screen (never the scrolled copy-mode view).
     pub fn capture(&self, session: &str, name: &str) -> String {
-        self.ok(&["capture-pane", "-p", "-t", &target(session, name)])
+        self.status_capture(session, name, &StatusRead::default())
+    }
+
+    pub(crate) fn status_capture(
+        &self,
+        session: &str,
+        name: &str,
+        read: &StatusRead<'_>,
+    ) -> String {
+        self.status_ok(&["capture-pane", "-p", "-t", &target(session, name)], read)
             .unwrap_or_default()
     }
 
     /// Read the title and screen together from a particular living pane.
-    pub(crate) fn capture_with_title(&self, pane: &str, pid: u32) -> Option<(String, String)> {
-        let capture = self
-            .ok(&[
+    pub(crate) fn capture_with_title(
+        &self,
+        pane: &str,
+        pid: u32,
+        read: &StatusRead<'_>,
+    ) -> Option<(String, String)> {
+        let capture = self.status_ok(
+            &[
                 "display-message",
                 "-p",
                 "-t",
@@ -298,8 +383,9 @@ impl Tmux {
                 "-p",
                 "-t",
                 pane,
-            ])
-            .ok()?;
+            ],
+            read,
+        )?;
         let (header, screen) = capture.split_once('\n')?;
         let mut header = header.splitn(3, '|');
         if header.next()?.parse::<u32>().ok()? != pid || header.next()? != "0" {
