@@ -345,7 +345,7 @@ enum Command {
         #[arg(short = 'n', long, default_value_t = 200)]
         lines: usize,
     },
-    /// Send, list, read, acknowledge, wait for and check messages.
+    /// Send, list, read, acknowledge, wait for, check and convert messages.
     Msg {
         /// The team (outside a member; inside one, only its own).
         #[arg(long = "team", value_name = "TEAM", global = true, add = crate::complete::instances())]

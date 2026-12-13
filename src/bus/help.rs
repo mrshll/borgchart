@@ -54,7 +54,8 @@ outside recipient's inbox. Without team context (BORGCHART_TEAM,
 BORGCHART_MEMBER, BORGCHART_INCARNATION, BORGCHART_ROLE, BORGCHART_NOTES and
 BORGCHART_PARENT all unset or empty), the inbox defaults to external:owner.
 A plugin process with only BORGCHART_TEAM set must name an inbox.
-Outside a member, pass --team ID.
+Outside a member, pass --team ID. Inbox output reports the check of open
+messages and the numbering tail. Use brg msg integrity-check for settled history.
 
 The tree shares one store and one set of message IDs. --member accepts a full
 address anywhere in the tree, or a bare ID in your own team or the one --team
@@ -87,8 +88,8 @@ The first readable scan marks the newest message. A new unacked message to
 you returns at once. Messages already present return after 60 seconds only if
 still unacked; if all were acked meanwhile, waiting continues. A new message
 can return sooner. Ack everything you have taken on before waiting.
-Each later poll reads the next message in the tree store and checks your
-current session. Store lock attempts are bounded by the timeout.
+Polls follow new records and check your current session. The open set is
+checked again before returning the inbox. Store lock attempts respect the timeout.
 Errors, including usage errors, wait at least 60 seconds too; fenced, explicit
 help and signals may end immediately.
 
@@ -129,7 +130,9 @@ other-tree --team, lifecycle, read, list, ack or secrets access; status, logs
 and attach already reach every tree.
 
 Ordinary messages commit before delivery. Exit 0 means committed even when
-stored, blocked or uncertain; never automatically republish. Every Codex
+stored, blocked or uncertain; never automatically republish. If the record was
+linked but its directory could not be synced, send reports uncertain durability
+with the ID and store. Inspect the record before retrying. Every Codex
 recipient gets its next turn through `codex queue`, after any current turn,
 using its recorded base environment and current session. Interactive and
 --allow-unknown have no effect for Codex. Stopped or replaced starts are

@@ -84,7 +84,7 @@ impl Peers {
     fn history(&self, side: usize) -> Vec<Vec<u8>> {
         let dir = self
             .env
-            .path(&format!("state/{}/messages/records", self.trees[side]));
+            .path(&format!("state/{}/messages/open", self.trees[side]));
         let mut paths: Vec<_> = fs::read_dir(dir)
             .unwrap()
             .map(|p| p.unwrap().path())
@@ -351,7 +351,7 @@ fn missing_or_corrupt_peer_stores_are_named_and_never_recreated() {
             match damage {
                 "missing" => fs::remove_dir_all(&store).unwrap(),
                 "identity" => fs::write(store.join("store.json"), "broken").unwrap(),
-                "record" => fs::write(store.join("records/0000000001.json"), "broken").unwrap(),
+                "record" => fs::write(store.join("open/0000000001.json"), "broken").unwrap(),
                 "lock" => fs::remove_file(store.join("lock")).unwrap(),
                 _ => unreachable!(),
             }
@@ -753,7 +753,7 @@ fn an_unregistered_peer_refuses_publication_before_its_state_is_removed() {
 }
 
 #[test]
-fn peer_reference_snapshot_excludes_source_writers_without_holding_the_target_lock() {
+fn peer_reply_check_excludes_source_writers_without_holding_the_target_lock() {
     use std::process::Stdio;
     let peers = Peers::new();
     value(peers.send(1, &[]));
@@ -772,7 +772,7 @@ fn peer_reference_snapshot_excludes_source_writers_without_holding_the_target_lo
                 "--json",
             ],
         )
-        .env("BORGCHART_TEST_SNAPSHOT_PAUSE", &pause)
+        .env("BORGCHART_TEST_PEER_REFERENCE_PAUSE", &pause)
         .env("BORGCHART_TEST_PUBLISH_PAUSE", &publish_pause)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -780,7 +780,7 @@ fn peer_reference_snapshot_excludes_source_writers_without_holding_the_target_lo
         .unwrap();
     peers
         .env
-        .wait_for("sender snapshot under its shared lock", || {
+        .wait_for("sender reply check under its shared lock", || {
             pause.with_extension("waiting").exists()
         });
     let source = fs::OpenOptions::new()
@@ -806,10 +806,11 @@ fn peer_reference_snapshot_excludes_source_writers_without_holding_the_target_lo
     let target_is_free = target.try_lock().is_ok();
     drop(target);
     fs::write(&pause, "continue").unwrap();
-    peers.env.wait_for(
-        "source snapshot and references checked before target lock",
-        || publish_pause.with_extension("waiting").exists(),
-    );
+    peers
+        .env
+        .wait_for("source references checked before target lock", || {
+            publish_pause.with_extension("waiting").exists()
+        });
     let source = fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -826,11 +827,11 @@ fn peer_reference_snapshot_excludes_source_writers_without_holding_the_target_lo
     assert!(excludes_source_writers);
     assert!(
         source_was_released,
-        "release the source snapshot before taking the target lock"
+        "release the source lock before taking the target lock"
     );
     assert!(
         target_is_free,
-        "the target lock must be free during the source snapshot"
+        "the target lock must be free during the source reply check"
     );
     assert_eq!(
         peers.inbox(1)["records"][1]["reply_to"],

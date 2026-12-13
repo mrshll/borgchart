@@ -1699,8 +1699,11 @@ mod watch_tests {
             body: "PRIVATE-MARKER-7f49".into(),
             reply_to: vec![],
         };
-        crate::bus::fsx::write_new(&paths.record(1), &serde_json::to_vec(&record).unwrap())
-            .unwrap();
+        crate::bus::fsx::write_new(
+            &paths.settled_record(1),
+            &serde_json::to_vec(&record).unwrap(),
+        )
+        .unwrap();
         feed.poll(Duration::ZERO).unwrap();
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
@@ -1754,8 +1757,11 @@ mod watch_tests {
             body: "PRIVATE-MARKER-7f49".into(),
             reply_to: vec![],
         };
-        crate::bus::fsx::write_new(&paths.record(1), &serde_json::to_vec(&record).unwrap())
-            .unwrap();
+        crate::bus::fsx::write_new(
+            &paths.settled_record(1),
+            &serde_json::to_vec(&record).unwrap(),
+        )
+        .unwrap();
         let feed = crate::graph::feed::Feed::open(paths).unwrap();
         for (w, h) in [(80, 24), (160, 48)] {
             let mut terminal =
@@ -1885,7 +1891,7 @@ mod watch_tests {
             reply_to: vec![],
             body: "PRIVATE-MARKER-7f49".into(),
         };
-        crate::bus::fsx::write_new(&paths.record(1), &serde_json::to_vec(&record).unwrap())
+        crate::bus::fsx::write_new(&paths.open_record(1), &serde_json::to_vec(&record).unwrap())
             .unwrap();
         feed.poll(Duration::ZERO).unwrap();
         let mut sections = vec![section()];

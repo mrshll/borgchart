@@ -62,6 +62,7 @@ impl Code {
 pub struct Failure {
     pub code: Code,
     pub message: String,
+    pub(super) publication: Option<(String, String)>,
 }
 
 impl Failure {
@@ -69,11 +70,18 @@ impl Failure {
         Failure {
             code,
             message: message.into(),
+            publication: None,
         }
     }
 
     pub fn io(context: &str, e: std::io::Error) -> Self {
         Failure::new(Code::Error, format!("{context}: {e}"))
+    }
+
+    pub(crate) fn uncertain_publication(&self) -> Option<(&str, &str)> {
+        self.publication
+            .as_ref()
+            .map(|(id, store)| (id.as_str(), store.as_str()))
     }
 
     /// `{"ok": false, "code": <exit>, "outcome": "<name>", "message": …}`

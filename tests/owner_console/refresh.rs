@@ -321,6 +321,33 @@ fn stalled_refresh_keeps_keys_live_and_only_a_landed_pass_clears_age() {
 }
 
 #[test]
+fn quitting_cancels_a_refresh_waiting_on_the_message_lock() {
+    let roads = Roads::new();
+    let env = &roads.env;
+    let tree = roads.create("east");
+    roads.send(&tree, "lead-owl", "external:owner", "Survey the pier?", &[]);
+    let waiting = env.path("read-lock-waiting");
+    let mut command = env.cmd(&["status", "-i"]);
+    command.env("BORGCHART_TEST_READ_LOCK_WAITING", &waiting);
+    let screen = Screen::open(env, &command, "120", "36");
+    screen.wait("Survey the pier?");
+
+    let writer = fs::File::open(env.path(&format!("state/{tree}/messages/lock"))).unwrap();
+    writer.lock().unwrap();
+    screen.keys(&["r"]);
+    env.wait_for("refresh waiting on the writer", || waiting.is_file());
+
+    let start = Instant::now();
+    screen.close();
+    assert!(
+        start.elapsed() < Duration::from_millis(750),
+        "quit waited {:?} for the store read deadline",
+        start.elapsed()
+    );
+    drop(writer);
+}
+
+#[test]
 fn explicit_writes_attach_and_quit_cancel_the_pass_before_resolutions() {
     let roads = Roads::new();
     let env = &roads.env;

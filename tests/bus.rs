@@ -98,7 +98,7 @@ impl Fixture {
     fn write_store(&self, instance: &str) {
         self.write_private(
             &self.store_dir().join("store.json"),
-            &json!({"format": borgchart::bus::SCHEMA, "root": instance}),
+            &json!({"format": 5, "root": instance}),
         );
         let members: BTreeMap<&str, Value> = MEMBERS.iter().map(|(m, p)| {
             let posture = if m.starts_with("locked") { "locked" } else { "vendor" };
@@ -214,13 +214,21 @@ impl Fixture {
     }
 
     fn records(&self) -> Vec<String> {
-        let mut names: Vec<String> = fs::read_dir(self.store_dir().join("records"))
-            .map(|d| {
-                d.flatten()
-                    .map(|e| e.file_name().to_string_lossy().to_string())
-                    .collect()
-            })
-            .unwrap_or_default();
+        let names_in = |dir: &Path| {
+            fs::read_dir(dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .collect::<Vec<_>>()
+        };
+        let mut entries = names_in(&self.store_dir().join("open"));
+        for bucket in names_in(&self.store_dir().join("records")) {
+            entries.extend(names_in(&bucket.path()));
+        }
+        let mut names: Vec<_> = entries
+            .iter()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
         names.sort();
         names
     }
@@ -305,7 +313,7 @@ fn records_on_disk_are_private() {
     use std::os::unix::fs::PermissionsExt;
     let f = Fixture::new();
     assert_eq!(f.publish(&As::Operator, &note("lead", "x")).code, 0);
-    let rec = f.store_dir().join("records/0000000001.json");
+    let rec = f.store_dir().join("open/0000000001.json");
     assert_eq!(
         fs::metadata(&rec).unwrap().permissions().mode() & 0o777,
         0o600
@@ -483,7 +491,9 @@ fn crash_leftovers_are_tolerated() {
     let f = Fixture::new();
     assert_eq!(f.publish(&As::Operator, &note("lead", "one")).code, 0);
     // A crash before linking leaves a stray temporary file.
-    fs::write(f.store_dir().join("records/.tmp-999-0-1"), "partial").unwrap();
+    fs::write(f.store_dir().join("open/.tmp-999-0-1"), "partial").unwrap();
+    // A crash while replacing the identity can leave a temporary here too.
+    fs::write(f.store_dir().join(".tmp-999-0-2"), "partial identity").unwrap();
     let next = f.publish(&As::Operator, &note("lead", "two"));
     assert_eq!(next.json["id"], "m2");
 
@@ -491,6 +501,7 @@ fn crash_leftovers_are_tolerated() {
     assert_eq!(check.code, 0, "{:?}", check.json);
     let warnings = check.json["warnings"].to_string();
     assert!(warnings.contains(".tmp-999-0-1"), "{warnings}");
+    assert!(warnings.contains(".tmp-999-0-2"), "{warnings}");
 }
 
 #[test]
@@ -500,7 +511,7 @@ fn corrupt_store_stops_mutations_but_not_reads() {
         for k in ["k1", "k2", "k3"] {
             assert_eq!(f.publish(&As::Operator, &note("lead", k)).code, 0);
         }
-        let records = f.store_dir().join("records");
+        let records = f.store_dir().join("open");
         match damage {
             "garbage" => fs::write(records.join("0000000002.json"), "{oops").unwrap(),
             "gap" => fs::remove_file(records.join("0000000002.json")).unwrap(),
@@ -669,69 +680,6 @@ fn a_replaced_or_stopped_member_is_fenced_in_team_terms() {
         "{:?}",
         out.json
     );
-}
-
-#[test]
-fn another_store_format_refuses_all_commands() {
-    let f = Fixture::new();
-    assert_eq!(f.publish(&As::Operator, &note("lead", "a")).code, 0);
-    let identity_path = f.store_dir().join("store.json");
-    let mut m: Value = serde_json::from_slice(&fs::read(&identity_path).unwrap()).unwrap();
-    m["format"] = json!(999);
-    fs::write(&identity_path, serde_json::to_vec(&m).unwrap()).unwrap();
-    let before = f.tree();
-
-    let commands: Vec<(As, Vec<&str>)> = vec![
-        (
-            As::Operator,
-            vec!["msg", "send", "oncall-2a3b/lead", "-", "--external", "ops"],
-        ),
-        (As::Member("lead"), vec!["msg", "ack", "m1"]),
-        (As::Member("lead"), vec!["msg", "list"]),
-        (As::Operator, vec!["msg", "list", "--member", "lead"]),
-        (As::Member("lead"), vec!["msg", "wait", "--timeout", "60"]),
-        (As::Operator, vec!["msg", "read", "m1"]),
-        (As::Operator, vec!["msg", "integrity-check"]),
-        (As::Operator, vec!["msg", "integrity-check"]),
-    ];
-    let draft = serde_json::to_vec(&note("lead", "b")).unwrap();
-    for (who, args) in &commands {
-        let mut json_args = args.clone();
-        json_args.push("--json");
-        let out = f.brg(who, &json_args, Some(&draft));
-        assert_eq!(
-            out.code,
-            if args.starts_with(&["msg", "send"]) {
-                5
-            } else {
-                7
-            },
-            "{args:?}: {:?}",
-            out.json
-        );
-        assert_eq!(
-            out.json["outcome"],
-            if args.starts_with(&["msg", "send"]) {
-                "refused"
-            } else {
-                "corrupt"
-            },
-            "{args:?}"
-        );
-        assert!(out.json["message"].as_str().unwrap().contains("damaged"));
-        let text = f.brg(who, args, Some(&draft));
-        assert_eq!(
-            text.code,
-            if args.starts_with(&["msg", "send"]) {
-                5
-            } else {
-                7
-            },
-            "{args:?}"
-        );
-        assert!(text.stderr.contains("damaged"));
-    }
-    assert_eq!(f.tree(), before, "nothing written");
 }
 
 #[test]
@@ -957,7 +905,7 @@ fn damaged_storage_errors_name_the_team_not_paths() {
     // A record area that isn't a directory.
     let g = Fixture::new();
     assert_eq!(g.publish(&As::Operator, &note("lead", "a")).code, 0);
-    let records = g.store_dir().join("records");
+    let records = g.store_dir().join("open");
     fs::remove_dir_all(&records).unwrap();
     fs::write(&records, "").unwrap();
     let out = g.brg(&As::Operator, &["msg", "integrity-check", "--json"], None);
@@ -1020,7 +968,7 @@ fn storage_without_identity_is_damaged_not_new() {
 fn a_record_in_another_format_is_still_corrupt() {
     let f = Fixture::new();
     assert_eq!(f.publish(&As::Operator, &note("lead", "a")).code, 0);
-    let path = f.store_dir().join("records/0000000001.json");
+    let path = f.store_dir().join("open/0000000001.json");
     let mut r: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     r["schema"] = json!(999);
     fs::write(&path, serde_json::to_vec(&r).unwrap()).unwrap();
@@ -1345,7 +1293,7 @@ fn a_huge_record_number_is_a_bounded_gap() {
     for k in ["k1", "k2"] {
         assert_eq!(f.publish(&As::Operator, &note("lead", k)).code, 0);
     }
-    fs::write(f.store_dir().join("records/9999999999.json"), "{}").unwrap();
+    fs::write(f.store_dir().join("open/9999999999.json"), "{}").unwrap();
     let start = Instant::now();
     let check = f.brg(&As::Operator, &["msg", "integrity-check", "--json"], None);
     assert_eq!(check.code, 7, "{:?} {}", check.json, check.stderr);
@@ -1367,6 +1315,11 @@ fn an_ack_with_another_schema_is_corrupt() {
         f.brg(&As::Member("lead"), &["msg", "ack", "m1"], None).code,
         0
     );
+    fs::rename(
+        f.store_dir().join("records/000000/0000000001.json"),
+        f.store_dir().join("open/0000000001.json"),
+    )
+    .unwrap();
     let path = f.store_dir().join("acks/m1.json");
     let mut ack: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     ack["schema"] = json!(999);
@@ -1377,7 +1330,7 @@ fn an_ack_with_another_schema_is_corrupt() {
     assert_eq!(f.publish(&As::Operator, &note("lead", "b")).code, 5);
     // Not counted as consumption.
     let inbox = f.inbox(&As::Operator, &["--member", "lead"]);
-    assert_eq!(ids(&inbox), ["m1"]);
+    assert!(ids(&inbox).is_empty());
     assert_eq!(inbox["store"], "incomplete");
 }
 
@@ -1429,23 +1382,41 @@ fn a_thousand_record_history_keeps_pending_counts_and_next_id() {
     let f = Fixture::new();
     assert_eq!(f.publish(&As::Operator, &note("lead", "history")).code, 0);
     let mut record: Value =
-        serde_json::from_slice(&fs::read(f.store_dir().join("records/0000000001.json")).unwrap())
+        serde_json::from_slice(&fs::read(f.store_dir().join("open/0000000001.json")).unwrap())
             .unwrap();
     for seq in 2..=1000 {
         record["seq"] = json!(seq);
         record["id"] = json!(format!("m{seq}"));
-        f.write_private(
-            &f.store_dir().join(format!("records/{seq:010}.json")),
-            &record,
-        );
+        f.write_private(&f.store_dir().join(format!("open/{seq:010}.json")), &record);
     }
     let started = Instant::now();
     let inbox = f.inbox(&As::Operator, &["--member", "lead"]);
     assert_eq!(inbox["unacked"], 1000);
     assert_eq!(inbox["records"].as_array().unwrap().len(), 1000);
+    // A writer can create the next bucket before publishing its first record.
+    fs::create_dir_all(f.store_dir().join("records/000001")).unwrap();
     let sent = f.publish(&As::Operator, &note("lead", "next"));
     assert_eq!(sent.code, 0, "{:?}", sent.json);
     assert_eq!(sent.json["id"], "m1001");
+    let ack = f.brg(
+        &As::Member("lead"),
+        &["msg", "ack", "m1001", "--json"],
+        None,
+    );
+    assert_eq!(ack.code, 0, "{:?}", ack.json);
+    assert!(
+        f.store_dir()
+            .join("records/000001/0000001001.json")
+            .is_file()
+    );
+    // Bucket zero still has no settled messages.
+    let sent = f.publish(
+        &As::Operator,
+        &note("lead", "after settling a sparse bucket"),
+    );
+    assert_eq!(sent.json["id"], "m1002", "{:?}", sent.json);
+    let read = f.brg(&As::Operator, &["msg", "read", "m1001", "--json"], None);
+    assert_eq!(read.json["record"]["body"], "next");
     eprintln!("1000-record inbox plus next send: {:?}", started.elapsed());
 }
 
@@ -1507,4 +1478,246 @@ fn inbox_wait_does_not_infer_exit_from_a_sandbox_process_view() {
         String::from_utf8_lossy(&out.stdout)
     );
     assert!(!f.dir.path().join("ps-called").exists());
+}
+
+#[test]
+fn an_acked_reply_waits_for_all_same_recipient_originals_and_releases_its_chain() {
+    let f = Fixture::new();
+    for draft in [
+        note("lead", "first"),
+        note("lead", "second"),
+        json!({"to": "lead", "body": "reply to both", "reply_to": ["m1", "m2"]}),
+        json!({"to": "lead", "body": "reply to the reply", "reply_to": ["m3"]}),
+    ] {
+        let sent = f.publish(&As::Operator, &draft);
+        assert_eq!(sent.code, 0, "{:?}", sent.json);
+    }
+
+    let ack = |ids: &[&str]| {
+        let mut args = vec!["msg", "ack", "--json"];
+        args.extend(ids);
+        let out = f.brg(&As::Member("lead"), &args, None);
+        assert_eq!(out.code, 0, "{:?}", out.json);
+        out.json
+    };
+    ack(&["m1", "m4", "m3"]);
+    assert_eq!(ids(&f.inbox(&As::Operator, &["--member", "lead"])), ["m2"]);
+    assert!(
+        f.store_dir()
+            .join("records/000000/0000000001.json")
+            .is_file()
+    );
+    for seq in 2..=4 {
+        assert!(f.store_dir().join(format!("open/{seq:010}.json")).is_file());
+    }
+    let released = ack(&["m1", "m2"]);
+    assert_eq!(released["acked"][0]["outcome"], "already");
+    for seq in 2..=4 {
+        assert!(
+            f.store_dir()
+                .join(format!("records/000000/{seq:010}.json"))
+                .is_file()
+        );
+        assert!(!f.store_dir().join(format!("open/{seq:010}.json")).exists());
+    }
+    assert_eq!(
+        f.brg(&As::Operator, &["msg", "integrity-check"], None).code,
+        0
+    );
+}
+
+#[test]
+#[cfg(feature = "test-support")]
+fn a_batch_stopped_by_a_write_error_reports_pending_acks_and_can_be_retried() {
+    for json in [true, false] {
+        let f = Fixture::new();
+        let lead = As::Member("lead");
+        for body in ["first", "second", "third"] {
+            assert_eq!(f.publish(&As::Operator, &note("lead", body)).code, 0);
+        }
+
+        let mut args = vec!["msg", "ack", "m1", "m2", "m3"];
+        if json {
+            args.push("--json");
+        }
+        let ack = output(
+            f.command(&lead, &args)
+                .env("BORGCHART_TEST_PUBLISH_WRITE_ERROR", "m2.json")
+                .output()
+                .unwrap(),
+        );
+        assert_eq!(ids(&f.inbox(&lead, &[])), ["m2", "m3"]);
+        assert_eq!(ack.code, 1, "{:?} {}", ack.json, ack.stderr);
+        let diagnostic = if json {
+            assert_eq!(ack.json["ok"], false);
+            assert_eq!(ack.json["outcome"], "incomplete");
+            assert_eq!(ack.json["acked"], json!([{"id": "m1", "outcome": "acked"}]));
+            assert_eq!(ack.json["id"], "m2");
+            assert_eq!(ack.json["unattempted"], json!(["m3"]));
+            ack.json["message"].as_str().unwrap()
+        } else {
+            let text = ack.json.as_str().unwrap();
+            assert!(text.contains("m1: acked"), "{text}");
+            assert!(text.contains("m2") && text.contains("m3"), "{text}");
+            text
+        };
+        assert!(
+            diagnostic.contains("test file write failure"),
+            "{diagnostic}"
+        );
+        assert!(diagnostic.contains("retry"), "{diagnostic}");
+
+        let retried = f.brg(&lead, &["msg", "ack", "m1", "m2", "m3", "--json"], None);
+        assert_eq!(retried.code, 0, "{:?}", retried.json);
+        assert_eq!(
+            retried.json["acked"],
+            json!([
+                {"id": "m1", "outcome": "already"},
+                {"id": "m2", "outcome": "acked"},
+                {"id": "m3", "outcome": "acked"},
+            ])
+        );
+        assert!(ids(&f.inbox(&lead, &[])).is_empty());
+    }
+}
+
+#[test]
+fn linked_records_and_acks_report_uncertain_durability() {
+    let f = Fixture::new();
+    let send = output(
+        f.command(
+            &As::Operator,
+            &[
+                "msg",
+                "send",
+                "oncall-2a3b/lead",
+                "example",
+                "--external",
+                "ops",
+                "--json",
+            ],
+        )
+        .env("BORGCHART_TEST_PUBLISH_SYNC_ERROR", "0000000001.json")
+        .output()
+        .unwrap(),
+    );
+    assert_eq!(send.code, 5, "{:?}", send.json);
+    assert_eq!(send.json["outcome"], "uncertain");
+    assert_eq!(send.json["store"], TEAM);
+    assert_eq!(send.json["id"], "m1");
+    assert!(
+        send.json["message"]
+            .as_str()
+            .unwrap()
+            .contains("before retrying")
+    );
+    assert_eq!(ids(&f.inbox(&As::Operator, &["--member", "lead"])), ["m1"]);
+
+    for json in [true, false] {
+        let f = Fixture::new();
+        let lead = As::Member("lead");
+        for body in ["first", "second", "third"] {
+            assert_eq!(f.publish(&As::Operator, &note("lead", body)).code, 0);
+        }
+
+        let mut args = vec!["msg", "ack", "m1", "m2", "m3"];
+        if json {
+            args.push("--json");
+        }
+        let ack = output(
+            f.command(&lead, &args)
+                .env("BORGCHART_TEST_PUBLISH_SYNC_ERROR", "m2.json")
+                .output()
+                .unwrap(),
+        );
+        assert_eq!(ack.code, 1, "{:?} {}", ack.json, ack.stderr);
+        let warning = if json {
+            assert_eq!(ack.json["outcome"], "uncertain");
+            assert_eq!(ack.json["store"], TEAM);
+            assert_eq!(ack.json["id"], "m2");
+            assert_eq!(
+                ack.json["acked"],
+                json!([{"id": "m1", "outcome": "acked"}, {"id": "m2", "outcome": "uncertain"}])
+            );
+            assert_eq!(ack.json["unattempted"], json!(["m3"]));
+            ack.json["warning"].as_str().unwrap()
+        } else {
+            let text = ack.json.as_str().unwrap();
+            assert!(text.contains("m1: acked"), "{text}");
+            assert!(text.contains("m2: uncertain"), "{text}");
+            assert!(text.contains("unattempted: m3"), "{text}");
+            text
+        };
+        assert!(
+            warning.contains(&format!("brg msg read m2 --team {TEAM}")),
+            "{warning}"
+        );
+        assert_eq!(ids(&f.inbox(&lead, &[])), ["m3"]);
+        let read = f.brg(&As::Operator, &["msg", "read", "m2", "--json"], None);
+        assert_eq!(read.code, 0, "{:?}", read.json);
+        assert_eq!(read.json["record"]["acked"], true);
+
+        let repeated = f.brg(&lead, &["msg", "ack", "m1", "m2", "m3", "--json"], None);
+        assert_eq!(repeated.code, 0, "{:?}", repeated.json);
+        assert_eq!(
+            repeated.json["acked"],
+            json!([
+                {"id": "m1", "outcome": "already"},
+                {"id": "m2", "outcome": "already"},
+                {"id": "m3", "outcome": "acked"},
+            ])
+        );
+        assert!(ids(&f.inbox(&lead, &[])).is_empty());
+    }
+}
+
+#[test]
+fn publication_refuses_a_duplicate_record_or_an_ack_using_the_next_id() {
+    for duplicate in [true, false] {
+        let f = Fixture::new();
+        assert_eq!(f.publish(&As::Operator, &note("lead", "first")).code, 0);
+        let store = f.store_dir();
+        if duplicate {
+            let record = store.join("records/000000/0000000001.json");
+            fs::create_dir_all(record.parent().unwrap()).unwrap();
+            fs::copy(store.join("open/0000000001.json"), record).unwrap();
+        } else {
+            f.write_private(
+                &store.join("acks/m2.json"),
+                &json!({
+                    "schema": 4, "id": "m2", "at": "2026-01-01T00:00:00Z",
+                    "by": {"type": "member", "member": format!("{TEAM}/lead"), "incarnation": "lead-1"}
+                }),
+            );
+            assert_eq!(ids(&f.inbox(&As::Operator, &["--member", "lead"])), ["m1"]);
+        }
+        let before = f.tree();
+        let sent = f.publish(&As::Operator, &note("lead", "must refuse"));
+        assert_eq!(sent.code, 5, "{:?}", sent.json);
+        assert_eq!(f.tree(), before);
+        assert_eq!(
+            f.brg(&As::Operator, &["msg", "integrity-check"], None).code,
+            7
+        );
+    }
+}
+
+#[test]
+fn a_failed_move_preserves_the_committed_ack_and_a_repeat_finishes_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    assert_eq!(f.publish(&As::Operator, &note("lead", "first")).code, 0);
+    let records = f.store_dir().join("records");
+    fs::create_dir(&records).unwrap();
+    fs::set_permissions(&records, fs::Permissions::from_mode(0o777)).unwrap();
+    let ack = f.brg(&As::Member("lead"), &["msg", "ack", "m1", "--json"], None);
+    assert_eq!(ack.code, 0, "{:?}", ack.json);
+    assert_eq!(ack.json["acked"][0]["outcome"], "acked");
+    assert!(ack.json["warning"].is_string());
+    assert!(ids(&f.inbox(&As::Operator, &["--member", "lead"])).is_empty());
+    fs::set_permissions(&records, fs::Permissions::from_mode(0o700)).unwrap();
+    let ack = f.brg(&As::Member("lead"), &["msg", "ack", "m1", "--json"], None);
+    assert_eq!(ack.code, 0, "{:?}", ack.json);
+    assert_eq!(ack.json["acked"][0]["outcome"], "already");
+    assert!(records.join("000000/0000000001.json").is_file());
 }

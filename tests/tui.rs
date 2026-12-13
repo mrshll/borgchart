@@ -737,8 +737,11 @@ fn watch_tabs(all: bool) {
             reply_to: vec![],
             body: "PRIVATE-BODY-SECOND".into(),
         };
-        borgchart::bus::fsx::write_new(&paths.record(1), &serde_json::to_vec(&record).unwrap())
-            .unwrap();
+        borgchart::bus::fsx::write_new(
+            &paths.open_record(1),
+            &serde_json::to_vec(&record).unwrap(),
+        )
+        .unwrap();
     }
     let messages = root.join(format!("state/{id}/messages"));
     let lock = messages.join("lock");
@@ -838,7 +841,7 @@ fn watch_tabs(all: bool) {
         String::from_utf8_lossy(&out.stdout),
         screen()
     );
-    let corrupt = messages.join("records/0000000002.json");
+    let corrupt = messages.join("open/0000000002.json");
     fs::write(&corrupt, "{").unwrap();
     wait(
         "poll error",

@@ -45,7 +45,7 @@ pub(crate) struct Event {
 }
 pub(crate) struct Feed {
     paths: StorePaths,
-    next: u64,
+    next: Option<u64>,
     pub waiting: BTreeMap<u64, Msg>,
     pub routes: BTreeSet<(String, String)>,
     pub events: VecDeque<Event>,
@@ -53,18 +53,12 @@ pub(crate) struct Feed {
 }
 impl Feed {
     pub fn open(paths: StorePaths) -> Result<Self, String> {
-        let snap = store::snapshot_of(&paths).map_err(|e| e.message)?;
-        let next = snap.records.keys().next_back().copied().unwrap_or(0) + 1;
-        let last = snap
-            .records
-            .values()
-            .rev()
-            .find_map(|r| Msg::read(r.clone()));
-        let waiting: BTreeMap<_, _> = snap
-            .records
-            .into_iter()
-            .filter(|(seq, r)| r.ack_required && !snap.acks.contains_key(seq))
-            .filter_map(|(seq, r)| Msg::read(r).map(|m| (seq, m)))
+        let (view, last) = store::feed_start(&paths).map_err(|e| e.message)?;
+        let next = view.head.checked_add(1);
+        let last = last.and_then(Msg::read);
+        let waiting: BTreeMap<_, _> = view
+            .pending()
+            .filter_map(|r| Msg::read(r.clone()).map(|m| (m.seq, m)))
             .collect();
         let routes = waiting
             .values()
@@ -91,10 +85,10 @@ impl Feed {
         }
     }
     pub fn poll(&mut self, now: Duration) -> Result<(), String> {
-        while let Some(record) =
-            store::next_record(&self.paths, self.next).map_err(|e| e.message)?
+        while let Some(next) = self.next
+            && let Some(record) = store::next_record(&self.paths, next).map_err(|e| e.message)?
         {
-            self.next += 1;
+            self.next = next.checked_add(1);
             let Some(msg) = Msg::read(record) else {
                 continue;
             };
@@ -107,17 +101,14 @@ impl Feed {
                 self.event(msg, Kind::Delivered, now);
             }
         }
-        let acked: Vec<_> = self
-            .waiting
-            .values()
-            .filter_map(|m| {
-                let ack = store::ack_of(&self.paths, &m.id, &m.to)?;
-                let latency = time::parse_utc(&ack.at)?
-                    .duration_since(m.at)
-                    .unwrap_or_default();
-                Some((m.clone(), latency))
-            })
-            .collect();
+        let mut acked = Vec::new();
+        for m in self.waiting.values() {
+            if let Some(ack) = store::ack_of(&self.paths, &m.id, &m.to).map_err(|e| e.message)?
+                && let Some(at) = time::parse_utc(&ack.at)
+            {
+                acked.push((m.clone(), at.duration_since(m.at).unwrap_or_default()));
+            }
+        }
         for (msg, latency) in acked {
             self.waiting.remove(&msg.seq);
             self.event(msg, Kind::Acked(latency), now);
@@ -154,7 +145,15 @@ mod tests {
             reply_to: vec![],
             ack_required,
         };
-        fsx::write_new(&paths.record(seq), &serde_json::to_vec(&r).unwrap()).unwrap();
+        fsx::write_new(
+            &if ack_required {
+                paths.open_record(seq)
+            } else {
+                paths.settled_record(seq)
+            },
+            &serde_json::to_vec(&r).unwrap(),
+        )
+        .unwrap();
     }
     fn ack(paths: &StorePaths, seq: u64, by: &str) {
         let a = Ack {
@@ -207,6 +206,8 @@ mod tests {
         let mut feed = Feed::open(paths.clone()).unwrap();
         record(&paths, 1, "external:owner", true);
         ack(&paths, 1, "demo/lead-abcd");
+        std::fs::create_dir_all(paths.settled_record(1).parent().unwrap()).unwrap();
+        std::fs::rename(paths.open_record(1), paths.settled_record(1)).unwrap();
         feed.poll(Duration::from_secs(1)).unwrap();
         assert!(matches!(feed.events[0].kind, Kind::Sent));
         assert!(matches!(feed.events[1].kind, Kind::Acked(d) if d == Duration::from_secs(41)));
@@ -253,7 +254,7 @@ mod tests {
             serde_json::to_string(&a).unwrap().replace("m9", "m2")
         );
         fsx::write_new(&paths.ack("m2"), oversized.as_bytes()).unwrap();
-        feed.poll(Duration::ZERO).unwrap();
+        assert!(feed.poll(Duration::ZERO).is_err());
         assert_eq!(feed.waiting.len(), 2);
         assert!(feed.events.iter().all(|e| matches!(e.kind, Kind::Sent)));
     }
@@ -265,7 +266,7 @@ mod tests {
         record(&paths, 1, "external:owner", true);
         record(&paths, 2, "external:\x1b[31m", true);
         ack(&paths, 1, "demo/other-abcd");
-        feed.poll(Duration::ZERO).unwrap();
+        assert!(feed.poll(Duration::ZERO).is_err());
         assert_eq!(feed.events.len(), 1);
         assert_eq!(feed.waiting.len(), 1);
         assert!(feed.waiting.contains_key(&1));

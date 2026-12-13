@@ -138,9 +138,10 @@ fn one_store_keeps_ids_references_and_acks_across_a_restart() {
     let store = env.path(&format!("state/{instance}/messages"));
     let identity: Value =
         serde_json::from_slice(&fs::read(store.join("store.json")).unwrap()).unwrap();
-    assert_eq!(identity, json!({"format": 4, "root": instance}));
+    assert_eq!(identity, json!({"format": 5, "root": instance}));
     let record: Value =
-        serde_json::from_slice(&fs::read(store.join("records/0000000001.json")).unwrap()).unwrap();
+        serde_json::from_slice(&fs::read(store.join("records/000000/0000000001.json")).unwrap())
+            .unwrap();
     let ack: Value =
         serde_json::from_slice(&fs::read(store.join("acks/m1.json")).unwrap()).unwrap();
     assert_eq!(record["schema"], 4);
@@ -245,12 +246,12 @@ fn damaged_store(case: &str) {
     match case {
         "foreign" => fs::write(
             store.join("store.json"),
-            json!({"format": 4, "root": "other-2345"}).to_string(),
+            json!({"format": 5, "root": "other-2345"}).to_string(),
         )
         .unwrap(),
         "format" => fs::write(
             store.join("store.json"),
-            json!({"format": 5, "root": instance}).to_string(),
+            json!({"format": 999, "root": instance}).to_string(),
         )
         .unwrap(),
         "file" => fs::write(store.join("extra.txt"), "example\n").unwrap(),
@@ -273,7 +274,7 @@ fn a_store_for_another_team_is_refused_without_writes() {
     damaged_store("foreign");
 }
 #[test]
-fn another_store_format_is_refused_without_writes() {
+fn an_unknown_future_store_format_is_refused_without_writes() {
     damaged_store("format");
 }
 #[test]
@@ -358,10 +359,8 @@ fn vendor_to_locked_requires_settling_ordinary_messages() {
         "{}",
         both(&out)
     );
-    let stored = fs::read(env.path(&format!(
-        "state/{instance}/messages/records/0000000001.json"
-    )))
-    .unwrap();
+    let stored =
+        fs::read(env.path(&format!("state/{instance}/messages/open/0000000001.json"))).unwrap();
     assert_eq!(
         serde_json::from_slice::<Value>(&stored).unwrap()["ack_required"],
         true

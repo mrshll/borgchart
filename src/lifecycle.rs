@@ -240,7 +240,7 @@ pub fn open_work(state: &StateDir) -> Result<OpenWork, String> {
         Err(f) if f.code == Code::NotConfigured => return Ok(OpenWork::default()),
         Err(f) => return Err(f.message),
     };
-    let snap = store::snapshot(&bus).map_err(|f| f.message)?;
+    let snap = store::open_view(&bus).map_err(|f| f.message)?;
     if !snap.healthy() {
         return Err(format!("team `{}`'s messages are incomplete", bus.instance));
     }
@@ -251,16 +251,12 @@ pub fn open_work(state: &StateDir) -> Result<OpenWork, String> {
 /// The snapshot's caller holds the publication lock while deleting a member.
 pub(crate) fn unacked_work(
     bus: &crate::bus::store::Bus,
-    snap: &crate::bus::store::Snapshot,
+    snap: &crate::bus::store::OpenView,
     only: Option<&str>,
     ignore_sender: Option<&str>,
 ) -> OpenWork {
     let mut work = OpenWork::default();
-    for r in snap
-        .records
-        .values()
-        .filter(|r| r.ack_required && !snap.is_acked(r.seq))
-    {
+    for r in snap.pending() {
         if only.is_none() && !bus.instance.contains('/') && r.to.starts_with("external:") {
             work.items.push(format!("unread {} to {}", r.id, r.to));
             continue;
@@ -412,10 +408,15 @@ impl Server {
     /// (not running, not reachable from here, or tmux missing); that is not
     /// evidence that anything stopped.
     pub fn panes(&self) -> Result<Vec<PaneRow>, String> {
-        self.panes_with(&StatusRead::default())
+        self.read_panes(&StatusRead::default(), false)
     }
 
-    fn panes_with(&self, read: &StatusRead<'_>) -> Result<Vec<PaneRow>, String> {
+    /// Conversion needs to account for every pane before changing the store.
+    pub(crate) fn strict_panes(&self) -> Result<Vec<PaneRow>, String> {
+        self.read_panes(&StatusRead::default(), true)
+    }
+
+    fn read_panes(&self, read: &StatusRead<'_>, strict: bool) -> Result<Vec<PaneRow>, String> {
         let out = read
             .output(self.command().args([
                 "list-panes",
@@ -433,20 +434,34 @@ impl Server {
                 String::from_utf8_lossy(&out.stderr).trim()
             ));
         }
-        Ok(String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .filter_map(|line| {
+        let mut rows = Vec::new();
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let parse = || {
                 let mut p = line.split('|');
-                Some(PaneRow {
+                let row = PaneRow {
                     session: p.next()?.to_string(),
                     window: p.next()?.to_string(),
                     pane_id: p.next()?.to_string(),
                     pane_pid: p.next()?.parse().ok()?,
-                    dead: p.next()? == "1",
+                    dead: match p.next()? {
+                        "1" => true,
+                        "0" => false,
+                        _ if !strict => false,
+                        _ => return None,
+                    },
                     window_id: p.next()?.to_string(),
-                })
-            })
-            .collect())
+                };
+                (!strict || p.next().is_none()).then_some(row)
+            };
+            match parse() {
+                Some(row) => rows.push(row),
+                None if strict => {
+                    return Err(format!("{} returned an unreadable pane", self.describe()));
+                }
+                None => {}
+            }
+        }
+        Ok(rows)
     }
 
     /// An absent or refused recorded socket confirms that the server's
@@ -553,7 +568,7 @@ pub fn pane_liveness(pane: &PaneIdentity) -> Liveness {
 }
 
 fn pane_liveness_with(pane: &PaneIdentity, read: &StatusRead<'_>) -> Liveness {
-    match Server::from_recorded(&pane.socket).panes_with(read) {
+    match Server::from_recorded(&pane.socket).read_panes(read, false) {
         Ok(rows) => pane_in(&rows, &pane.pane_id, pane.pane_pid),
         Err(_) if process_exited_with(pane.pane_pid, read) => Liveness::Gone,
         Err(_) => Liveness::Unknown,

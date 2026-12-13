@@ -228,12 +228,16 @@ fn inbox(
         Some(snap) => (snap, true),
         None => resolve(&bus, read)?,
     };
-    let recipient = Recipient::External(OWNER.into());
+    let recipient = Recipient::External(OWNER.into()).to_string();
     for record in snap.records.values().rev() {
         activity.record(&inst.id, record);
     }
     Ok(Some((
-        store::list(&snap, &recipient).records,
+        snap.records
+            .values()
+            .filter(|r| r.to == recipient && snap.pending(r))
+            .cloned()
+            .collect(),
         complete && snap.healthy(),
     )))
 }

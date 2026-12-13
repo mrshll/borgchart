@@ -1,5 +1,18 @@
 //! Immutable messages, acknowledgements, inboxes and progress.
-//! Mutations lock and rescan the store, refusing unreadable data or gaps.
+//! Mutations validate the open set under the publication lock.
+
+mod acknowledge;
+mod audit;
+mod convert;
+mod read;
+mod settle;
+mod wait;
+
+pub(crate) use acknowledge::try_ack;
+pub use acknowledge::{AckOutcome, AckResult, ack};
+pub(super) use convert::convert;
+pub use read::{Located, OpenView};
+pub use wait::wait;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -13,7 +26,7 @@ use serde_json::{Value, json};
 use crate::state::{self, StateDir};
 
 use super::context::{Actor, Caller};
-use super::fsx::{self, TMP_PREFIX, Written};
+use super::fsx::{self, Publication, TMP_PREFIX};
 use super::layout::StorePaths;
 use super::outcome::{Code, Failure};
 use super::record::{Draft, MAX_RECORD_BYTES, Recipient, Record, parse_record_id, record_id};
@@ -367,26 +380,26 @@ fn read_lock_until(
     deadline: Option<Instant>,
     active: impl Fn() -> bool,
 ) -> Result<ReadLock, Failure> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let file = match fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-        .open(paths.bus_lock())
-    {
-        Ok(f) => f,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(ReadLock::NoStore),
-        Err(e) => return Err(Failure::io("cannot open messages/lock", e)),
+    let Some(file) = existing_lock(paths)? else {
+        return Ok(ReadLock::NoStore);
     };
     let Some(deadline) = deadline else {
         file.lock_shared()
             .map_err(|e| Failure::io("cannot lock messages/lock", e))?;
         return Ok(ReadLock::Held(file));
     };
+    #[cfg(feature = "test-support")]
+    let mut waiting = std::env::var_os("BORGCHART_TEST_READ_LOCK_WAITING");
     loop {
         check_read(active())?;
         match file.try_lock_shared() {
             Ok(()) => return Ok(ReadLock::Held(file)),
             Err(fs::TryLockError::WouldBlock) => {
+                #[cfg(feature = "test-support")]
+                if let Some(path) = waiting.take() {
+                    fs::write(path, b"")
+                        .map_err(|e| Failure::io("cannot signal the test read lock", e))?;
+                }
                 let now = Instant::now();
                 if now >= deadline {
                     return Ok(ReadLock::TimedOut);
@@ -400,14 +413,84 @@ fn read_lock_until(
     }
 }
 
-/// What one poll of a wait saw.
-pub enum WaitSnapshot {
-    Ready(Snapshot),
-    /// The deadline passed while a writer held the lock.
+fn check_read(active: bool) -> Result<(), Failure> {
+    if active {
+        Ok(())
+    } else {
+        Err(Failure::new(Code::Error, "message read cancelled"))
+    }
+}
+
+fn existing_lock(paths: &StorePaths) -> Result<Option<fs::File>, Failure> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
+    match fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(flags.bits() as i32)
+        .open(paths.bus_lock())
+    {
+        Ok(f) if f.metadata().is_ok_and(|meta| meta.is_file()) => Ok(Some(f)),
+        Ok(_) => Err(Failure::new(
+            Code::Corrupt,
+            "messages/lock is not a regular file",
+        )),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(Failure::io("cannot open messages/lock", e)),
+    }
+}
+
+/// A consistent open-set observation for bounded readers.
+pub enum WaitOpen {
+    Ready(OpenView),
     TimedOut,
 }
 
-/// A consistent read for a bounded wait; never waits past `deadline`.
+pub fn wait_open(bus: &Bus, deadline: Instant) -> Result<WaitOpen, Failure> {
+    wait_observation(bus, deadline, false, || true).map(|(open, _)| open)
+}
+
+/// Observe counts and optionally console history under the same shared lock.
+pub(crate) fn wait_observation(
+    bus: &Bus,
+    deadline: Instant,
+    retain_history: bool,
+    active: impl Fn() -> bool,
+) -> Result<(WaitOpen, Option<Snapshot>), Failure> {
+    check_read(active())?;
+    let _lock = match read_lock_until(&bus.paths, Some(deadline), &active)? {
+        ReadLock::TimedOut => return Ok((WaitOpen::TimedOut, None)),
+        ReadLock::NoStore => None,
+        ReadLock::Held(f) => Some(f),
+    };
+    check_read(active())?;
+    let open = scan_open(&bus.paths);
+    check_read(active())?;
+    let history = (retain_history && open.healthy())
+        .then(|| audit::audit(&bus.paths))
+        .filter(Snapshot::healthy);
+    Ok((WaitOpen::Ready(open), history))
+}
+
+pub fn open_view(bus: &Bus) -> Result<OpenView, Failure> {
+    open_view_of(&bus.paths)
+}
+
+pub(crate) fn open_view_of(paths: &StorePaths) -> Result<OpenView, Failure> {
+    let _lock = read_lock(paths)?;
+    Ok(scan_open(paths))
+}
+
+/// Caller holds the publication lock.
+pub(crate) fn scan_open(paths: &StorePaths) -> OpenView {
+    read::load_open(paths)
+}
+
+pub enum WaitSnapshot {
+    Ready(Snapshot),
+    TimedOut,
+}
+
+/// The owner console still observes the whole store.
 pub fn wait_snapshot(bus: &Bus, deadline: Instant) -> Result<WaitSnapshot, Failure> {
     wait_snapshot_with(bus, deadline, || true)
 }
@@ -424,28 +507,81 @@ pub(crate) fn wait_snapshot_with(
         ReadLock::Held(f) => Some(f),
     };
     check_read(active())?;
-    Ok(WaitSnapshot::Ready(scan(&bus.paths)))
+    Ok(WaitSnapshot::Ready(audit::audit(&bus.paths)))
 }
 
-fn check_read(active: bool) -> Result<(), Failure> {
-    if active {
-        Ok(())
-    } else {
-        Err(Failure::new(Code::Error, "message read cancelled"))
-    }
-}
-
-/// A consistent read of the whole store, under `messages/lock` shared.
+/// A consistent read of the whole store under the shared publication lock.
 pub fn snapshot(bus: &Bus) -> Result<Snapshot, Failure> {
-    snapshot_of(&bus.paths)
+    let _lock = read_lock(&bus.paths)?;
+    Ok(audit::audit(&bus.paths))
 }
 
-/// Read a store by its paths.
-pub fn snapshot_of(paths: &StorePaths) -> Result<Snapshot, Failure> {
+/// Validate the entire root store before settling deleted or previously acked
+/// work. An unsuccessful audit changes no store files.
+pub(crate) fn check_before_root_start(paths: &StorePaths, root: &str) -> Result<(), Failure> {
+    let lock = existing_lock(paths)?;
+    if let Some(lock) = &lock {
+        lock.lock()
+            .map_err(|e| Failure::io("cannot lock messages/lock", e))?;
+    }
+    let inspect_damage = |detail| {
+        read::damage(
+            paths,
+            format!("{detail}. Run `brg msg integrity-check --team {root}` from your own shell"),
+        )
+    };
+    let audit = audit::audit(paths);
+    if let Some(first) = audit.problems.first() {
+        return Err(inspect_damage(format!(
+            "the full message audit found damage ({first})"
+        )));
+    }
+    if lock.is_none() {
+        // An unused store may have no lock yet. Publications always create it
+        // before writing any records.
+        return Ok(());
+    }
+    let view = scan_open(paths);
+    if !view.healthy() {
+        return Err(inspect_damage(
+            "the open messages or numbering tail are damaged".into(),
+        ));
+    }
+    settle::settle(paths, &view, true)
+        .map_err(|e| read::damage(paths, format!("cannot settle messages at start: {e}")))
+}
+
+pub fn lookup(paths: &StorePaths, seq: u64) -> Result<Option<Located>, Failure> {
+    if seq == 0 {
+        return Ok(None);
+    }
     let _lock = read_lock(paths)?;
-    #[cfg(feature = "test-support")]
-    mutation_pause("BORGCHART_TEST_SNAPSHOT_PAUSE")?;
-    Ok(scan(paths))
+    read::point(paths, seq, || read::head(paths))
+}
+
+/// For delivery alerts, only a proven acknowledgement clears the old event.
+pub(crate) fn delivery_acknowledged(paths: &StorePaths, id: &str) -> Result<bool, Failure> {
+    let seq = parse_record_id(id)
+        .ok_or_else(|| Failure::new(Code::Invalid, "invalid delivery record ID"))?;
+    let _lock = match read_lock_until(paths, Some(Instant::now()), || true)? {
+        ReadLock::TimedOut => return Err(Failure::new(Code::Timeout, "messages are busy")),
+        ReadLock::Held(lock) => Some(lock),
+        ReadLock::NoStore => None,
+    };
+    Ok(read::point(paths, seq, || read::head(paths))?.is_some_and(|located| located.ack.is_some()))
+}
+
+/// Open work and the latest message from one consistent observation.
+pub(crate) fn feed_start(paths: &StorePaths) -> Result<(OpenView, Option<Record>), Failure> {
+    let _lock = read_lock(paths)?;
+    let view = scan_open(paths);
+    view.require_healthy()?;
+    let last = if view.head == 0 {
+        None
+    } else {
+        view.point(paths, view.head)?.map(|located| located.record)
+    };
+    Ok((view, last))
 }
 
 // --- the store on disk ---
@@ -466,6 +602,8 @@ pub struct Snapshot {
     /// Readable records, by sequence number.
     pub records: BTreeMap<u64, Record>,
     pub acks: BTreeMap<u64, Ack>,
+    pub(crate) unknown_acks: BTreeSet<u64>,
+    pub(crate) acks_unavailable: bool,
     /// Unreadable files, gaps and inconsistencies: any of these stops mutations.
     pub problems: Vec<String>,
     /// Stray temporary files left by a crash (harmless).
@@ -477,23 +615,6 @@ impl Snapshot {
         self.problems.is_empty()
     }
 
-    pub(super) fn require_healthy(&self) -> Result<(), Failure> {
-        match self.problems.first() {
-            None => Ok(()),
-            Some(first) => Err(Failure::new(
-                Code::Corrupt,
-                format!(
-                    "the store is corrupt ({first}{}); mutations are stopped. `brg msg integrity-check` lists the problems",
-                    if self.problems.len() > 1 {
-                        format!(", and {} more", self.problems.len() - 1)
-                    } else {
-                        String::new()
-                    }
-                ),
-            )),
-        }
-    }
-
     pub fn get(&self, id: &str) -> Option<&Record> {
         parse_record_id(id).and_then(|seq| self.records.get(&seq))
     }
@@ -501,123 +622,30 @@ impl Snapshot {
     pub fn is_acked(&self, seq: u64) -> bool {
         self.acks.contains_key(&seq)
     }
+
+    pub(crate) fn pending(&self, r: &Record) -> bool {
+        r.ack_required
+            && !self.acks_unavailable
+            && !self.unknown_acks.contains(&r.seq)
+            && !self.is_acked(r.seq)
+    }
 }
 
-/// Names in a store directory, split into regular names and stray temporaries.
-fn list_dir(dir: &Path, problems: &mut Vec<String>, strays: &mut Vec<PathBuf>) -> Vec<String> {
-    let entries = match fs::read_dir(dir) {
-        Ok(e) => e,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Vec::new(),
-        Err(e) => {
-            problems.push(format!("cannot list {}: {e}", dir.display()));
-            return Vec::new();
-        }
-    };
-    let mut names = Vec::new();
-    for entry in entries {
-        match entry {
-            Ok(entry) => {
-                let name = entry.file_name().to_string_lossy().to_string();
-                if name.starts_with(TMP_PREFIX) {
-                    strays.push(entry.path());
+fn require_healthy(problems: &[String]) -> Result<(), Failure> {
+    match problems.first() {
+        None => Ok(()),
+        Some(first) => Err(Failure::new(
+            Code::Corrupt,
+            format!(
+                "the store is incomplete ({first}{}); mutations are stopped. Run brg msg integrity-check to see the problems",
+                if problems.len() > 1 {
+                    format!(", and {} more", problems.len() - 1)
                 } else {
-                    names.push(name);
-                }
-            }
-            Err(e) => problems.push(format!("cannot list {}: {e}", dir.display())),
-        }
-    }
-    names.sort();
-    names
-}
-
-fn read_limited(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
-    let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
-    if !meta.is_file() {
-        return Err("not a regular file".into());
-    }
-    if meta.len() > limit as u64 {
-        return Err(format!("larger than {limit} bytes"));
-    }
-    fs::read(path).map_err(|e| e.to_string())
-}
-
-/// Read the whole store. Never writes.
-pub fn scan(paths: &StorePaths) -> Snapshot {
-    let mut s = Snapshot::default();
-    let mut problems = Vec::new();
-    let mut strays = Vec::new();
-
-    // Records: `<seq:010>.json`, contiguous from 1.
-    let mut seqs = BTreeSet::new();
-    let records_dir = paths.records_dir();
-    for name in list_dir(&records_dir, &mut problems, &mut strays) {
-        let seq = name
-            .strip_suffix(".json")
-            .filter(|n| n.len() == 10 && n.chars().all(|c| c.is_ascii_digit()))
-            .and_then(|n| n.parse::<u64>().ok())
-            .filter(|n| *n > 0);
-        let Some(seq) = seq else {
-            problems.push(format!("records/{name}: not a record name"));
-            continue;
-        };
-        seqs.insert(seq);
-        let parsed = read_limited(&records_dir.join(&name), MAX_RECORD_BYTES).and_then(|b| {
-            serde_json::from_slice::<Record>(&b).map_err(|e| format!("unreadable: {e}"))
-        });
-        match parsed {
-            Err(e) => problems.push(format!("records/{name}: {e}")),
-            Ok(r) if r.schema != super::SCHEMA => {
-                problems.push(format!("records/{name}: schema {}", r.schema))
-            }
-            Ok(r) if r.seq != seq || r.id != record_id(seq) => {
-                problems.push(format!("records/{name}: holds `{}` (seq {})", r.id, r.seq))
-            }
-            Ok(r) => {
-                s.records.insert(seq, r);
-            }
-        }
-    }
-    // Never enumerate the missing numbers: a stray high-numbered file would
-    // make that unbounded.
-    if let Some(&highest) = seqs.last() {
-        let missing = highest - seqs.len() as u64;
-        if missing > 0 {
-            let first = seqs
-                .iter()
-                .zip(1u64..)
-                .find(|(seq, expected)| **seq != *expected)
-                .map(|(_, expected)| expected)
-                .unwrap_or(highest);
-            problems.push(format!(
-                "gap: {} missing (first: {})",
-                if missing == 1 {
-                    "1 record is".to_string()
-                } else {
-                    format!("{missing} records are")
+                    String::new()
                 },
-                record_id(first)
-            ));
-        }
+            ),
+        )),
     }
-
-    scan_acks(paths, &mut s, &seqs, &mut problems, &mut strays);
-
-    let _ = list_dir(&paths.bus_dir(), &mut Vec::new(), &mut strays);
-    s.problems = problems
-        .iter()
-        .map(|p| hide_paths(p, &paths.root, None))
-        .collect();
-    // Shown relative to the message store, whose path is internal.
-    s.strays = strays
-        .into_iter()
-        .map(|p| {
-            p.strip_prefix(&paths.root)
-                .map(Path::to_path_buf)
-                .unwrap_or(p)
-        })
-        .collect();
-    s
 }
 
 pub fn actor_label(actor: &Actor) -> String {
@@ -629,52 +657,6 @@ pub fn actor_label(actor: &Actor) -> String {
 
 fn is_recipient(actor: &Actor, record: &Record) -> bool {
     actor_label(actor) == record.to
-}
-
-fn scan_acks(
-    paths: &StorePaths,
-    s: &mut Snapshot,
-    seqs: &BTreeSet<u64>,
-    problems: &mut Vec<String>,
-    strays: &mut Vec<PathBuf>,
-) {
-    // Acks: `<id>.json`, by the record's recipient.
-    let acks_dir = paths.acks_dir();
-    for name in list_dir(&acks_dir, problems, strays) {
-        let Some(seq) = name.strip_suffix(".json").and_then(parse_record_id) else {
-            problems.push(format!("acks/{name}: not an ack name"));
-            continue;
-        };
-        let parsed = read_limited(&acks_dir.join(&name), 4096).and_then(|b| {
-            serde_json::from_slice::<Ack>(&b).map_err(|e| format!("unreadable: {e}"))
-        });
-        match parsed {
-            Err(e) => problems.push(format!("acks/{name}: {e}")),
-            Ok(a) if a.schema != super::SCHEMA => {
-                problems.push(format!("acks/{name}: schema {}", a.schema))
-            }
-            Ok(a) if a.id != record_id(seq) => {
-                problems.push(format!("acks/{name}: names `{}`", a.id))
-            }
-            // Only a well-formed ack by the record's recipient counts as consumption.
-            Ok(a) => match s.records.get(&seq) {
-                None if !seqs.contains(&seq) => {
-                    problems.push(format!("acks/{name}: no such record"))
-                }
-                Some(r) if !r.ack_required => problems.push(format!(
-                    "acks/{name}: record does not require acknowledgement"
-                )),
-                Some(r) if !is_recipient(&a.by, r) => problems.push(format!(
-                    "acks/{name}: by {}, but the record is addressed to {}",
-                    actor_label(&a.by),
-                    r.to
-                )),
-                _ => {
-                    s.acks.insert(seq, a);
-                }
-            },
-        }
-    }
 }
 
 /// Parse and shape-check a draft (nothing needs the store yet).
@@ -718,20 +700,23 @@ pub fn publish(bus: &Bus, caller: &Caller, draft_bytes: &[u8]) -> Result<Record,
             "recipient restrictions changed before commit; retry",
         ));
     }
-    let snap = scan(&bus.paths);
-    snap.require_healthy()?;
-    if let Some(missing) = draft.reply_to.iter().find(|id| snap.get(id).is_none()) {
-        return Err(Failure::new(
-            Code::Invalid,
-            format!("`{missing}` names no record"),
-        ));
+    let view = scan_open(&bus.paths);
+    view.require_healthy()?;
+    for id in &draft.reply_to {
+        let seq = parse_record_id(id).expect("validated draft");
+        if view.point(&bus.paths, seq)?.is_none() {
+            return Err(Failure::new(
+                Code::Invalid,
+                format!("{} names no record", id),
+            ));
+        }
     }
     commit(
         &bus,
         &actor,
         draft,
         !recipient.is_some_and(|m| m.posture == "locked"),
-        &snap,
+        &view,
     )
 }
 
@@ -770,7 +755,7 @@ pub fn publish_peer(
     use std::os::unix::fs::OpenOptionsExt;
     let mut draft = parse_draft(draft_bytes)?;
     let actor = peer_actor(sender, target, caller, &draft.to)?;
-    let healthy = |bus: &Bus, shared: bool| {
+    let private = |bus: &Bus| {
         fsx::check_private_dir(&bus.state.root)
             .and_then(|_| fsx::check_private_dir(&bus.paths.root))
             .map_err(|e| {
@@ -783,40 +768,43 @@ pub fn publish_peer(
                     ),
                 )
             })?;
-        fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-            .open(bus.paths.bus_lock())
-            .map_err(|e| {
-                Failure::io(
-                    &format!("team `{}`: cannot open messages/lock", bus.instance),
-                    e,
-                )
-            })?;
-        let snap = if shared {
-            snapshot_of(&bus.paths)
-        } else {
-            Ok(scan(&bus.paths))
-        }
-        .map_err(|e| Failure::new(e.code, format!("team `{}`: {}", bus.instance, e.message)))?;
-        snap.require_healthy()
-            .map_err(|e| Failure::new(e.code, format!("team `{}`: {}", bus.instance, e.message)))?;
-        Ok::<_, Failure>(snap)
-    };
-    let own = healthy(sender, true)?;
-    for id in &mut draft.reply_to {
-        if own
-            .get(id)
-            .is_none_or(|r| r.from != draft.to || r.to != actor_label(&actor))
+        if existing_lock(&bus.paths)
+            .map_err(|e| Failure::new(e.code, format!("team `{}`: {}", bus.instance, e.message)))?
+            .is_none()
         {
             return Err(Failure::new(
-                Code::Invalid,
-                format!(
-                    "`{id}` is not a message from this peer to you; use an ID from `brg msg list` that this peer sent you"
-                ),
+                Code::Corrupt,
+                format!("team `{}`: messages/lock is missing", bus.instance),
             ));
         }
-        *id = super::record::qualified_record_id(&sender.instance, id);
+        Ok::<_, Failure>(())
+    };
+    private(sender)?;
+    {
+        let _lock = read_lock(&sender.paths)?;
+        recheck_authority(sender, caller)?;
+        #[cfg(feature = "test-support")]
+        mutation_pause("BORGCHART_TEST_PEER_REFERENCE_PAUSE")?;
+        let own = scan_open(&sender.paths);
+        let sender_error =
+            |e: Failure| Failure::new(e.code, format!("team `{}`: {}", sender.instance, e.message));
+        own.require_healthy().map_err(sender_error)?;
+        for id in &mut draft.reply_to {
+            let seq = parse_record_id(id).expect("validated draft");
+            if own
+                .point(&sender.paths, seq)
+                .map_err(sender_error)?
+                .is_none_or(|r| r.record.from != draft.to || r.record.to != actor_label(&actor))
+            {
+                return Err(Failure::new(
+                    Code::Invalid,
+                    format!(
+                        "{id} is not a message from this peer to you; use an ID from brg msg list that this peer sent you"
+                    ),
+                ));
+            }
+            *id = super::record::qualified_record_id(&sender.instance, id);
+        }
     }
     #[cfg(feature = "test-support")]
     mutation_pause("BORGCHART_TEST_PUBLISH_PAUSE")?;
@@ -837,9 +825,12 @@ pub fn publish_peer(
     let target = open(&target.state)?;
     let sender = open(&sender.state)?;
     let actor = peer_actor(&sender, &target, caller, &draft.to)?;
-    let snap = healthy(&target, false)?;
+    private(&target)?;
+    let view = scan_open(&target.paths);
+    view.require_healthy()
+        .map_err(|e| Failure::new(e.code, format!("team `{}`: {}", target.instance, e.message)))?;
     recheck_authority(&sender, caller)?;
-    commit(&target, &actor, draft, true, &snap)
+    commit(&target, &actor, draft, true, &view)
 }
 
 fn commit(
@@ -847,9 +838,15 @@ fn commit(
     actor: &Actor,
     draft: Draft,
     ack_required: bool,
-    snap: &Snapshot,
+    view: &OpenView,
 ) -> Result<Record, Failure> {
-    let seq = snap.records.len() as u64 + 1;
+    let seq = view.head.checked_add(1).ok_or_else(|| {
+        Failure::new(
+            Code::Corrupt,
+            "the message store has exhausted its record numbers",
+        )
+    })?;
+    read::check_next(&bus.paths, seq)?;
     let rec = Record {
         ack_required,
         schema: super::SCHEMA,
@@ -869,15 +866,55 @@ fn commit(
             format!("the record would be over {MAX_RECORD_BYTES} bytes; shorten the message"),
         ));
     }
-    match fsx::write_new(&bus.paths.record(seq), &bytes)
-        .map_err(|e| Failure::io("cannot write the record", e))?
-    {
-        Written::Created => Ok(rec),
-        Written::Exists => Err(Failure::new(
-            Code::Corrupt,
-            "the next record already exists; `brg msg integrity-check` lists the problems",
-        )),
+    let path = if ack_required {
+        bus.paths.open_record(seq)
+    } else {
+        bus.paths.settled_record(seq)
+    };
+    let parent = path.parent().expect("record folder");
+    fsx::ensure_private_tree(&bus.paths.root, parent).map_err(|e| {
+        Failure::new(
+            Code::Error,
+            format!(
+                "cannot prepare the record folder: {}",
+                bus.hide_paths(&e.to_string())
+            ),
+        )
+    })?;
+    if view.head > 0 {
+        let tail = if view.records.contains_key(&view.head) {
+            bus.paths.open_record(view.head)
+        } else {
+            bus.paths.settled_record(view.head)
+        };
+        // A preceding writer may have linked its record but failed to sync
+        // the directory. Persist that name before publishing its successor.
+        fsx::sync_dir(tail.parent().expect("tail record folder"))
+            .map_err(|e| Failure::io("cannot sync the preceding record's folder", e))?;
     }
+    match fsx::publish_new(&path, &bytes).map_err(|e| Failure::io("cannot write the record", e))? {
+        Publication::Created => Ok(rec),
+        Publication::Exists => Err(Failure::new(
+            Code::Corrupt,
+            "the next record already exists; run brg msg integrity-check",
+        )),
+        Publication::Uncertain(e) => {
+            let store = owning_store(bus);
+            let mut failure = Failure::new(Code::Error, uncertain("message", &rec.id, store, &e));
+            failure.publication = Some((rec.id, store.to_string()));
+            Err(failure)
+        }
+    }
+}
+
+fn owning_store(bus: &Bus) -> &str {
+    bus.instance.split('/').next().expect("tree ID")
+}
+
+fn uncertain(kind: &str, id: &str, store: &str, error: &io::Error) -> String {
+    format!(
+        "{kind} {id} in {store} was linked but its durability is uncertain ({error}); inspect it with brg msg read {id} --team {store} before retrying"
+    )
 }
 
 /// Deterministic interleavings at the publication and deletion boundaries.
@@ -900,30 +937,20 @@ pub(crate) fn mutation_pause(variable: &str) -> Result<(), Failure> {
 
 // --- listing ---
 
-/// A recipient's progress, computed in one pass over the readable messages.
+/// A recipient's unread message count.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 pub struct Progress {
     pub unread: usize,
-    pub newest: u64,
-    pub lowest_unacked: Option<u64>,
-    pub total: usize,
 }
 
-pub fn progress(bus: &Bus, snap: &Snapshot) -> BTreeMap<String, Progress> {
+pub fn progress(bus: &Bus, view: &OpenView) -> BTreeMap<String, Progress> {
     let mut out: BTreeMap<String, Progress> = BTreeMap::new();
     let mut kept = BTreeMap::new();
-    for r in snap.records.values() {
-        if !*kept.entry(r.to.as_str()).or_insert_with(|| {
+    for r in view.pending() {
+        if *kept.entry(r.to.as_str()).or_insert_with(|| {
             r.to.starts_with(super::record::EXTERNAL_PREFIX) || bus.member(&r.to).is_ok()
         }) {
-            continue;
-        }
-        let p = out.entry(r.to.clone()).or_default();
-        p.total += 1;
-        p.newest = r.seq;
-        if r.ack_required && !snap.is_acked(r.seq) {
-            p.unread += 1;
-            p.lowest_unacked.get_or_insert(r.seq);
+            out.entry(r.to.clone()).or_default().unread += 1;
         }
     }
     out
@@ -933,25 +960,15 @@ pub fn progress(bus: &Bus, snap: &Snapshot) -> BTreeMap<String, Progress> {
 pub struct Inbox {
     pub records: Vec<Record>,
     pub unacked: usize,
-    pub total: usize,
 }
 
 /// Every unacked message to this recipient, oldest first.
-pub fn list(snap: &Snapshot, to: &Recipient) -> Inbox {
+pub fn list(view: &OpenView, to: &Recipient) -> Inbox {
     let to = to.to_string();
-    let mut total = 0;
-    let records: Vec<_> = snap
-        .records
-        .values()
-        .filter(|r| r.to == to)
-        .inspect(|_| total += 1)
-        .filter(|r| r.ack_required && !snap.is_acked(r.seq))
-        .cloned()
-        .collect();
+    let records: Vec<_> = view.pending().filter(|r| r.to == to).cloned().collect();
     Inbox {
         unacked: records.len(),
         records,
-        total,
     }
 }
 
@@ -979,303 +996,19 @@ pub fn full(r: &Record, acked: bool) -> Value {
     v
 }
 
-/// Read one bounded acknowledgement, counting only its intended recipient.
-pub(crate) fn ack_of(paths: &StorePaths, id: &str, to: &str) -> Option<Ack> {
-    let ack: Ack = serde_json::from_slice(&read_limited(&paths.ack(id), 4096).ok()?).ok()?;
-    (ack.schema == super::SCHEMA && ack.id == id && actor_label(&ack.by) == to).then_some(ack)
+/// Read the acknowledgement for a record already observed by the feed.
+pub(crate) fn ack_of(paths: &StorePaths, id: &str, to: &str) -> Result<Option<Ack>, Failure> {
+    read::ack_for(paths, id, to, true)
 }
 
-/// Read only the next immutable record. Missing means no new publication;
-/// an existing unreadable or inconsistent record is never skipped.
+/// Follow an immutable publication. A busy writer is tried on the next poll.
 pub(crate) fn next_record(paths: &StorePaths, seq: u64) -> Result<Option<Record>, Failure> {
-    let path = paths.record(seq);
-    match fs::symlink_metadata(&path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(Failure::io("cannot read the next message", e)),
-        Ok(_) => {}
-    }
-    let bytes = read_limited(&path, MAX_RECORD_BYTES).map_err(|e| {
-        Failure::new(
-            Code::Corrupt,
-            format!("record {} is unreadable: {e}", record_id(seq)),
-        )
-    })?;
-    let record: Record = serde_json::from_slice(&bytes).map_err(|e| {
-        Failure::new(
-            Code::Corrupt,
-            format!("record {} is unreadable: {e}", record_id(seq)),
-        )
-    })?;
-    if record.schema != super::SCHEMA || record.seq != seq || record.id != record_id(seq) {
-        return Err(Failure::new(
-            Code::Corrupt,
-            format!("record {} is inconsistent", record_id(seq)),
-        ));
-    }
-    Ok(Some(record))
-}
-
-fn refresh_acks(
-    bus: &Bus,
-    snap: &mut Snapshot,
-    next: &mut u64,
-    deadline: Instant,
-    check: &mut impl FnMut() -> Result<(), Failure>,
-) -> Result<(), Failure> {
-    #[cfg(feature = "test-support")]
-    if let Some(gate) = std::env::var_os("BORGCHART_TEST_WAIT_BEFORE_ACK_REFRESH") {
-        let gate = std::path::PathBuf::from(gate);
-        fs::write(gate.join("ready"), b"")
-            .map_err(|e| Failure::io("cannot signal the test ack refresh", e))?;
-        while !gate.join("proceed").exists() {
-            check()?;
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Err(Failure::new(Code::Timeout, "test ack refresh timed out"));
-            }
-            std::thread::sleep(POLL.min(remaining));
-        }
-    }
-    let _lock = wait_read_lock(bus, deadline, check)?;
-    // A publisher and recipient may have committed both a message and its
-    // ack since the last poll. Catch up under the same lock as the ack scan.
-    while let Some(record) = next_record(&bus.paths, *next)? {
-        snap.records.insert(*next, record);
-        *next += 1;
-        if Instant::now() >= deadline {
-            return Err(Failure::new(
-                Code::Timeout,
-                "nothing new before the timeout",
-            ));
-        }
-    }
-    snap.acks.clear();
-    let seqs = snap.records.keys().copied().collect();
-    let mut problems = Vec::new();
-    let mut strays = Vec::new();
-    scan_acks(&bus.paths, snap, &seqs, &mut problems, &mut strays);
-    snap.problems = problems;
-    snap.require_healthy()
-}
-
-/// A publisher must not keep a wait from noticing that its member ended.
-fn wait_read_lock(
-    bus: &Bus,
-    deadline: Instant,
-    check: &mut impl FnMut() -> Result<(), Failure>,
-) -> Result<Option<fs::File>, Failure> {
-    loop {
-        check()?;
-        match read_lock_until(
-            &bus.paths,
-            Some(deadline.min(Instant::now() + POLL)),
-            || true,
-        )? {
-            ReadLock::NoStore => return Ok(None),
-            ReadLock::Held(lock) => return Ok(Some(lock)),
-            ReadLock::TimedOut if Instant::now() >= deadline => {
-                return Err(Failure::new(
-                    Code::Timeout,
-                    "nothing new before the timeout",
-                ));
-            }
-            ReadLock::TimedOut => {}
-        }
-    }
-}
-
-/// One scan, then incremental reads. Already-present messages wait for the
-/// minimum; a new unacked message can return sooner. CLI errors back off too.
-pub fn wait(
-    bus: &Bus,
-    caller: &Caller,
-    to: &Recipient,
-    started: Instant,
-    duration: Duration,
-) -> Result<Snapshot, Failure> {
-    let deadline = started + duration;
-    let minimum = started + wait_minimum();
-    let timeout = || Failure::new(Code::Timeout, "nothing new before the timeout");
-    let mut next_liveness = Instant::now();
-    let mut check = || {
-        actor_for(bus, caller)?;
-        if let Caller::Member {
-            member,
-            incarnation,
-        } = caller
-            && Instant::now() >= next_liveness
-        {
-            let live = lifecycle::wait_liveness(&bus.state, member, incarnation);
-            next_liveness = Instant::now() + Duration::from_secs(1);
-            if live == lifecycle::Liveness::Gone {
-                return Err(Failure::new(
-                    Code::Fenced,
-                    format!("{}/{member}'s start ended; stop waiting", bus.instance),
-                ));
-            }
-        }
-        Ok(())
+    let _lock = match read_lock_until(paths, Some(Instant::now()), || true)? {
+        ReadLock::TimedOut => return Ok(None),
+        ReadLock::Held(lock) => Some(lock),
+        ReadLock::NoStore => None,
     };
-    let mut snap = loop {
-        check()?;
-        match wait_snapshot(bus, deadline.min(Instant::now() + POLL))? {
-            WaitSnapshot::Ready(snap) => break snap,
-            WaitSnapshot::TimedOut if Instant::now() >= deadline => return Err(timeout()),
-            WaitSnapshot::TimedOut => {}
-        }
-    };
-    snap.require_healthy()?;
-    let mark = snap.records.last_key_value().map_or(0, |(&seq, _)| seq);
-    let mut next = mark + 1;
-    let recipient = to.to_string();
-    let mut old_pending = snap
-        .records
-        .values()
-        .any(|r| r.to == recipient && r.ack_required && !snap.is_acked(r.seq));
-    #[cfg(feature = "test-support")]
-    if let Some(path) = std::env::var_os("BORGCHART_TEST_WAIT_READY") {
-        fs::write(path, b"").map_err(|e| Failure::io("cannot signal the test wait", e))?;
-    }
-    loop {
-        check()?;
-        let mut arrived = false;
-        while let Some(record) = next_record(&bus.paths, next)? {
-            check()?;
-            arrived |= record.to == recipient && record.ack_required;
-            snap.records.insert(next, record);
-            next += 1;
-            if Instant::now() >= deadline {
-                break;
-            }
-        }
-        if arrived || (old_pending && Instant::now() >= minimum) {
-            refresh_acks(bus, &mut snap, &mut next, deadline, &mut check)?;
-            check()?;
-            let inbox = list(&snap, to);
-            if (old_pending && Instant::now() >= minimum && !inbox.records.is_empty())
-                || inbox.records.iter().any(|r| r.seq > mark)
-            {
-                return Ok(snap);
-            }
-            if inbox.records.is_empty() {
-                // Everything pending at the start was acked: from now on only
-                // a new message returns, without rescanning acks every poll.
-                old_pending = false;
-            }
-        }
-        let now = Instant::now();
-        if now >= deadline {
-            return Err(timeout());
-        }
-        let next_check = if old_pending && minimum > now {
-            deadline.min(minimum)
-        } else {
-            deadline
-        };
-        std::thread::sleep(POLL.min(next_check.saturating_duration_since(now)));
-    }
-}
-
-// --- acknowledging ---
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AckOutcome {
-    Acked,
-    /// It was already acknowledged: nothing changed.
-    Already,
-    NotRequired,
-}
-
-impl AckOutcome {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            AckOutcome::Acked => "acked",
-            AckOutcome::Already => "already",
-            AckOutcome::NotRequired => "not-required",
-        }
-    }
-}
-
-/// Acknowledge records as their recipient. All IDs are checked before any
-/// is written.
-pub fn ack(
-    bus: &Bus,
-    caller: &Caller,
-    ids: &[String],
-) -> Result<Vec<(String, AckOutcome)>, Failure> {
-    acknowledge(bus, caller, ids, true)
-}
-
-/// Acknowledge via the same path, leaving a busy store for the next refresh.
-pub(crate) fn try_ack(bus: &Bus, caller: &Caller, ids: &[String]) -> Result<(), Failure> {
-    acknowledge(bus, caller, ids, false).map(|_| ())
-}
-
-fn acknowledge(
-    bus: &Bus,
-    caller: &Caller,
-    ids: &[String],
-    wait: bool,
-) -> Result<Vec<(String, AckOutcome)>, Failure> {
-    if ids.is_empty() {
-        return Err(Failure::new(Code::Usage, "name at least one record ID"));
-    }
-    let seqs = ids
-        .iter()
-        .map(|id| {
-            parse_record_id(id)
-                .ok_or_else(|| Failure::new(Code::Usage, format!("`{id}` is not a record ID")))
-        })
-        .collect::<Result<Vec<u64>, Failure>>()?;
-    let actor = actor_for(bus, caller)?;
-    let (bus, lock) = lock_for_write(bus, wait)?;
-    let bus = &bus;
-    recheck_authority(bus, caller)?;
-    let snap = scan(&bus.paths);
-    snap.require_healthy()?;
-    for (id, seq) in ids.iter().zip(&seqs) {
-        let rec = snap
-            .records
-            .get(seq)
-            .ok_or_else(|| Failure::new(Code::NotFound, format!("no record `{id}`")))?;
-        if !is_recipient(&actor, rec) {
-            return Err(Failure::new(
-                Code::Refused,
-                format!(
-                    "{id} is addressed to {}; only its recipient may acknowledge it",
-                    rec.to
-                ),
-            ));
-        }
-    }
-    let mut out = Vec::new();
-    let mut seen = BTreeSet::new();
-    for (id, seq) in ids.iter().zip(&seqs) {
-        if !snap.records[seq].ack_required {
-            out.push((id.clone(), AckOutcome::NotRequired));
-            continue;
-        }
-        if snap.is_acked(*seq) || !seen.insert(*seq) {
-            out.push((id.clone(), AckOutcome::Already));
-            continue;
-        }
-        let a = Ack {
-            schema: super::SCHEMA,
-            id: id.clone(),
-            by: actor.clone(),
-            at: time::utc_now(),
-        };
-        let bytes = serde_json::to_vec(&a).map_err(|e| Failure::new(Code::Error, e.to_string()))?;
-        let outcome = match fsx::write_new(&bus.paths.ack(id), &bytes)
-            .map_err(|e| Failure::io("cannot write the ack", e))?
-        {
-            Written::Created => AckOutcome::Acked,
-            Written::Exists => AckOutcome::Already,
-        };
-        out.push((id.clone(), outcome));
-    }
-    drop(lock);
-    Ok(out)
+    Ok(read::point_record(paths, seq)?.map(|(record, _)| record))
 }
 
 // --- check ---
@@ -1304,41 +1037,4 @@ pub fn check(bus: &Bus) -> Result<CheckReport, Failure> {
         ));
     }
     Ok(report)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn scan_finds_gaps_and_garbage() {
-        let dir = tempfile::tempdir().unwrap();
-        let paths = StorePaths::from_root(dir.path());
-        assert!(scan(&paths).healthy());
-        let rec = |seq: u64| Record {
-            ack_required: true,
-            schema: super::super::SCHEMA,
-            id: record_id(seq),
-            seq,
-            at: "2026-11-05T19:00:00.000Z".into(),
-            from: "a".into(),
-            to: "lead".into(),
-            reply_to: vec![],
-            body: String::new(),
-        };
-        for seq in [1, 3] {
-            fsx::write_new(&paths.record(seq), &serde_json::to_vec(&rec(seq)).unwrap()).unwrap();
-        }
-        let s = scan(&paths);
-        assert_eq!(s.records.len(), 2);
-        assert!(
-            s.problems.iter().any(|p| p.contains("gap")),
-            "{:?}",
-            s.problems
-        );
-        fsx::write_new(&paths.record(2), b"{not json").unwrap();
-        let s = scan(&paths);
-        assert!(!s.healthy());
-        assert!(s.problems.iter().all(|p| !p.contains("gap")));
-        assert!(s.problems.iter().any(|p| p.contains("0000000002")));
-    }
 }

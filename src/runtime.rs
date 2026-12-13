@@ -645,14 +645,23 @@ fn start_members(
     {
         let paths = StorePaths::new(state);
         if paths.validate(&state.id)? {
+            if !state.id.contains('/') {
+                store::check_before_root_start(&paths, &state.id)
+                    .map_err(|e| message_start_error(inst, &e.message))?;
+            }
             let snap =
-                store::snapshot_of(&paths).map_err(|e| unreadable_store(inst, &e.message))?;
+                store::open_view_of(&paths).map_err(|e| message_start_error(inst, &e.message))?;
             if !snap.healthy() {
-                return Err(unreadable_store(inst, "incomplete messages"));
+                let root = state.id.split('/').next().expect("tree ID");
+                return Err(message_start_error(
+                    inst,
+                    &format!(
+                        "the open messages or numbering tail are damaged. Run `brg msg integrity-check --team {root}` from your own shell"
+                    ),
+                ));
             }
             if let Some(old) = &previous {
                 let bus = store::open(state).map_err(|e| e.message)?;
-                let snap = store::snapshot(&bus).map_err(|e| e.message)?;
                 for (member, meta) in &old.members {
                     if (!joining || member_ids.contains(member))
                         && probe
@@ -2747,10 +2756,10 @@ fn full_start_members(
         .collect())
 }
 
-/// Why a start refuses a team whose messages can't be read.
-fn unreadable_store(inst: &Instance, e: &str) -> String {
+/// Why a start could not proceed after checking the message store.
+fn message_start_error(inst: &Instance, e: &str) -> String {
     format!(
-        "team `{}`'s messages can't be read ({e}), so nothing was started; create a new team instead (`brg create`), and send its open work again",
+        "nothing was started for team `{}` ({e}). Fix the reported problem and retry the start",
         inst.id
     )
 }
@@ -3215,7 +3224,7 @@ pub fn delete_member(mut inst: Instance, name: &str, force: bool) -> Result<Vec<
             Err(f) if f.code == Code::NotConfigured => return Ok(lifecycle::OpenWork::default()),
             Err(f) => return Err(f.message),
         };
-        let snap = store::scan(&bus.paths);
+        let snap = store::scan_open(&bus.paths);
         if !snap.healthy() {
             return Err("messages are incomplete".into());
         }
@@ -3430,7 +3439,7 @@ pub fn delete(mut inst: Instance, force: bool) -> Result<Vec<String>, String> {
             }
             Err(f) => return Err(f.message),
         };
-        let snap = store::scan(&bus.paths);
+        let snap = store::scan_open(&bus.paths);
         if !snap.healthy() {
             return Err("messages are incomplete".into());
         }
@@ -4572,16 +4581,15 @@ pub(crate) fn status_with_messages(
     let mut messages = None;
     let (counts, bus_note) = {
         match store::open(&inst.state).and_then(|bus| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
             let identity = retain_messages
                 .then(|| std::fs::File::open(bus.paths.identity()).ok())
                 .flatten();
-            let snap = match store::wait_snapshot_with(
-                &bus,
-                std::time::Instant::now() + std::time::Duration::from_secs(1),
-                || read.active(),
-            )? {
-                store::WaitSnapshot::Ready(snap) => snap,
-                store::WaitSnapshot::TimedOut => {
+            let (open, history) =
+                store::wait_observation(&bus, deadline, identity.is_some(), || read.active())?;
+            let snap = match open {
+                store::WaitOpen::Ready(snap) => snap,
+                store::WaitOpen::TimedOut => {
                     return Err(crate::bus::outcome::Failure::new(
                         crate::bus::outcome::Code::Timeout,
                         "messages are busy",
@@ -4595,16 +4603,26 @@ pub(crate) fn status_with_messages(
                 ));
             }
             let counts = store::progress(&bus, &snap);
-            messages = identity.map(|identity| StatusMessages {
-                tree: bus.instance,
-                identity,
-                snapshot: snap,
-            });
+            messages = identity
+                .zip(history)
+                .map(|(identity, snapshot)| StatusMessages {
+                    tree: bus.instance,
+                    identity,
+                    snapshot,
+                });
             Ok(counts)
         }) {
             Ok(counts) => (Some(counts), None),
             Err(error) if error.code == crate::bus::outcome::Code::Timeout => {
                 (None, Some("messages busy; try again".to_string()))
+            }
+            Err(error)
+                if error.message
+                    == crate::bus::layout::conversion_hint(
+                        inst.id.split('/').next().expect("team ID"),
+                    ) =>
+            {
+                (None, Some(error.message))
             }
             Err(_) => (
                 None,
@@ -5087,13 +5105,17 @@ fn status_with_counts(
         };
         rows.push(row);
     }
-    if let Some(note) = bus_note
-        && let Some(row) = rows.iter_mut().find(|r| r.kind == "member")
-    {
-        row.detail = Some(match row.detail.take() {
-            Some(detail) => format!("{detail}; {note}"),
-            None => note.to_string(),
-        });
+    if let Some(note) = bus_note {
+        if let Some(row) = rows.iter_mut().find(|r| r.kind == "member") {
+            row.detail = Some(match row.detail.take() {
+                Some(detail) => format!("{detail}; {note}"),
+                None => note.to_string(),
+            });
+        } else if note
+            == crate::bus::layout::conversion_hint(inst.id.split('/').next().expect("team ID"))
+        {
+            return Err(note.to_string());
+        }
     }
     for (role_name, role) in &v.team.team_roles {
         let copies: Vec<_> = inst
@@ -5680,7 +5702,9 @@ pub enum SendError {
     Uncertain(String),
     Committed {
         id: String,
+        store: String,
         delivery: &'static str,
+        durability_uncertain: bool,
         message: String,
     },
 }
@@ -5746,6 +5770,15 @@ pub struct SendOutcome {
 }
 
 fn send_failure(f: crate::bus::outcome::Failure) -> SendError {
+    if let Some((id, store)) = f.uncertain_publication() {
+        return SendError::Committed {
+            id: id.into(),
+            store: store.into(),
+            delivery: "uncertain",
+            durability_uncertain: true,
+            message: f.message,
+        };
+    }
     if f.code == crate::bus::outcome::Code::NotConfigured {
         SendError::NotAlive(f.message)
     } else {
@@ -6109,7 +6142,10 @@ pub fn send(
             .is_some_and(|d| {
                 d.incarnation == inc.incarnation
                     && matches!(d.outcome.as_str(), "blocked" | "uncertain")
-                    && !target_bus.paths.ack(&d.id).exists()
+                    && !matches!(
+                        store::delivery_acknowledged(&target_bus.paths, &d.id),
+                        Ok(true)
+                    )
             })
         {
             Ok(())
@@ -6133,6 +6169,8 @@ pub fn send(
             if locked {
                 Err(SendError::Committed {
                     id: record.id,
+                    store,
+                    durability_uncertain: false,
                     delivery: if uncertain {
                         "uncertain"
                     } else {

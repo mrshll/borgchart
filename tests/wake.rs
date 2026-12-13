@@ -1125,7 +1125,11 @@ fn unified_send_rechecks_dialogs_after_paste_and_reports_locked_uncertainty() {
         let snap = borgchart::bus::store::snapshot(&bus).unwrap();
         assert_eq!(snap.records[&1].ack_required, !locked);
         assert_eq!(
-            borgchart::bus::store::progress(&bus, &snap)["state/m"].unread,
+            borgchart::bus::store::progress(&bus, &borgchart::bus::store::open_view(&bus).unwrap())
+                .get("state/m")
+                .copied()
+                .unwrap_or_default()
+                .unread,
             usize::from(!locked)
         );
         if locked {
@@ -1134,7 +1138,10 @@ fn unified_send_rechecks_dialogs_after_paste_and_reports_locked_uncertainty() {
                 incarnation: "m-1".into(),
             };
             let ack = borgchart::bus::store::ack(&bus, &actor, &["m1".into()]).unwrap();
-            assert_eq!(ack[0].1, borgchart::bus::store::AckOutcome::NotRequired);
+            assert_eq!(
+                ack.outcomes[0].1,
+                borgchart::bus::store::AckOutcome::NotRequired
+            );
             assert!(!bus.paths.ack("m1").exists());
             assert!(
                 borgchart::lifecycle::open_work(&e.state)
@@ -1180,7 +1187,11 @@ fn locked_delivery_has_no_ack_hint_and_stays_no_ack_after_posture_change() {
     let snap = borgchart::bus::store::snapshot(&bus).unwrap();
     assert!(!snap.records[&1].ack_required);
     assert_eq!(
-        borgchart::bus::store::progress(&bus, &snap)["state/m"].unread,
+        borgchart::bus::store::progress(&bus, &borgchart::bus::store::open_view(&bus).unwrap())
+            .get("state/m")
+            .copied()
+            .unwrap_or_default()
+            .unread,
         0
     );
     let wrong_actor = borgchart::bus::context::Caller::External {
@@ -1230,7 +1241,10 @@ fn an_ack_file_for_a_locked_record_is_corrupt_not_consumption() {
         incarnation: "m-1".into(),
     };
     assert_eq!(
-        borgchart::bus::store::ack(&bus, &actor, &["m1".into()]).unwrap()[0].1,
+        borgchart::bus::store::ack(&bus, &actor, &["m1".into()])
+            .unwrap()
+            .outcomes[0]
+            .1,
         borgchart::bus::store::AckOutcome::NotRequired
     );
     assert!(

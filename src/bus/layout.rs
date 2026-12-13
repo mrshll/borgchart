@@ -5,6 +5,8 @@ use crate::state::StateDir;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+pub(super) const FORMAT: u32 = 5;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StorePaths {
     pub root: PathBuf,
@@ -12,9 +14,15 @@ pub struct StorePaths {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct StoreIdentity {
-    format: u32,
-    root: String,
+pub(super) struct StoreIdentity {
+    pub format: u32,
+    pub root: String,
+}
+
+pub(crate) fn conversion_hint(root: &str) -> String {
+    format!(
+        "team `{root}` uses message store format 4; stop the entire tree with `brg stop {root}`, then run `brg msg convert --team {root}` from outside the tree"
+    )
 }
 
 impl StorePaths {
@@ -60,7 +68,8 @@ impl StorePaths {
             match name.to_str() {
                 Some("store.json") if kind.is_file() => identity = true,
                 Some("lock") if kind.is_file() => {}
-                Some("records" | "acks") if kind.is_dir() => {}
+                Some("open" | "records" | "acks") if kind.is_dir() => {}
+                Some(name) if name.starts_with(fsx::TMP_PREFIX) && kind.is_file() => {}
                 _ => return Err(damaged("its messages folder holds an unexpected entry")),
             }
         }
@@ -72,15 +81,16 @@ impl StorePaths {
         }
         let bytes =
             std::fs::read(self.identity()).map_err(|_| damaged("store.json cannot be read"))?;
-        let value: serde_json::Value =
-            serde_json::from_slice(&bytes).map_err(|_| damaged("store.json cannot be read"))?;
-        if value["format"] != super::SCHEMA {
-            return Err(damaged("store.json names another format"));
-        }
         let identity: StoreIdentity =
-            serde_json::from_value(value).map_err(|_| damaged("store.json cannot be read"))?;
+            serde_json::from_slice(&bytes).map_err(|_| damaged("store.json cannot be read"))?;
         if identity.root != root {
             return Err(damaged("store.json names another tree root"));
+        }
+        if identity.format == 4 {
+            return Err(conversion_hint(root));
+        }
+        if identity.format != FORMAT {
+            return Err(damaged("store.json names another format"));
         }
         Ok(true)
     }
@@ -98,17 +108,13 @@ impl StorePaths {
         fsx::ensure_private_tree(&state.root, &self.root)
             .map_err(|e| format!("cannot create message storage: {e}"))?;
         let identity = StoreIdentity {
-            format: super::SCHEMA,
+            format: FORMAT,
             root: state.id.clone(),
         };
         let bytes = serde_json::to_vec(&identity).map_err(|e| e.to_string())?;
         fsx::write_new(&self.identity(), &bytes)
             .map_err(|e| format!("cannot write store.json: {e}"))?;
         Ok(())
-    }
-
-    pub fn bus_dir(&self) -> PathBuf {
-        self.root.clone()
     }
 
     /// Publication lock, taken after the team's lifecycle lock when both apply.
@@ -118,9 +124,23 @@ impl StorePaths {
     pub fn records_dir(&self) -> PathBuf {
         self.root.join("records")
     }
-    /// Records are named by sequence number: `records/<seq:010>.json`.
-    pub fn record(&self, seq: u64) -> PathBuf {
-        self.records_dir().join(format!("{seq:010}.json"))
+    pub fn open_dir(&self) -> PathBuf {
+        self.root.join("open")
+    }
+    pub fn open_record(&self, seq: u64) -> PathBuf {
+        self.open_dir().join(format!("{seq:010}.json"))
+    }
+    pub(super) const BUCKET_SIZE: u64 = 1_000;
+
+    pub(super) fn bucket(seq: u64) -> u64 {
+        (seq - 1) / Self::BUCKET_SIZE
+    }
+    pub(super) fn bucket_dir(&self, bucket: u64) -> PathBuf {
+        self.records_dir().join(format!("{bucket:06}"))
+    }
+    pub fn settled_record(&self, seq: u64) -> PathBuf {
+        self.bucket_dir(Self::bucket(seq))
+            .join(format!("{seq:010}.json"))
     }
     pub fn acks_dir(&self) -> PathBuf {
         self.root.join("acks")
