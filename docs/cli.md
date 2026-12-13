@@ -114,9 +114,10 @@ before trying again.
 ## Owner console Activity
 
 Only `brg status -i` from an outside caller shows Activity previews. The panel
-at the bottom of Tree shows recent published messages across readable trees,
-including acknowledged and member-to-member traffic. Naming a team scopes Tree. Activity
-shows newest first with UTC times and short sender and recipient names. Equal
+at the bottom of Tree considers the last 64 message IDs in each readable tree,
+including acknowledged and member-to-member traffic. A backwards clock step can
+put a message with a later timestamp outside the last 64 IDs. Naming a team
+scopes Tree. Activity shows newest first with UTC times and short sender and recipient names. Equal
 times are ordered by tree name, then newest sequence in that tree. A busy or
 unreadable store can leave gaps while other trees' traffic stays visible.
 

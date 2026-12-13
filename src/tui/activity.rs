@@ -1,4 +1,4 @@
-//! Bounded display rows from the owner console's inbox snapshots.
+//! Bounded display rows from the owner console's recent message reads.
 
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
@@ -8,12 +8,12 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use crate::bus::record::{EXTERNAL_PREFIX, Record};
+use crate::bus::store::ACTIVITY_LIMIT;
 use crate::bus::time::parse_utc;
 use crate::tree::Tone;
 
 use super::{safe_chars, tone_style};
 
-const HISTORY: usize = 64;
 const PREVIEW_BYTES: usize = 1024;
 
 #[derive(Default)]
@@ -35,7 +35,7 @@ impl Activity {
         };
         // Newest timestamp first, then tree name and newest store sequence.
         let key = (at, Reverse(tree.to_owned()), record.seq);
-        if self.rows.len() == HISTORY {
+        if self.rows.len() == ACTIVITY_LIMIT {
             if self
                 .rows
                 .first_key_value()

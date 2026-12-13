@@ -6,15 +6,14 @@ use std::time::{Duration, Instant, SystemTime};
 use crate::address::{self, Instance};
 use crate::bus::context::{Caller, OWNER};
 use crate::bus::outcome::{Code, Failure};
-use crate::bus::record::{Draft, Recipient, Record};
-use crate::bus::store::{self, Bus, Snapshot, WaitSnapshot};
+use crate::bus::record::Record;
+use crate::bus::store::{self, TO_OWNER};
 use crate::bus::time::parse_utc;
 use crate::runtime::{self, SendError, SendOutcome, StatusMessages, StatusRow};
 use crate::tmux::StatusRead;
 
 use super::{Section, activity::Activity, reviews::Review};
 
-const TO_OWNER: &str = "external:owner";
 const BLOCK_AGE: Duration = Duration::from_secs(120);
 
 pub(super) fn caller() -> Caller {
@@ -199,13 +198,6 @@ impl Needs {
     }
 }
 
-fn snapshot(bus: &Bus, read: &StatusRead<'_>) -> Result<Snapshot, Failure> {
-    match store::wait_snapshot_with(bus, Instant::now(), || read.active())? {
-        WaitSnapshot::Ready(snap) => Ok(snap),
-        WaitSnapshot::TimedOut => Err(Failure::new(Code::Timeout, "messages are busy")),
-    }
-}
-
 /// A root member resolves its own owner request by replying to it in the same
 /// store. The reply depends on its originals being acknowledged first.
 fn inbox(
@@ -219,113 +211,33 @@ fn inbox(
         Err(e) if e.code == Code::NotConfigured => return Ok(None),
         Err(e) => return Err(e),
     };
-    // A status observation is for display. Pending resolutions always
-    // start from a fresh read and take the usual validating write path.
-    let observed = observed
-        .and_then(|messages| messages.for_store(&bus))
-        .filter(|snap| resolution_ids(snap, |author| root_author(&bus, author)).is_empty());
-    let (snap, complete) = match observed {
-        Some(snap) => (snap, true),
-        None => resolve(&bus, read)?,
+    let observe = || store::wait_console(&bus, Instant::now(), || read.active());
+    let mut view = match observed.and_then(|messages| messages.for_store(&bus)) {
+        Some(view) => view,
+        None => observe()?,
     };
-    let recipient = Recipient::External(OWNER.into()).to_string();
-    for record in snap.records.values().rev() {
+    let mut complete = view.complete;
+    if complete && !view.resolutions.is_empty() && read.active() {
+        complete = store::try_resolve_owner(&bus, || read.active()).is_ok();
+        // Some writes may have succeeded even on error. If the next read
+        // is busy, keep the readable inbox until another refresh.
+        match observe() {
+            Ok(new) => view = new,
+            Err(_) => complete = false,
+        }
+    }
+    for record in &view.activity {
         activity.record(&inst.id, record);
     }
     Ok(Some((
-        snap.records
-            .values()
-            .filter(|r| r.to == recipient && snap.pending(r))
+        view.open
+            .pending()
+            .filter(|r| r.to == TO_OWNER)
             .cloned()
             .collect(),
-        complete && snap.healthy(),
+        complete && view.complete,
     )))
 }
-
-fn resolve(bus: &Bus, read: &StatusRead<'_>) -> Result<(Snapshot, bool), Failure> {
-    let mut snap = snapshot(bus, read)?;
-    let mut complete = snap.healthy();
-    if complete {
-        let ids = resolution_ids(&snap, |author| root_author(bus, author));
-        if !ids.is_empty() && read.active() {
-            complete = store::try_ack(bus, &caller(), &ids).is_ok();
-            // Some writes may have succeeded even on error. If the next read
-            // is busy, keep the readable inbox until another refresh.
-            match snapshot(bus, read) {
-                Ok(new) => snap = new,
-                Err(_) => complete = false,
-            }
-        }
-    }
-    Ok((snap, complete))
-}
-
-fn root_author(bus: &Bus, author: &str) -> bool {
-    let Some((team, member)) = author.rsplit_once('/') else {
-        return false;
-    };
-    if team != bus.instance || team.contains('/') {
-        return false;
-    }
-    if let Some(issued) = bus.record.members.get(member)
-        && issued.deleted
-    {
-        // IDs are never reused. The published owner record is evidence of
-        // the tombstoned member's authority at the time it was sent.
-        return true;
-    }
-    bus.meta.members.contains_key(member) && bus.is_tree_root_member(member)
-}
-
-fn valid_owner_record(record: &Record, snap: &Snapshot) -> bool {
-    record.to == TO_OWNER
-        && record.ack_required
-        && parse_utc(&record.at).is_some()
-        && record.reply_to.iter().all(|id| {
-            snap.get(id)
-                .is_some_and(|original| original.seq < record.seq)
-        })
-        && (Draft {
-            to: record.to.clone(),
-            body: record.body.clone(),
-            reply_to: record.reply_to.clone(),
-        })
-        .check_shape()
-        .is_ok()
-}
-
-fn resolution_ids(snap: &Snapshot, root_author: impl Fn(&str) -> bool) -> Vec<String> {
-    let mut ids = Vec::new();
-    for reply in snap
-        .records
-        .values()
-        .filter(|r| !r.reply_to.is_empty() && valid_owner_record(r, snap))
-    {
-        if !root_author(&reply.from) {
-            continue;
-        }
-        let originals: Vec<_> = reply
-            .reply_to
-            .iter()
-            .filter_map(|id| {
-                let original = snap.get(id)?;
-                (original.from == reply.from && valid_owner_record(original, snap))
-                    .then_some(original)
-            })
-            .collect();
-        if originals.is_empty()
-            || (snap.is_acked(reply.seq) && originals.iter().all(|r| snap.is_acked(r.seq)))
-        {
-            continue;
-        }
-        // Sequence order also puts prerequisites before newer replies when
-        // the author has replied to a resolution.
-        ids.extend(originals.into_iter().map(|r| r.id.clone()));
-        ids.push(reply.id.clone());
-    }
-    ids
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -403,39 +315,5 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["m3", "m2", "m4", "Inspect the ramp", "m6", "m1", "m5"]
         );
-    }
-
-    #[test]
-    fn resolution_puts_each_original_before_its_equal_time_reply() {
-        let snap = Snapshot {
-            records: [
-                (1, record(1, &[])),
-                (2, record(2, &[])),
-                (3, record(3, &["m1", "m2"])),
-            ]
-            .into(),
-            ..Snapshot::default()
-        };
-        assert_eq!(
-            resolution_ids(&snap, |author| author == "roads-east/lead-owl"),
-            ["m1", "m2", "m3"]
-        );
-    }
-
-    #[test]
-    fn resolution_skips_replies_with_stale_or_corrupt_references() {
-        let mut corrupt = record(4, &["m1"]);
-        corrupt.at = "unknown".into();
-        let snap = Snapshot {
-            records: [
-                (1, record(1, &[])),
-                (2, record(2, &["m1", "roads-west:m1"])),
-                (3, record(3, &["m1", "m9"])),
-                (4, corrupt),
-            ]
-            .into(),
-            ..Snapshot::default()
-        };
-        assert!(resolution_ids(&snap, |author| author == "roads-east/lead-owl").is_empty());
     }
 }

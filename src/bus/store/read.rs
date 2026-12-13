@@ -1,8 +1,8 @@
 //! The open set, the numbering tail and validated point reads.
 
 use super::{
-    Ack, Failure, MAX_RECORD_BYTES, Record, StorePaths, TMP_PREFIX, actor_label, hide_paths,
-    parse_record_id, record_id, time,
+    Ack, Failure, MAX_RECORD_BYTES, Record, StorePaths, TMP_PREFIX, actor_label, check_read,
+    hide_paths, parse_record_id, record_id, time,
 };
 use crate::bus::{SCHEMA, outcome::Code, record::Recipient};
 use std::collections::{BTreeMap, BTreeSet};
@@ -367,7 +367,10 @@ fn settled_exists(paths: &StorePaths, seq: u64) -> io::Result<bool> {
         && regular(&paths.settled_record(seq))?)
 }
 
-pub(super) fn load_open(paths: &StorePaths) -> OpenView {
+pub(super) fn load_open(
+    paths: &StorePaths,
+    active: impl Fn() -> bool,
+) -> Result<OpenView, Failure> {
     let mut names = Names::load(paths);
     let head = names.head(paths);
     let mut view = OpenView {
@@ -379,10 +382,11 @@ pub(super) fn load_open(paths: &StorePaths) -> OpenView {
         Err(e) => {
             names.problems.push(e.to_string());
             view.problems = names.finish(paths).0;
-            return view;
+            return Ok(view);
         }
     };
     for &seq in &names.open {
+        check_read(active())?;
         let path = paths.open_record(seq);
         let record = match read_record(&path, seq) {
             Ok(Some(record)) if record.ack_required => record,
@@ -438,7 +442,7 @@ pub(super) fn load_open(paths: &StorePaths) -> OpenView {
         view.records.insert(seq, record);
     }
     view.problems = names.finish(paths).0;
-    view
+    Ok(view)
 }
 
 pub(super) fn point(
@@ -455,6 +459,15 @@ pub(super) fn point(
         }
         return Ok(None);
     };
+    let ack = point_ack(paths, &record, is_settled)?;
+    Ok(Some(Located { record, ack }))
+}
+
+pub(super) fn point_ack(
+    paths: &StorePaths,
+    record: &Record,
+    is_settled: bool,
+) -> Result<Option<Ack>, Failure> {
     let id = &record.id;
     let ack = ack_for(paths, id, &record.to, record.ack_required)?;
     if is_settled
@@ -467,7 +480,7 @@ pub(super) fn point(
             format!("settled record {id} is missing its acknowledgement"),
         ));
     }
-    Ok(Some(Located { record, ack }))
+    Ok(ack)
 }
 
 /// Read a record for the feed, which observes acknowledgement events separately.

@@ -162,6 +162,9 @@ Outside a team, `brg status -i` opens **Tree** with live Activity below it.
 Tab and Shift-Tab switch between Tree and **Needs you**. Needs you shows
 unacked owner messages, members observed blocked for at least two minutes across all trees,
 and [GitHub pull requests ready for your review](cli.md#owner-console-reviews).
+Needs you includes owner messages regardless of age and looks up the records
+needed to validate open replies. Activity reads a [recent window](cli.md#owner-console-activity).
+Damage in settled history outside those reads can still be found by a full audit.
 Rows are newest first, with unknown times last. Age starts at message
 publication, the blocked observation, or the latest review request.
 Equal times keep their order within each source, with local needs before

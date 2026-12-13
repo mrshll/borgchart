@@ -4550,23 +4550,23 @@ pub fn status(inst: &Instance) -> Result<Vec<StatusRow>, String> {
     status_with_messages(inst, false, &StatusRead::default()).0
 }
 
-/// A healthy message observation for the owner panes of the same refresh.
+/// A message observation for the owner panes of the same refresh.
 pub(crate) struct StatusMessages {
     tree: String,
     // Keep the file open so a replacement cannot reuse its inode.
     identity: std::fs::File,
-    snapshot: store::Snapshot,
+    view: store::ConsoleView,
 }
 
 impl StatusMessages {
-    pub(crate) fn for_store(self, bus: &store::Bus) -> Option<store::Snapshot> {
+    pub(crate) fn for_store(self, bus: &store::Bus) -> Option<store::ConsoleView> {
         if self.tree != bus.instance {
             return None;
         }
         let before = self.identity.metadata().ok()?;
         let current = std::fs::symlink_metadata(bus.paths.identity()).ok()?;
         (current.is_file() && before.dev() == current.dev() && before.ino() == current.ino())
-            .then_some(self.snapshot)
+            .then_some(self.view)
     }
 }
 
@@ -4585,32 +4585,28 @@ pub(crate) fn status_with_messages(
             let identity = retain_messages
                 .then(|| std::fs::File::open(bus.paths.identity()).ok())
                 .flatten();
-            let (open, history) =
-                store::wait_observation(&bus, deadline, identity.is_some(), || read.active())?;
-            let snap = match open {
-                store::WaitOpen::Ready(snap) => snap,
-                store::WaitOpen::TimedOut => {
-                    return Err(crate::bus::outcome::Failure::new(
-                        crate::bus::outcome::Code::Timeout,
-                        "messages are busy",
-                    ));
-                }
+            let plain;
+            let open = if let Some(identity) = identity {
+                let view = store::wait_console(&bus, deadline, || read.active())?;
+                &messages
+                    .insert(StatusMessages {
+                        tree: bus.instance.clone(),
+                        identity,
+                        view,
+                    })
+                    .view
+                    .open
+            } else {
+                plain = store::wait_open_with(&bus, deadline, || read.active())?.ready()?;
+                &plain
             };
-            if !snap.healthy() {
+            if !open.healthy() {
                 return Err(crate::bus::outcome::Failure::new(
                     crate::bus::outcome::Code::Corrupt,
                     "incomplete messages",
                 ));
             }
-            let counts = store::progress(&bus, &snap);
-            messages = identity
-                .zip(history)
-                .map(|(identity, snapshot)| StatusMessages {
-                    tree: bus.instance,
-                    identity,
-                    snapshot,
-                });
-            Ok(counts)
+            Ok(store::progress(&bus, open))
         }) {
             Ok(counts) => (Some(counts), None),
             Err(error) if error.code == crate::bus::outcome::Code::Timeout => {

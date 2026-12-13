@@ -315,7 +315,8 @@ enum Command {
         /// keeps its own refresh interval.
         /// Esc returns from Tree to the selected need.
         /// Esc in the Needs list resets it. Esc or q backs out of details.
-        /// Activity previews recent messages across trees when height allows.
+        /// Activity previews recent messages across trees when height allows,
+        /// drawn from the last 64 message IDs per tree.
         /// q quits from the top level. Inside a team, j/k or arrows move,
         /// a shows all or folds quiet rows, Enter expands or attaches,
         /// and r refreshes.
