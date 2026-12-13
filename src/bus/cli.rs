@@ -101,6 +101,15 @@ pub enum MsgCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Pack complete ranges of settled messages and finish interrupted cleanup.
+    ///
+    /// Run from outside a team with --team ROOT and the exact root team ID.
+    /// A tree can stay running. Open messages defer their own range.
+    Pack {
+        /// Preview which ranges can be packed or cleaned up without writing.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Args, Clone)]
@@ -265,6 +274,7 @@ pub fn msg(instance: Option<&str>, command: MsgCommand, started: Instant) -> Exi
             json,
         } => wait(instance, external, timeout, full, json, started),
         MsgCommand::IntegrityCheck { json } => check(instance, json),
+        MsgCommand::Pack { dry_run } => pack(instance, dry_run),
         MsgCommand::Read { id, json } => finish(
             json,
             (|| {
@@ -537,4 +547,44 @@ fn check(instance: Option<&str>, json: bool) -> ExitCode {
         println!("{}: {} record(s)", code.as_str(), report.records);
     }
     ExitCode::from(code.exit())
+}
+
+fn pack(instance: Option<&str>, dry_run: bool) -> ExitCode {
+    let mut report = store::PackReport::default();
+    let result = (|| {
+        let id = context::instance(instance)?;
+        if !matches!(context::caller(None)?, Caller::External { .. }) {
+            return Err(Failure::new(
+                Code::Refused,
+                "run brg msg pack --team ROOT from outside any team",
+            ));
+        }
+        if !crate::names::is_valid_member_id(&id) {
+            return Err(Failure::new(
+                Code::Usage,
+                "use --team ROOT with the exact root team ID",
+            ));
+        }
+        let bus = open_bus(Some(&id))?;
+        store::pack_explicit(&bus, dry_run, &mut report)
+    })();
+    let text = report.text(dry_run);
+    match result {
+        Ok(()) => finish(
+            false,
+            Ok(Output {
+                json: Value::Null,
+                text: if text.is_empty() {
+                    "No message ranges to pack\n".into()
+                } else {
+                    text
+                },
+                code: Code::Ok,
+            }),
+        ),
+        Err(error) => {
+            print!("{text}");
+            finish(false, Err(error))
+        }
+    }
 }

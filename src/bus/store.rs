@@ -5,6 +5,8 @@ mod acknowledge;
 mod audit;
 mod console;
 mod pack;
+mod pack_write;
+mod packing;
 mod read;
 mod settle;
 mod wait;
@@ -12,6 +14,7 @@ mod wait;
 pub use acknowledge::{AckOutcome, AckResult, ack};
 pub(crate) use acknowledge::{try_ack, try_resolve_owner};
 pub(crate) use console::{ACTIVITY_LIMIT, ConsoleView, TO_OWNER};
+pub(super) use packing::{PackReport, pack_explicit};
 pub(crate) use read::Points;
 pub use read::{Located, OpenView};
 pub use wait::wait;
@@ -617,6 +620,7 @@ pub struct Snapshot {
     /// Stray temporary files left by a crash (harmless).
     pub strays: Vec<PathBuf>,
     pub(crate) warnings: Vec<String>,
+    packed_leftovers: BTreeSet<u64>,
 }
 
 impl Snapshot {

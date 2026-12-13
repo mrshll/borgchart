@@ -65,6 +65,7 @@ pub(super) fn audit(paths: &StorePaths) -> Snapshot {
                         result.warnings.push(format!(
                             "matching loose record: records/{bucket:06}/{seq:010}.json"
                         ));
+                        result.packed_leftovers.insert(bucket);
                     }
                     Ok(Some(_)) => names.problems.push(format!(
                         "loose record conflicts with packed {}",
@@ -175,6 +176,7 @@ pub(super) fn load_acks(
                     result
                         .warnings
                         .push(format!("matching loose acknowledgement: acks/{name}"));
+                    result.packed_leftovers.insert(StorePaths::bucket(seq));
                 } else {
                     names.problems.push(format!(
                         "acks/{name}: loose acknowledgement conflicts with packed {}",

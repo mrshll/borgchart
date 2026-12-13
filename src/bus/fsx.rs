@@ -76,22 +76,29 @@ pub fn write_new(path: &Path, contents: &[u8]) -> io::Result<Written> {
 }
 
 pub(super) fn publish_new(path: &Path, contents: &[u8]) -> io::Result<Publication> {
+    publish_new_with(path, |file| file.write_all(contents))
+}
+
+pub(super) fn publish_new_with(
+    path: &Path,
+    write: impl FnOnce(&mut fs::File) -> io::Result<()>,
+) -> io::Result<Publication> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("path has no parent directory"))?;
     create_private_dirs(parent)?;
     let tmp = temp_sibling(path);
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)?;
     let result = (|| {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)?;
         #[cfg(feature = "test-support")]
         if std::env::var_os("BORGCHART_TEST_PUBLISH_WRITE_ERROR").as_deref() == path.file_name() {
             return Err(io::Error::other("test file write failure"));
         }
-        file.write_all(contents)?;
+        write(&mut file)?;
         file.sync_all()?;
         match fs::hard_link(&tmp, path) {
             Ok(()) => Ok(true),

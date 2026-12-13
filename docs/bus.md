@@ -139,6 +139,17 @@ brg msg integrity-check --team dev-team-k3f9 --json
 {"ok": true, "code": 0, "outcome": "ok", "records": 2, "errors": [], "warnings": []}
 ```
 
+**Pack:** From outside any team, use the exact root team ID. The tree can stay running.
+
+```sh
+brg msg pack --team dev-team-k3f9 --dry-run
+brg msg pack --team dev-team-k3f9
+```
+
+The preview shows which ranges can be packed, which are deferred, and which have verified loose files left to clean up. It leaves the store untouched. A real run can finish deferred settlement first, including work for positively deleted recipients. An open message or a reply held for its open original defers only its own range. A range becomes eligible at exactly 1,000 settled messages, even when it includes the newest message.
+
+Packing preserves IDs, messages and acknowledgements. The command checks the store before writing and verifies the durable pack before removing loose copies. If packing is interrupted, run the same command again to finish verified cleanup. When the command reports damage, use `brg msg integrity-check --team ROOT` to inspect it before retrying.
+
 ## Damage and status
 
 A foreign store identity or damage in the open set or numbering tail stops publication and acknowledgement. Inbox can show readable messages with `store: incomplete`. Damage confined to settled history can leave ordinary inbox, send and ack operations usable. `msg integrity-check`, a start in the root team, or a read or reply that looks up an affected ID can find that damage. A missing record at or below the store head is damage.
