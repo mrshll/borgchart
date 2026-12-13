@@ -86,6 +86,91 @@ fn finish(mut child: Child) -> Output {
 }
 
 #[test]
+fn automatic_status_packs_only_one_eligible_range_across_two_trees() {
+    let env = Env::new();
+    let roots = [
+        env.create("oncall", "work/a"),
+        env.create("oncall", "work/b"),
+    ];
+    for (index, root) in roots.iter().enumerate() {
+        let lead = env.member(root, "lead");
+        let store = env.path(&format!("state/{root}/messages"));
+        fs::create_dir_all(store.join("open")).unwrap();
+        fs::create_dir_all(store.join("acks")).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(store.join("lock"))
+            .unwrap();
+        let count = if index == 0 { 2001 } else { 1000 };
+        for seq in 1..=count {
+            let id = format!("m{seq}");
+            let open = index == 0 && matches!(seq, 1 | 2001);
+            let parent = if open {
+                store.join("open")
+            } else {
+                store.join(format!("records/{:06}", (seq - 1) / 1000))
+            };
+            fs::create_dir_all(&parent).unwrap();
+            fs::write(
+                parent.join(format!("{seq:010}.json")),
+                json!({
+                    "schema": 4, "id": id, "seq": seq, "at": "2026-01-02T03:04:05Z",
+                    "from": "external:ops", "to": format!("{root}/{lead}"),
+                    "body": "Fixture message", "ack_required": true,
+                })
+                .to_string(),
+            )
+            .unwrap();
+            if !open {
+                fs::write(store.join(format!("acks/{id}.json")), json!({
+                    "schema": 4, "id": id, "at": "2026-01-02T03:04:06Z",
+                    "by": { "type": "member", "member": format!("{root}/{lead}"), "incarnation": "fixture-start" },
+                }).to_string()).unwrap();
+            }
+        }
+    }
+    env.config("auto_pack_messages: 'true'\n");
+    env.fails(&["validate", "oncall"]);
+    env.config("auto_pack_messages: true\n");
+    let first = env.path(&format!("state/{}/messages/records/000001.jsonl", roots[0]));
+    let second = env.path(&format!("state/{}/messages/records/000000.jsonl", roots[1]));
+    for count in [1, 2] {
+        let status = env.ok(&["status", "--json"]);
+        let rows: Vec<Value> = serde_json::from_slice(&status.stdout).unwrap();
+        for root in &roots {
+            assert!(rows.iter().any(|row| row["team"] == root.as_str()));
+        }
+        assert_eq!(
+            [&first, &second]
+                .into_iter()
+                .filter(|path| path.is_file())
+                .count(),
+            count
+        );
+    }
+    let pinned_and_incomplete = env.path(&format!("state/{}/messages", roots[0]));
+    for seq in [1, 2001] {
+        assert!(
+            pinned_and_incomplete
+                .join(format!("open/{seq:010}.json"))
+                .exists()
+        );
+        assert!(
+            !pinned_and_incomplete
+                .join(format!("records/{:06}.jsonl", (seq - 1) / 1000))
+                .exists()
+        );
+    }
+    for (root, expected) in roots.iter().zip([2001, 1000]) {
+        let out = env.ok(&["msg", "integrity-check", "--team", root, "--json"]);
+        let checked: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(checked["records"], expected);
+    }
+}
+
+#[test]
 fn plain_message_round_trip_and_missing_reference() {
     let env = Env::new();
     let instance = env.create("oncall", "work/a");

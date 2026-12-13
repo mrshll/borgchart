@@ -95,7 +95,9 @@ pub enum MsgCommand {
         #[arg(long)]
         json: bool,
     },
-    /// Check the team's message storage. Never writes.
+    /// Audit the team's message storage.
+    ///
+    /// The audit is read-only. Optional automatic packing can run after the report.
     IntegrityCheck {
         /// Print the report as JSON.
         #[arg(long)]
@@ -114,7 +116,7 @@ pub enum MsgCommand {
 
 #[derive(Args, Clone)]
 pub struct Who {
-    /// Another member's inbox, read-only.
+    /// List another member's inbox.
     #[arg(long, conflicts_with = "external")]
     pub member: Option<String>,
     /// The inbox of `external:NAME` (default: owner without team context).

@@ -113,6 +113,7 @@ pub(super) fn audit(paths: &StorePaths) -> Snapshot {
                 .push(format!("settled reply {} has an open original", record.id));
         }
     }
+    names.observe_pack(paths, numbers.last().copied().unwrap_or(0));
     (result.problems, result.strays) = names.finish(paths);
     result
 }

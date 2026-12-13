@@ -30,7 +30,7 @@ fn private_directory(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn check_directories(paths: &StorePaths, bucket: u64) -> Result<(), Failure> {
+pub(super) fn check_directories(paths: &StorePaths, bucket: u64) -> Result<usize, Failure> {
     for path in [
         paths.records_dir(),
         paths.bucket_dir(bucket),
@@ -40,8 +40,9 @@ pub(super) fn check_directories(paths: &StorePaths, bucket: u64) -> Result<(), F
         private_directory(&path).map_err(|e| damage(paths, e))?;
     }
     let mut names = Names::default();
-    names.records(&paths.bucket_dir(bucket), Some(bucket));
-    super::require_healthy(&names.finish(paths).0)
+    let records = names.records(&paths.bucket_dir(bucket), Some(bucket)).len();
+    super::require_healthy(&names.finish(paths).0)?;
+    Ok(records)
 }
 
 /// The caller selects one range and holds an exclusive publication lock. This
@@ -49,13 +50,31 @@ pub(super) fn check_directories(paths: &StorePaths, bucket: u64) -> Result<(), F
 pub(super) fn pack_range(paths: &StorePaths, bucket: u64) -> Result<(), Failure> {
     fsx::check_private_dir(&paths.root).map_err(|e| damage(paths, e))?;
     check_directories(paths, bucket)?;
-    let exists = pack::present(paths, bucket).map_err(|e| damage(paths, e))?;
-    if !exists {
-        publish_range(paths, bucket)?;
-        #[cfg(feature = "test-support")]
-        super::mutation_pause("BORGCHART_TEST_PACK_PUBLISHED_PAUSE")?;
+    if pack::present(paths, bucket).map_err(|e| damage(paths, e))? {
+        finish_range(paths, bucket, false)
+    } else {
+        publish_and_finish(paths, bucket)
     }
-    finish_range(paths, bucket, !exists)
+}
+
+/// An automatic attempt skips a stale candidate and leaves existing packs
+/// alone. The caller holds the observed publication lock exclusively.
+pub(super) fn pack_unpacked_range(paths: &StorePaths, bucket: u64) -> Result<(), Failure> {
+    if pack::present(paths, bucket).map_err(|e| damage(paths, e))? {
+        return Ok(());
+    }
+    fsx::check_private_dir(&paths.root).map_err(|e| damage(paths, e))?;
+    if check_directories(paths, bucket)? as u64 != StorePaths::BUCKET_SIZE {
+        return Ok(());
+    }
+    publish_and_finish(paths, bucket)
+}
+
+fn publish_and_finish(paths: &StorePaths, bucket: u64) -> Result<(), Failure> {
+    publish_range(paths, bucket)?;
+    #[cfg(feature = "test-support")]
+    super::mutation_pause("BORGCHART_TEST_PACK_PUBLISHED_PAUSE")?;
+    finish_range(paths, bucket, true)
 }
 
 fn publish_range(paths: &StorePaths, bucket: u64) -> Result<(), Failure> {

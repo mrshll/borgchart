@@ -129,7 +129,7 @@ If an ack fails before it commits and an earlier ack in the batch has committed,
 
 Ack everything you've taken on, then wait. Claude arms one wait with its Bash tool in background mode, and on exit 9 waits again. Codex runs no wait: it finishes its turn, and brg queues each new message into its session as its next turn. A waiting member with unacked messages is woken about once a minute.
 
-**Check:** `brg msg integrity-check [--json]` reports gaps, unreadable files and stray temporaries, without writing.
+**Check:** `brg msg integrity-check [--json]` reports gaps, unreadable files and stray temporaries. The audit is read-only. With automatic packing enabled, an eligible range can be packed after the report.
 
 ```sh
 brg msg integrity-check --team dev-team-k3f9 --json
@@ -149,6 +149,12 @@ brg msg pack --team dev-team-k3f9
 The preview shows which ranges can be packed, which are deferred, and which have verified loose files left to clean up. It leaves the store untouched. A real run can finish deferred settlement first, including work for positively deleted recipients. An open message or a reply held for its open original defers only its own range. A range becomes eligible at exactly 1,000 settled messages, even when it includes the newest message.
 
 Packing preserves IDs, messages and acknowledgements. The command checks the store before writing and verifies the durable pack before removing loose copies. If packing is interrupted, run the same command again to finish verified cleanup. When the command reports damage, use `brg msg integrity-check --team ROOT` to inspect it before retrying.
+
+### Automatic packing
+
+Make sure every client using a store supports packed reads before packing it or enabling automatic packing. Set `auto_pack_messages: true` in [global configuration](format.md#configyaml) to opt in. Manual packing works with the setting off.
+
+A command that observes a full range of 1,000 settled messages can try to pack one range after finishing its work and flushing its output. This includes reads such as `msg list` and `msg integrity-check`. It tries the publication lock once and skips a busy or stale range. Verifying and syncing the pack adds time to the observing command. A failure warns on stderr and preserves the command's output and exit status. Explicit packing handles its own work, and its dry run leaves the store untouched.
 
 ## Damage and status
 

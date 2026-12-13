@@ -378,6 +378,250 @@ fn checked_history(f: &Fixture) -> borgchart::bus::store::Snapshot {
     snapshot
 }
 
+fn auto_pack_config(f: &Fixture, setting: &str) {
+    fs::write(
+        f.dir.path().join("config.yaml"),
+        format!("schema: 1\n{setting}"),
+    )
+    .unwrap();
+}
+
+#[test]
+fn automatic_pack_is_opt_in_and_leaves_preview_and_point_reads_alone() {
+    let f = Fixture::new();
+    write_settled(&f, 1..=1000);
+    let store = f.store_dir();
+    let path = store.join("records/000000.jsonl");
+    let before = f.tree();
+    assert!(ids(&f.inbox(&As::Member("lead"), &[])).is_empty());
+    assert_eq!(f.tree(), before);
+    for setting in [
+        "",
+        "auto_pack_messages: false\n",
+        "auto_pack_messages: 'true'\n",
+        "auto_pack_messages: null\n",
+        "auto_pack_messages: broken\n",
+        "auto_pack_messages: true\nunknown_key: true\n",
+    ] {
+        auto_pack_config(&f, setting);
+        let before = f.tree();
+        assert!(ids(&f.inbox(&As::Member("lead"), &[])).is_empty());
+        assert_eq!(f.tree(), before, "{setting}");
+    }
+    assert!(!path.exists());
+
+    auto_pack_config(&f, "auto_pack_messages: true\n");
+    let before = f.tree();
+    let preview = pack_cli(&f, true);
+    assert_eq!(preview.code, 0, "{}", preview.stderr);
+    assert_eq!(f.tree(), before);
+    let point = f.brg(&As::Operator, &["msg", "read", "m1000", "--json"], None);
+    assert_eq!(point.code, 0, "{:?}", point.json);
+    assert_eq!(f.tree(), before);
+
+    let inbox = f.inbox(&As::Member("lead"), &[]);
+    assert!(ids(&inbox).is_empty());
+    assert!(path.is_file(), "ordinary inbox did not pack the full tail");
+    assert_eq!(checked_history(&f).records.len(), 1000);
+
+    auto_pack_config(&f, "auto_pack_messages: false\n");
+    write_settled(&f, 1001..=2000);
+    assert_eq!(pack_cli(&f, false).code, 0);
+    assert!(store.join("records/000001.jsonl").is_file());
+}
+
+#[test]
+fn automatic_audit_packs_one_range_and_leaves_damaged_observations_alone() {
+    let f = Fixture::new();
+    write_settled(&f, 1..=2000);
+    auto_pack_config(&f, "auto_pack_messages: true\n");
+    let store = f.store_dir();
+    let loose = store.join("records/000001/0000001500.json");
+    let saved = fs::read(&loose).unwrap();
+    fs::write(&loose, b"unreadable").unwrap();
+    let before = f.tree();
+    let audit = || f.brg(&As::Operator, &["msg", "integrity-check", "--json"], None);
+    let bad = audit();
+    assert_ne!(bad.code, 0, "{:?}", bad.json);
+    assert_eq!(f.tree(), before);
+    fs::write(&loose, saved).unwrap();
+    let good = audit();
+    assert_eq!(good.code, 0, "{:?}", good.json);
+    assert_eq!(good.json["records"], 2000);
+    assert!(store.join("records/000000.jsonl").is_file());
+    assert!(!store.join("records/000001.jsonl").exists());
+    assert_eq!(audit().json["records"], 2000);
+    assert!(store.join("records/000001.jsonl").is_file());
+    assert!(checked_history(&f).is_acked(2000));
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn automatic_pack_warns_without_changing_a_failed_commands_result() {
+    let f = Fixture::new();
+    write_settled(&f, 1..=2000);
+    let command = |json| {
+        let mut cmd = f.command(&As::Member("helper"), &["msg", "ack", "m1"]);
+        if json {
+            cmd.arg("--json");
+        }
+        cmd
+    };
+    for json in [false, true] {
+        auto_pack_config(&f, "auto_pack_messages: false\n");
+        let disabled = command(json).output().unwrap();
+        assert!(!disabled.status.success());
+        if json {
+            let result: Value = serde_json::from_slice(&disabled.stdout).unwrap();
+            assert_eq!(result["ok"], false);
+        }
+
+        auto_pack_config(&f, "auto_pack_messages: true\n");
+        let before = f.tree();
+        let injected = command(json)
+            .env("BORGCHART_TEST_PUBLISH_WRITE_ERROR", "000000.jsonl")
+            .output()
+            .unwrap();
+        assert_eq!(injected.status, disabled.status);
+        assert_eq!(injected.stdout, disabled.stdout);
+        let warning = injected
+            .stderr
+            .strip_prefix(disabled.stderr.as_slice())
+            .unwrap();
+        let warning = std::str::from_utf8(warning).unwrap();
+        assert!(warning.contains("automatic packing"));
+        assert!(!warning.contains(f.dir.path().to_str().unwrap()));
+        assert_eq!(warning.lines().count(), 1);
+        assert_eq!(f.tree(), before);
+    }
+
+    let rolled_forward = output(command(true).output().unwrap());
+    assert_eq!(rolled_forward.code, 4);
+    assert_eq!(rolled_forward.json["ok"], false);
+    let store = f.store_dir();
+    assert!(store.join("records/000000.jsonl").exists());
+    assert!(!store.join("records/000001.jsonl").exists());
+    assert!(checked_history(&f).is_acked(1));
+}
+
+#[cfg(feature = "test-support")]
+fn auto_pack_paused_after_output(f: &Fixture, gate: &Path) -> std::process::Child {
+    use std::io::{BufRead, BufReader};
+    use std::sync::mpsc;
+
+    let mut child = f
+        .command(&As::Member("lead"), &["msg", "list", "--json"])
+        .env("BORGCHART_TEST_AUTO_PACK_PAUSE", gate)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_for_pack_gate(&mut child, &gate.with_extension("waiting"));
+    let stdout = child.stdout.take().unwrap();
+    let (send_line, receive_line) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        BufReader::new(stdout).read_line(&mut line).unwrap();
+        let _ = send_line.send(line);
+    });
+    let line = receive_line
+        .recv_timeout(Duration::from_secs(2))
+        .unwrap_or_else(|_| {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("message output was not readable before the pack attempt");
+        });
+    let result: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(result["ok"], true);
+    child
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn automatic_pack_flushes_output_then_skips_busy_or_stale_candidates() {
+    for case in [
+        "busy",
+        "lock",
+        "store",
+        "vanished",
+        "shortened",
+        "already packed",
+    ] {
+        let f = Fixture::new();
+        write_settled(&f, 1..=1000);
+        auto_pack_config(&f, "auto_pack_messages: true\n");
+        let store = f.store_dir();
+        let gate = f.dir.path().join("attempt");
+        let child = auto_pack_paused_after_output(&f, &gate);
+        let observed_pack = store.join("records/000000.jsonl");
+        let mut busy = None;
+        match case {
+            "busy" => {
+                let held = fs::File::open(store.join("lock")).unwrap();
+                held.try_lock().unwrap();
+                busy = Some(held);
+            }
+            "lock" => {
+                fs::remove_file(store.join("lock")).unwrap();
+                fs::File::create(store.join("lock")).unwrap();
+            }
+            "store" | "vanished" => {
+                fs::rename(&store, f.dir.path().join("previous-store")).unwrap();
+                if case == "store" {
+                    f.write_store(TEAM);
+                    write_settled(&f, 1..=1000);
+                }
+            }
+            "shortened" => {
+                fs::remove_file(store.join("records/000000/0000001000.json")).unwrap();
+                fs::remove_file(store.join("acks/m1000.json")).unwrap();
+            }
+            "already packed" => {
+                let packed = pack_cli(&f, false);
+                assert_eq!(packed.code, 0, "{}", packed.stderr);
+                write_loose(&f, 1, &packed_entry(1), false);
+            }
+            _ => unreachable!(),
+        }
+        let before = f.tree();
+        fs::write(&gate, b"").unwrap();
+        let outcome = finish_within(child, Duration::from_secs(2));
+        assert_eq!(outcome.code, 0, "{case}: {}", outcome.stderr);
+        assert!(outcome.stderr.is_empty(), "{case}: {}", outcome.stderr);
+        drop(busy);
+        fs::remove_file(&gate).unwrap();
+        assert_eq!(f.tree(), before, "{case}");
+        assert_eq!(observed_pack.exists(), case == "already packed");
+    }
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn an_automatic_pack_candidate_does_not_delay_a_fenced_wait() {
+    let f = Fixture::new();
+    write_settled(&f, 1..=1000);
+    auto_pack_config(&f, "auto_pack_messages: true\n");
+    let ready = f.dir.path().join("wait-ready");
+    let mut waiter = f
+        .command(&As::Member("lead"), &["msg", "wait", "--json"])
+        .env("BORGCHART_TEST_WAIT_READY", &ready)
+        .env(
+            "BORGCHART_TEST_AUTO_PACK_PAUSE",
+            f.dir.path().join("pack-after-fence"),
+        )
+        .env("BORGCHART_WAIT_MIN_MS", "60000")
+        .env("BORGCHART_WAIT_TIMEOUT_MS", "8000")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_for_pack_gate(&mut waiter, &ready);
+    f.write_incarnation("lead", "lead-replacement", true);
+    let outcome = finish_within(waiter, Duration::from_secs(2));
+    assert_eq!(outcome.code, 8, "{:?} {}", outcome.json, outcome.stderr);
+    assert!(!f.store_dir().join("records/000000.jsonl").exists());
+}
+
 #[test]
 fn pack_previews_without_writes_and_packs_an_exactly_full_tail() {
     use std::os::unix::fs::PermissionsExt;

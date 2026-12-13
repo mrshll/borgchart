@@ -3,6 +3,7 @@
 
 mod acknowledge;
 mod audit;
+pub(crate) mod automatic;
 mod console;
 mod pack;
 mod pack_write;

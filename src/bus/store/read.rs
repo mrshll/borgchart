@@ -1,8 +1,8 @@
 //! The open set, the numbering tail and validated point reads.
 
 use super::{
-    Ack, Failure, MAX_RECORD_BYTES, Record, StorePaths, TMP_PREFIX, actor_label, check_read,
-    hide_paths, parse_record_id, record_id, time,
+    Ack, Failure, MAX_RECORD_BYTES, Record, StorePaths, TMP_PREFIX, actor_label, automatic,
+    check_read, hide_paths, parse_record_id, record_id, time,
 };
 use crate::bus::{SCHEMA, outcome::Code, record::Recipient};
 use std::collections::{BTreeMap, BTreeSet};
@@ -209,6 +209,22 @@ impl Names {
             self.problems.push(format!(
                 "records/{bucket:06}: directory beyond the next record number"
             ));
+        }
+    }
+
+    /// Bucket names below the checked head can propose work. The writer
+    /// verifies the selected bucket's completeness again under its lock.
+    pub fn observe_pack(&self, paths: &StorePaths, head: u64) {
+        if !self.problems.is_empty() || head < StorePaths::BUCKET_SIZE || !automatic::wanted() {
+            return;
+        }
+        let full = head / StorePaths::BUCKET_SIZE;
+        if let Some(bucket) = self.buckets.range(..full).copied().find(|&bucket| {
+            let first = bucket * StorePaths::BUCKET_SIZE + 1;
+            let last = (bucket + 1) * StorePaths::BUCKET_SIZE;
+            !self.packs.contains(&bucket) && self.open.range(first..=last).next().is_none()
+        }) {
+            automatic::observe(paths, bucket);
         }
     }
 
@@ -470,6 +486,9 @@ pub(super) fn load_open(
             }
         }
         view.records.insert(seq, record);
+    }
+    if active() {
+        names.observe_pack(paths, head);
     }
     view.problems = names.finish(paths).0;
     Ok(view)
