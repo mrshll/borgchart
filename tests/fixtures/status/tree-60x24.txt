@@ -15,8 +15,8 @@ borgchart    needs you 3  ! 1 alert  · 1 idle
 │                                                          │
 ╰──────────────────────────────────────────────────────────╯
 ╭ Activity · UTC ──────────────────────────────────────────╮
-│ 11:59:57 crew-ash → crew-elm  The west pier survey finish│
-│ 11:22:00 crew-owl-01 → owner  Approve bridge detour? Afte│
+│ 11:59:57 roads-e…pan-fir  cre…ash → cre…elm  The west pie│
+│ 11:22:00 roads-w…pection  cre…-01 → owner  Approve bridge│
 │                                                          │
 │                                                          │
 ╰──────────────────────────────────────────────────────────╯

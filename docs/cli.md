@@ -117,14 +117,19 @@ Only `brg status -i` from an outside caller shows Activity previews. The panel
 at the bottom of Tree considers the last 64 message IDs in each readable tree,
 including acknowledged and member-to-member traffic. A backwards clock step can
 put a message with a later timestamp outside the last 64 IDs. Naming a team
-scopes Tree. Activity shows newest first with UTC times and short sender and recipient names. Equal
-times are ordered by tree name, then newest sequence in that tree. A busy or
-unreadable store can leave gaps while other trees' traffic stays visible.
+scopes Tree. Activity shows newest first with UTC times, the sender's full team
+path, and the route. A member recipient's name includes its team path when it
+differs from the row's team. For an outside sender, the team column names the
+message's tree and the route starts with `external:<name>`. Equal times are
+ordered by tree name, then newest sequence in that tree. A busy or unreadable
+store can leave gaps while other trees' traffic stays visible.
 
 The console keeps up to 64 recent rows for display and takes up to 1 KiB from
-the start of each message. Each preview fits on one line in the cells left
-after its route. A short terminal shows a cue in place of the Activity panel
-to leave room for Tree. Viewing Activity leaves message state untouched.
+the start of each message. The team and route columns align across visible rows.
+Narrow widths shorten labels to leave room for a one-line preview. An outside
+sender can shorten to `:name`. At very narrow widths the team and preview take
+priority over the route. A short terminal shows a cue in place of the Activity
+panel to leave room for Tree. Viewing Activity leaves message state untouched.
 
 ## Runtime
 

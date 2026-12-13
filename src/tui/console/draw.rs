@@ -552,8 +552,9 @@ mod tests {
             if width == 60 {
                 assert!(review.contains('…') && !review.contains(REPO), "{needs}");
             } else if width == 200 {
+                let lead_in = LONG_TRAFFIC.rsplit_once(' ').unwrap().0;
                 assert!(
-                    review.contains(REPO) && tree.contains(LONG_TRAFFIC),
+                    review.contains(REPO) && tree.contains(lead_in),
                     "{needs}\n{tree}"
                 );
             }
@@ -568,6 +569,56 @@ mod tests {
             short,
             include_str!("../../../tests/fixtures/status/tree-60x10.txt").trim_end()
         );
+    }
+
+    #[test]
+    fn activity_keeps_wide_labels_and_unsafe_text_from_displacing_previews() {
+        let mut console = Console::default();
+        let tree = "roads-river-crossing-inspection";
+        for (seq, child) in [(1, "fir"), (2, "oak")] {
+            console.activity.record(
+                tree,
+                &Record {
+                    from: format!("{tree}/span-界🙂-{child}/crew-\u{202e}ash"),
+                    to: format!("{tree}/span-界🙂-{child}/crew-\u{1b}elm"),
+                    ..request(
+                        seq,
+                        "2026-01-01T11:22:00Z",
+                        "橋 open\nnext\u{2028}span\u{2029}ready\u{1b}\u{202e}",
+                    )
+                },
+            );
+        }
+        for width in [6, 18, 26, 60, 120] {
+            let mut terminal = Terminal::new(TestBackend::new(width, 5)).unwrap();
+            let frame = paint(&mut terminal, |frame| {
+                console.draw_activity(frame, frame.area(), false);
+            });
+            let rows: Vec<_> = frame.lines().skip(1).take(2).collect();
+            assert_eq!(rows.len(), 2, "{frame}");
+            for row in &rows {
+                assert!(row.starts_with('│') && row.ends_with('│'), "{frame}");
+                assert!(row.contains('橋'), "{frame}");
+                assert!(
+                    !row.contains(['\u{1b}', '\u{202e}', '\u{2028}', '\u{2029}']),
+                    "{frame}"
+                );
+            }
+            if width >= 60 {
+                assert!(
+                    rows[0].contains("oak") && rows[1].contains("fir"),
+                    "{frame}"
+                );
+            }
+            if width == 120 {
+                for row in rows {
+                    assert!(
+                        row.contains("crew-ash → crew-elm") && row.contains("open next span ready"),
+                        "{frame}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -670,11 +721,11 @@ mod tests {
             }
             if width == 60 {
                 assert!(
-                    rows[17].contains("… → ") && rows[17].contains("West pier"),
+                    rows[17].contains('…') && rows[17].contains("West pier"),
                     "{screen}"
                 );
                 assert!(
-                    rows[18].contains("crew-ash → lead-owl  Pier A 橋") && rows[18].contains("BC"),
+                    rows[18].contains("Pier A 橋") && rows[18].contains("BC"),
                     "{screen}"
                 );
                 assert!(!rows[19].contains("橋"), "{screen}");
@@ -714,12 +765,12 @@ mod tests {
         let traffic: Vec<_> = screen.lines().filter(|row| row.contains(" → ")).collect();
         assert_eq!(traffic.len(), 64);
         assert!(
-            traffic[0].contains("00:01:09 crew-west → lead-owl  Pier survey 69"),
+            traffic[0].contains("00:01:09 roads-west  crew-west → lead-owl  Pier survey 69"),
             "newest row: {}",
             traffic[0]
         );
         assert!(
-            traffic[63].contains("00:00:06 crew-east → lead-owl  Pier survey 06"),
+            traffic[63].contains("00:00:06 roads-east  crew-east → lead-owl  Pier survey 06"),
             "oldest row: {}",
             traffic[63]
         );

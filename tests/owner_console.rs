@@ -463,16 +463,22 @@ fn outside_activity_shows_published_traffic_across_trees_without_exposing_it_els
         "{wide}"
     );
     let mut lines = activity.lines().skip(1);
-    for (time, route, body) in [
-        ("02:00:02", "lead-owl → traffic", "West deck is ready"),
-        ("02:00:01", "lead-owl → owner", "New east survey"),
-        ("02:00:00", "lead-owl → scout-fox", member_text),
-        ("02:00:00", "lead-owl → owner", "Old east survey"),
-        ("02:00:00", "lead-owl → owner", "West bridge survey"),
+    for (time, team, recipient, body) in [
+        ("02:00:02", &west, "traffic", "West deck is ready"),
+        ("02:00:01", &east, "owner", "New east survey"),
+        ("02:00:00", &east, "scout-fox", member_text),
+        ("02:00:00", &east, "owner", "Old east survey"),
+        ("02:00:00", &west, "owner", "West bridge survey"),
     ] {
         let line = lines.next().unwrap();
         assert!(
-            line.contains(time) && line.contains(route) && line.contains(body),
+            line.split_whitespace().skip(1).take(5).eq([
+                time,
+                team.as_str(),
+                "lead-owl",
+                "→",
+                recipient,
+            ]) && line.contains(body),
             "{activity}"
         );
     }
@@ -532,6 +538,73 @@ fn outside_activity_shows_published_traffic_across_trees_without_exposing_it_els
         "{graph}"
     );
     watch.close();
+}
+
+#[test]
+fn activity_attributes_child_peer_and_outside_messages_to_their_actual_routes() {
+    let roads = Roads::new();
+    let east = roads.create("east");
+    let west = roads.create("west");
+    roads
+        .env
+        .ok(&["create", &format!("{east}/span"), "--name", "fir"]);
+    let child = format!("{east}/span-fir");
+    roads.env.ok(&["up", &child]);
+    let lead = roads.env.member(&child, "lead");
+    roads
+        .env
+        .ok(&["create", &format!("{child}/scout"), "--name", "fox"]);
+    let child_scout = format!("{child}/scout-fox");
+    let east_lead = format!("{east}/lead-owl");
+    roads.send(&child, &lead, &child_scout, "Survey the span", &[]);
+    roads.send(&child, &lead, &east_lead, "Check the pier", &[]);
+    roads.send(&west, "lead-owl", &east_lead, "Inspect the bridge", &[]);
+    roads.env.ok(&[
+        "msg",
+        "send",
+        &child_scout,
+        "Watch the crossing",
+        "--external",
+        "ops",
+    ]);
+
+    let screen = Screen::open(&roads.env, &roads.env.cmd(&["status", "-i"]), "120", "36");
+    let frame = screen.wait("Watch the crossing");
+    let mut columns = None;
+    for (body, team, sender, to) in [
+        ("Survey the span", &child, lead.as_str(), "scout-fox"),
+        ("Check the pier", &child, lead.as_str(), east_lead.as_str()),
+        ("Inspect the bridge", &west, "lead-owl", east_lead.as_str()),
+        (
+            "Watch the crossing",
+            &east,
+            "external:ops",
+            child_scout.as_str(),
+        ),
+    ] {
+        let line = frame.lines().find(|line| line.contains(body)).unwrap();
+        let fields: Vec<_> = line.split_whitespace().collect();
+        assert_eq!(&fields[2..6], &[team, sender, "→", to], "{frame}");
+        let start = |token| {
+            let byte = line.find(token).unwrap();
+            ratatui::text::Span::raw(&line[..byte]).width()
+        };
+        let actual = (start(team.as_str()), start(sender), start("→"));
+        assert_eq!(actual, *columns.get_or_insert(actual), "{frame}");
+    }
+    screen.call(&["resize-window", "-t", "screen:", "-x", "60", "-y", "24"]);
+    let narrow = screen.wait_for("a clipped outside route with its preview", |text| {
+        text.lines().any(|row| {
+            row.contains("roads-east") && row.contains(" :ops ") && row.contains("Watch the")
+        })
+    });
+    assert!(
+        narrow
+            .lines()
+            .any(|row| row.contains("…") && row.contains("→")),
+        "{narrow}"
+    );
+    screen.close();
 }
 
 #[test]
@@ -1233,7 +1306,10 @@ fn owner_console_preserves_action_target_over_resize_and_refresh() {
     screen.keys(&["BTab"]);
     let narrow = screen.wait("[Tree] │ Needs you");
     assert!(
-        narrow.contains("needs you 3") && narrow.contains("Close north tunnel?"),
+        narrow.contains("needs you 3")
+            && narrow
+                .lines()
+                .any(|row| row.contains(&west) && row.contains("Close north tunnel")),
         "{narrow}"
     );
     screen.keys(&["="]);

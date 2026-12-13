@@ -15,6 +15,9 @@ use crate::tree::Tone;
 use super::{safe_chars, tone_style};
 
 const PREVIEW_BYTES: usize = 1024;
+const CLOCK_CELLS: usize = 10;
+const ROUTE_SPACES: usize = 7; // Two gaps of two cells and " → ".
+const MIN_ROUTE_WIDTH: usize = CLOCK_CELLS + ROUTE_SPACES + 3 + 2;
 
 #[derive(Default)]
 pub(super) struct Activity {
@@ -23,7 +26,9 @@ pub(super) struct Activity {
 
 struct Traffic {
     clock: String,
+    team: String,
     from: String,
+    to_team: Option<String>,
     to: String,
     preview: String,
 }
@@ -51,12 +56,19 @@ impl Activity {
                 _ => c,
             })
             .collect();
+        let (from_team, from) = endpoint(&record.from);
+        let (to_team, to) = endpoint(&record.to);
+        // Peer messages live in the recipient's store. Only outside senders
+        // need the store's tree as their context.
+        let team = from_team.unwrap_or(tree);
         self.rows.insert(
             key,
             Traffic {
                 clock: record.at[11..19].into(),
-                from: endpoint(&record.from),
-                to: endpoint(&record.to),
+                team: safe_label(team),
+                from: safe_label(from),
+                to_team: to_team.filter(|other| *other != team).map(safe_label),
+                to: safe_label(record.to.strip_prefix(EXTERNAL_PREFIX).unwrap_or(to)),
                 preview,
             },
         );
@@ -66,42 +78,107 @@ impl Activity {
         if self.rows.is_empty() && height > 0 {
             return vec![Line::raw(" No recent messages")];
         }
-        self.rows
-            .values()
-            .rev()
-            .take(usize::from(height))
+        let width = usize::from(width);
+        let visible = self.rows.values().rev().take(usize::from(height));
+        let columns = (width >= MIN_ROUTE_WIDTH).then(|| {
+            let mut longest = [1; 3];
+            for row in visible.clone() {
+                let to_team = row.to_team.as_deref().map_or(0, |team| cells(team) + 1);
+                for (max, measured) in longest.iter_mut().zip([
+                    cells(&row.team),
+                    cells(&row.from),
+                    to_team + cells(&row.to),
+                ]) {
+                    *max = (*max).max(measured);
+                }
+            }
+            let space = width - CLOCK_CELLS - ROUTE_SPACES;
+            // Preserve a preview even when every label needs clipping.
+            let budget = space - (space / 3).clamp(2, 12);
+            column_widths(longest, budget)
+        });
+        visible
             .enumerate()
-            .map(|(i, traffic)| traffic.line(usize::from(width), i == 0, colour))
+            .map(|(i, traffic)| traffic.line(width, columns, i == 0, colour))
             .collect()
     }
 }
 
+fn column_widths(longest: [usize; 3], budget: usize) -> [usize; 3] {
+    let endpoint = (budget / 4).max(1);
+    let shares = [budget.div_ceil(2).min(budget - 2), endpoint, endpoint];
+    let mut widths = std::array::from_fn(|i| shares[i].min(longest[i]));
+    let mut spare = budget - widths.iter().sum::<usize>();
+    for (width, longest) in widths.iter_mut().zip(longest) {
+        let extra = (longest - *width).min(spare);
+        *width += extra;
+        spare -= extra;
+    }
+    widths
+}
+
 impl Traffic {
-    fn line(&self, width: usize, newest: bool, colour: bool) -> Line<'_> {
+    fn line(
+        &self,
+        width: usize,
+        columns: Option<[usize; 3]>,
+        newest: bool,
+        colour: bool,
+    ) -> Line<'_> {
         let faded = tone_style(Tone::Faded, colour);
-        let mut line = Line::from(Span::styled(format!(" {} ", self.clock), faded));
-        let remaining = width.saturating_sub(line.width());
-        // Leave cells for both endpoint names, the arrow, and the body.
-        if remaining < 5 {
-            return line;
+        let route_style = tone_style(if newest { Tone::Team } else { Tone::Busy }, colour);
+        let mut line = Line::default();
+        let mut remaining = width;
+        if width >= CLOCK_CELLS + 4 {
+            line.push_span(Span::styled(format!(" {} ", self.clock), faded));
+            remaining -= CLOCK_CELLS;
         }
-        let label_width = (remaining.saturating_sub(5) / 3).max(1);
-        let route = format!(
-            "{} → {}",
-            label(&self.from, label_width),
-            label(&self.to, label_width),
-        );
-        let route_tone = if newest { Tone::Team } else { Tone::Busy };
-        line.push_span(Span::styled(route, tone_style(route_tone, colour)));
-        if width.saturating_sub(line.width()) > 2 {
+        if let Some([team, from, to]) = columns {
+            let team = padded(clipped(&self.team, team, true), team);
+            let sender = self
+                .from
+                .strip_prefix(EXTERNAL_PREFIX)
+                .filter(|_| cells(&self.from) > from);
+            let sender = match sender {
+                // Keep the colon that marks an outside endpoint when clipped.
+                Some(name) => format!(":{}", clipped(name, from - 1, true)),
+                None => clipped(&self.from, from, true),
+            };
+            let from = padded(sender, from);
+            let to = self.recipient(to);
+            line.push_span(Span::styled(format!("{team}  {from} → {to}"), route_style));
             line.push_span(Span::raw("  "));
+        } else if remaining >= 4 {
+            // Keep the team and some text when the complete route won't fit.
             line.push_span(Span::styled(
-                &self.preview,
-                if newest { Style::default() } else { faded },
+                clipped(&self.team, (remaining - 1) / 2, true),
+                route_style,
             ));
+            line.push_span(Span::raw(" "));
         }
-        // The unwrapped Paragraph clips the last span to the remaining cells.
+        line.push_span(Span::styled(
+            &self.preview,
+            if newest { Style::default() } else { faded },
+        ));
+        // The unwrapped Paragraph clips the preview to the remaining cells.
         line
+    }
+
+    fn recipient(&self, width: usize) -> String {
+        let Some(team) = &self.to_team else {
+            return clipped(&self.to, width, true);
+        };
+        if width < 5 {
+            return clipped(&format!("{team}/{}", self.to), width, true);
+        }
+        let available = width - 1;
+        let team_width =
+            cells(team).min((available / 2).max(available.saturating_sub(cells(&self.to))));
+        format!(
+            "{}/{}",
+            clipped(team, team_width, false),
+            clipped(&self.to, width - 1 - team_width, true),
+        )
     }
 }
 
@@ -113,13 +190,68 @@ fn prefix(text: &str) -> &str {
     &text[..end]
 }
 
-fn endpoint(address: &str) -> String {
-    let name = address
-        .strip_prefix(EXTERNAL_PREFIX)
-        .unwrap_or_else(|| address.rsplit('/').next().unwrap_or_default());
-    safe_chars(prefix(name))
+fn endpoint(address: &str) -> (Option<&str>, &str) {
+    if !address.starts_with(EXTERNAL_PREFIX)
+        && let Some((team, name)) = address.rsplit_once('/')
+    {
+        return (Some(team), name);
+    }
+    (None, address)
+}
+
+fn safe_label(text: &str) -> String {
+    safe_chars(text)
         .filter(|c| !matches!(c, '\n' | '\u{2028}' | '\u{2029}'))
         .collect()
+}
+
+fn cells(text: &str) -> usize {
+    Span::raw(text)
+        .styled_graphemes(Style::default())
+        .map(|g| Span::raw(g.symbol).width())
+        .sum()
+}
+
+fn padded(mut text: String, width: usize) -> String {
+    text.extend(std::iter::repeat_n(' ', width - cells(&text)));
+    text
+}
+
+fn clipped(text: &str, width: usize, keep_head: bool) -> String {
+    let total = cells(text);
+    if total <= width {
+        return text.to_owned();
+    }
+    if width == 0 {
+        return String::new();
+    }
+    let span = Span::raw(text);
+    let mut short = String::new();
+    let mut left = width - 1;
+    if keep_head {
+        let mut head = left / 2;
+        for g in span.styled_graphemes(Style::default()) {
+            let w = Span::raw(g.symbol).width();
+            if w > head {
+                break;
+            }
+            short.push_str(g.symbol);
+            head -= w;
+            left -= w;
+        }
+    }
+    short.push('…');
+    let mut skip = 0;
+    let mut tail = total;
+    for g in span.styled_graphemes(Style::default()) {
+        if tail <= left {
+            break;
+        }
+        skip += g.symbol.len();
+        tail -= Span::raw(g.symbol).width();
+    }
+    short.push_str(&text[skip..]);
+    short
 }
 
 pub(super) fn label(name: &str, width: usize) -> String {
