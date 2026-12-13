@@ -129,6 +129,12 @@ impl StorePaths {
     pub(super) fn bucket_dir(&self, bucket: u64) -> PathBuf {
         self.records_dir().join(format!("{bucket:06}"))
     }
+    pub(super) fn packed_bucket(&self, bucket: u64) -> PathBuf {
+        self.records_dir().join(format!("{bucket:06}.jsonl"))
+    }
+    pub(super) fn packed_end(bucket: u64) -> Option<u64> {
+        bucket.checked_add(1)?.checked_mul(Self::BUCKET_SIZE)
+    }
     pub fn settled_record(&self, seq: u64) -> PathBuf {
         self.bucket_dir(Self::bucket(seq))
             .join(format!("{seq:010}.json"))

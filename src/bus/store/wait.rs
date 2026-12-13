@@ -1,8 +1,8 @@
 //! The single bounded wait, including the backlog minimum and fencing.
 
 use super::{
-    Bus, Caller, Code, Failure, OpenView, POLL, ReadLock, Recipient, actor_for, next_record,
-    read_lock_until, scan_open, wait_minimum,
+    Bus, Caller, Code, Failure, OpenView, POLL, ReadLock, Recipient, actor_for, read_lock_until,
+    scan_open, try_follow, wait_minimum,
 };
 use crate::lifecycle;
 use std::fs;
@@ -104,16 +104,26 @@ pub fn wait(
     loop {
         check()?;
         let mut arrived = false;
-        while let Some(seq) = next
-            && let Some(record) = next_record(&bus.paths, seq)?
-        {
-            check()?;
-            next = seq.checked_add(1);
-            arrived |= record.ack_required && record.to == recipient;
-            if Instant::now() >= deadline {
-                break;
+        try_follow(&bus.paths, |points| {
+            while let Some(seq) = next
+                && let Some((record, _)) = points.record(seq, || {
+                    if Instant::now() >= deadline {
+                        Err(timeout())
+                    } else {
+                        Ok(())
+                    }
+                })?
+            {
+                actor_for(bus, caller)?;
+                next = seq.checked_add(1);
+                arrived |= record.ack_required && record.to == recipient;
+                if Instant::now() >= deadline {
+                    break;
+                }
             }
-        }
+            Ok(())
+        })?;
+        check()?;
         if arrived || (old_pending && Instant::now() >= minimum) {
             #[cfg(feature = "test-support")]
             wait_before_refresh(deadline, &mut check)?;

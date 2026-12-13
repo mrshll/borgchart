@@ -4,8 +4,8 @@ use super::console::ConsoleRecords;
 #[cfg(feature = "test-support")]
 use super::mutation_pause;
 use super::{
-    Ack, Actor, Bus, Caller, Code, Failure, OpenView, Publication, actor_for, check_read, fsx,
-    is_recipient, lock_for_write, owning_store, parse_record_id, read, recheck_authority,
+    Ack, Actor, Bus, Caller, Code, Failure, OpenView, Points, Publication, actor_for, check_read,
+    fsx, is_recipient, lock_for_write, owning_store, parse_record_id, read, recheck_authority,
     record_id, scan_open, settle, time, uncertain,
 };
 use crate::bus::context::OWNER;
@@ -118,11 +118,12 @@ fn acknowledge(
     active: impl Fn() -> bool,
 ) -> Result<AckResult, Failure> {
     let mut requested = BTreeMap::new();
+    let mut points = Points::new(&bus.paths);
     for &seq in &seqs {
         check_read(active())?;
         let id = record_id(seq);
-        let point = view
-            .point(&bus.paths, seq)?
+        let point = points
+            .in_open_view(&view, seq, || check_read(active()))?
             .ok_or_else(|| Failure::new(Code::NotFound, format!("no record {id}")))?;
         if !is_recipient(actor, &point.record) {
             return Err(Failure::new(

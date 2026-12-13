@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use super::read::{Located, OpenView, point_ack, point_record};
+use super::read::{Located, OpenView, Points};
 use super::settle::same_recipient_originals;
 use super::{Bus, Draft, Failure, Record, StorePaths, check_read, parse_record_id, time};
 
@@ -37,7 +37,7 @@ impl ConsoleView {
 }
 
 pub(super) struct ConsoleRecords<'a, Active> {
-    paths: &'a StorePaths,
+    reader: Points<'a>,
     open: &'a OpenView,
     points: BTreeMap<u64, Option<Located>>,
     complete: bool,
@@ -47,7 +47,7 @@ pub(super) struct ConsoleRecords<'a, Active> {
 impl<'a, Active: Fn() -> bool> ConsoleRecords<'a, Active> {
     pub(super) fn new(paths: &'a StorePaths, open: &'a OpenView, active: Active) -> Self {
         Self {
-            paths,
+            reader: Points::new(paths),
             open,
             points: BTreeMap::new(),
             complete: open.healthy(),
@@ -75,7 +75,8 @@ impl<'a, Active: Fn() -> bool> ConsoleRecords<'a, Active> {
             if let Some(record) = self.get(seq) {
                 activity.push(record.clone());
             } else if !self.points.contains_key(&seq)
-                && let Ok(Some((record, settled))) = point_record(self.paths, seq)
+                && let Ok(Some((record, settled))) =
+                    self.reader.record(seq, || check_read((self.active)()))
             {
                 // An observed settled reply with an open original is damage
                 // to the open work, even when found while reading Activity.
@@ -99,9 +100,12 @@ impl<'a, Active: Fn() -> bool> ConsoleRecords<'a, Active> {
         if self.open.records.contains_key(&seq) || self.points.contains_key(&seq) {
             return Ok(());
         }
-        let located = match point_record(self.paths, seq) {
+        let located = match self.reader.record(seq, || check_read((self.active)())) {
             Ok(Some((record, settled))) => {
-                let ack = match point_ack(self.paths, &record, settled) {
+                let ack = match self
+                    .reader
+                    .ack(&record, settled, || check_read((self.active)()))
+                {
                     Ok(ack) => ack,
                     Err(_) => {
                         self.complete = false;

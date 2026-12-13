@@ -308,6 +308,175 @@ fn ids(v: &Value) -> Vec<String> {
         .collect()
 }
 
+fn packed_entry(seq: u64) -> Value {
+    let id = format!("m{seq}");
+    let ack_required = seq != 999;
+    let ack = ack_required.then(|| {
+        json!({
+            "schema": 4, "id": id, "at": "2026-11-05T19:00:01Z",
+            "by": {"type": "member", "member": format!("{TEAM}/lead"), "incarnation": "lead-1"}
+        })
+    });
+    json!({
+        "record": {
+            "schema": 4, "id": id, "seq": seq, "at": "2026-11-05T19:00:00Z",
+            "from": "external:ops", "to": format!("{TEAM}/lead"), "ack_required": ack_required,
+            "body": format!("Settled message {seq}")
+        },
+        "ack": ack
+    })
+}
+
+fn packed_history(f: &Fixture) -> PathBuf {
+    let _lock = hold(&f.store_dir().join("lock"));
+    let pack = f.store_dir().join("records/000000.jsonl");
+    fs::create_dir_all(pack.parent().unwrap()).unwrap();
+    let mut file = fs::File::create(&pack).unwrap();
+    for seq in 1..=1_000 {
+        writeln!(file, "{}", packed_entry(seq)).unwrap();
+    }
+    pack
+}
+
+#[test]
+fn a_full_packed_tail_keeps_history_and_allocates_the_next_id() {
+    let f = Fixture::new();
+    #[cfg(feature = "test-support")]
+    let waiter = {
+        let ready = f.dir.path().join("wait-ready");
+        let mut waiter = f
+            .command(&As::Operator, &["msg", "wait", "--json"])
+            .env("BORGCHART_TEST_WAIT_READY", &ready)
+            .env("BORGCHART_WAIT_TIMEOUT_MS", "5000")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !ready.is_file() {
+            if Instant::now() >= deadline {
+                let _ = waiter.kill();
+                let _ = waiter.wait();
+                panic!("wait did not observe the empty store");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        waiter
+    };
+    packed_history(&f);
+    // There may be an empty next bucket left over from a publication attempt.
+    fs::create_dir(f.store_dir().join("records/000001")).unwrap();
+    for (id, acked) in [("m1", true), ("m999", false), ("m1000", true)] {
+        let read = f.brg(&As::Operator, &["msg", "read", id, "--json"], None);
+        assert_eq!(read.code, 0, "{:?}", read.json);
+        assert_eq!(read.json["record"]["id"], id);
+        assert_eq!(read.json["record"]["acked"], acked);
+    }
+    let ack = f.brg(
+        &As::Member("lead"),
+        &["msg", "ack", "m1000", "--json"],
+        None,
+    );
+    assert_eq!(ack.code, 0, "{:?}", ack.json);
+    assert_eq!(ack.json["acked"][0]["outcome"], "already");
+    let sent = f.publish(
+        &As::Operator,
+        &json!({"to": "lead", "body": "After packing", "reply_to": ["m1", "m1000"]}),
+    );
+    assert_eq!(sent.code, 0, "{:?}", sent.json);
+    assert_eq!(sent.json["id"], "m1001");
+    assert_eq!(ids(&f.inbox(&As::Member("lead"), &[])), ["m1001"]);
+
+    #[cfg(feature = "test-support")]
+    {
+        let sent = f.publish(
+            &As::Member("lead"),
+            &note("external:owner", "Notify the waiter"),
+        );
+        assert_eq!(sent.json["id"], "m1002", "{:?}", sent.json);
+        let waited = finish_within(waiter, Duration::from_secs(6));
+        assert_eq!(waited.code, 0, "{:?} {}", waited.json, waited.stderr);
+        assert_eq!(ids(&waited.json), ["m1002"]);
+    }
+}
+
+#[test]
+fn packed_leftovers_are_counted_once_and_conflicts_do_not_block_open_work() {
+    let f = Fixture::new();
+    packed_history(&f);
+    let records = f.store_dir().join("records/000000");
+    let leftover_record = records.join("0000000001.json");
+    let leftover_ack = f.store_dir().join("acks/m2.json");
+    f.write_private(&leftover_record, &packed_entry(1)["record"]);
+    f.write_private(&leftover_ack, &packed_entry(2)["ack"]);
+    let audit = || f.brg(&As::Operator, &["msg", "integrity-check", "--json"], None);
+    let read = |id| f.brg(&As::Operator, &["msg", "read", id, "--json"], None);
+    let checked = audit();
+    assert_eq!(checked.code, 0, "{:?}", checked.json);
+    assert_eq!(checked.json["records"], 1_000);
+    assert_eq!(checked.json["warnings"].as_array().unwrap().len(), 2);
+    assert_eq!(read("m1").code, 0);
+    assert_eq!(read("m2").code, 0);
+
+    let mut different_record = packed_entry(1)["record"].clone();
+    different_record["body"] = json!("Conflicting loose copy");
+    f.write_private(&leftover_record, &different_record);
+    let mut different_ack = packed_entry(2)["ack"].clone();
+    different_ack["at"] = json!("2026-11-05T19:00:02Z");
+    f.write_private(&leftover_ack, &different_ack);
+    assert_eq!(read("m1").code, 7);
+    assert_eq!(read("m2").code, 7);
+    assert_eq!(read("m3").code, 0);
+    let check = audit();
+    assert_eq!(check.code, 7, "{:?}", check.json);
+    assert_eq!(check.json["errors"].as_array().unwrap().len(), 2);
+    let sent = f.publish(&As::Operator, &note("lead", "Unrelated open work"));
+    assert_eq!(sent.json["id"], "m1001", "{:?}", sent.json);
+    assert_eq!(ids(&f.inbox(&As::Member("lead"), &[])), ["m1001"]);
+    assert_eq!(
+        fs::read(&leftover_record).unwrap(),
+        serde_json::to_vec_pretty(&different_record).unwrap()
+    );
+}
+
+#[test]
+fn damaged_packed_lines_and_ranges_cannot_hide_history_or_block_the_open_inbox() {
+    let f = Fixture::new();
+    let pack = packed_history(&f);
+    let original = fs::read_to_string(&pack).unwrap();
+    let first_end = original.find('\n').unwrap() + 1;
+    let upper_bound = 132 * 1024 + 1024;
+    let mut missing_ack = packed_entry(1);
+    missing_ack.as_object_mut().unwrap().remove("ack");
+    let mut required_without_ack = packed_entry(1);
+    required_without_ack["ack"] = Value::Null;
+    for damaged in [
+        format!("{missing_ack}\n{}", &original[first_end..]),
+        format!("{required_without_ack}\n{}", &original[first_end..]),
+        format!("{}\n{}", packed_entry(2), &original[first_end..]),
+        "x".repeat(upper_bound),
+        original.lines().take(999).collect::<Vec<_>>().join("\n") + "\n",
+    ] {
+        fs::write(&pack, damaged).unwrap();
+        let read = f.brg(&As::Operator, &["msg", "read", "m1", "--json"], None);
+        assert_eq!(read.code, 7, "{:?}", read.json);
+        let check = f.brg(&As::Operator, &["msg", "integrity-check", "--json"], None);
+        assert_eq!(check.code, 7, "{:?}", check.json);
+        let inbox = f.inbox(&As::Member("lead"), &[]);
+        assert!(ids(&inbox).is_empty());
+        assert_eq!(inbox["store"], "ok");
+    }
+    fs::write(&pack, original).unwrap();
+    fs::rename(&pack, pack.with_file_name("18446744073709551.jsonl")).unwrap();
+    let check = f.brg(&As::Operator, &["msg", "integrity-check", "--json"], None);
+    assert_eq!(check.code, 7, "{:?}", check.json);
+    assert_ne!(
+        f.publish(&As::Operator, &note("lead", "Do not reuse an ID"))
+            .code,
+        0
+    );
+}
+
 #[test]
 fn records_on_disk_are_private() {
     use std::os::unix::fs::PermissionsExt;

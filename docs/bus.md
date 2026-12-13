@@ -20,9 +20,10 @@ One store belongs to a whole team tree: its root team and every child team share
 | `lock` | Tree publication/acknowledgement lock |
 | `open/<seq:010>.json` | Messages that may still need an acknowledgement |
 | `records/<bucket:06>/<seq:010>.json` | Settled messages, in groups of 1,000. Bucket 000000 holds IDs m1 through m1000 |
+| `records/<bucket:06>.jsonl` | A complete group of 1,000 settled messages, one record and its acknowledgement (or null) per line, in ID order |
 | `acks/<id>.json` | Recipient acknowledgements, such as `m1.json` |
 
-Each message has one canonical file. IDs run from m1 without gaps across both folders. Message and acknowledgement JSON still use schema 4. Only the root initializes storage. A child team refuses to start if the store is missing or its open messages or numbering tail are damaged.
+Each message has one canonical location in the open folder, a loose settled file, or a packed group. A full audit reports matching loose records and acknowledgements left beside a pack as warnings and conflicting copies as damage. IDs run from m1 without gaps. Message and acknowledgement JSON still use schema 4. Only the root initializes storage. A child team refuses to start if the store is missing or its open messages or numbering tail are damaged.
 
 Start records are in brg's own files outside messages: `members/<member>/incarnation.json`, with history in `members/<member>/incarnations/<id>.json`. Routing uses the member/parent entries in `start.json`. A stopped or replaced start cannot act for the member. In-tree publication and acknowledgement recheck this under the tree message lock. Incarnation changes use that same lock. Lock order is registry, lifecycle, then tree store; the typing lock is taken after releasing the store lock.
 
