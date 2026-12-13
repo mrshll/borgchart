@@ -408,15 +408,10 @@ impl Server {
     /// (not running, not reachable from here, or tmux missing); that is not
     /// evidence that anything stopped.
     pub fn panes(&self) -> Result<Vec<PaneRow>, String> {
-        self.read_panes(&StatusRead::default(), false)
+        self.read_panes(&StatusRead::default())
     }
 
-    /// Conversion needs to account for every pane before changing the store.
-    pub(crate) fn strict_panes(&self) -> Result<Vec<PaneRow>, String> {
-        self.read_panes(&StatusRead::default(), true)
-    }
-
-    fn read_panes(&self, read: &StatusRead<'_>, strict: bool) -> Result<Vec<PaneRow>, String> {
+    fn read_panes(&self, read: &StatusRead<'_>) -> Result<Vec<PaneRow>, String> {
         let out = read
             .output(self.command().args([
                 "list-panes",
@@ -434,34 +429,20 @@ impl Server {
                 String::from_utf8_lossy(&out.stderr).trim()
             ));
         }
-        let mut rows = Vec::new();
-        for line in String::from_utf8_lossy(&out.stdout).lines() {
-            let parse = || {
+        Ok(String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|line| {
                 let mut p = line.split('|');
-                let row = PaneRow {
+                Some(PaneRow {
                     session: p.next()?.to_string(),
                     window: p.next()?.to_string(),
                     pane_id: p.next()?.to_string(),
                     pane_pid: p.next()?.parse().ok()?,
-                    dead: match p.next()? {
-                        "1" => true,
-                        "0" => false,
-                        _ if !strict => false,
-                        _ => return None,
-                    },
+                    dead: p.next()? == "1",
                     window_id: p.next()?.to_string(),
-                };
-                (!strict || p.next().is_none()).then_some(row)
-            };
-            match parse() {
-                Some(row) => rows.push(row),
-                None if strict => {
-                    return Err(format!("{} returned an unreadable pane", self.describe()));
-                }
-                None => {}
-            }
-        }
-        Ok(rows)
+                })
+            })
+            .collect())
     }
 
     /// An absent or refused recorded socket confirms that the server's
@@ -568,7 +549,7 @@ pub fn pane_liveness(pane: &PaneIdentity) -> Liveness {
 }
 
 fn pane_liveness_with(pane: &PaneIdentity, read: &StatusRead<'_>) -> Liveness {
-    match Server::from_recorded(&pane.socket).read_panes(read, false) {
+    match Server::from_recorded(&pane.socket).read_panes(read) {
         Ok(rows) => pane_in(&rows, &pane.pane_id, pane.pane_pid),
         Err(_) if process_exited_with(pane.pane_pid, read) => Liveness::Gone,
         Err(_) => Liveness::Unknown,

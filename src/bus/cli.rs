@@ -101,13 +101,6 @@ pub enum MsgCommand {
         #[arg(long)]
         json: bool,
     },
-    /// Convert one stopped root tree's format-4 store to format 5.
-    ///
-    /// Name a root team with --team ROOT from outside any team. Stop affected
-    /// trees with the old binary before replacing it. Back up the stopped
-    /// state for rollback. If interrupted, rerun the same command while the
-    /// tree is stopped. Convert and check every store before resuming trees.
-    Convert,
 }
 
 #[derive(Args, Clone)]
@@ -272,14 +265,6 @@ pub fn msg(instance: Option<&str>, command: MsgCommand, started: Instant) -> Exi
             json,
         } => wait(instance, external, timeout, full, json, started),
         MsgCommand::IntegrityCheck { json } => check(instance, json),
-        MsgCommand::Convert => finish(
-            false,
-            store::convert(instance).map(|text| Output {
-                json: Value::Null,
-                text: format!("{text}\n"),
-                code: Code::Ok,
-            }),
-        ),
         MsgCommand::Read { id, json } => finish(
             json,
             (|| {

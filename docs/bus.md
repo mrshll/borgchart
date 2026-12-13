@@ -28,16 +28,6 @@ Start records are in brg's own files outside messages: `members/<member>/incarna
 
 Directories must be real, owned by you and private (0700; files 0600). Immutable files use a flushed temporary sibling and a no-replace hard link; a crash may leave a `.tmp-*` file, which readers skip. Inbox, wait, status, publication and acknowledgement normally read open messages and check the numbering tail by filename. Individual reads and replies look up their IDs directly. Bodies, including restricted notices, persist under existing plugin read rights.
 
-### Convert a format-4 store
-
-From your own shell, use the old brg to record which trees are active with `brg status`. Drain old clients, including external readers and writers, and keep them quiescent through the cutover. Finish `brg stop ROOT` for every affected root with the old binary before replacing it. Take a private backup of the stopped state, including the `messages` directories. One snapshot can cover all affected roots. Use `make install` for a checkout install. Avoid `make up` and `make upgrade` for this cutover because they can start trees before conversion.
-
-With the new binary, run `brg msg convert --team ROOT` for each format-4 store. Use the exact root team ID. The command checks the root and all kept descendants, refuses an unfinished stop or uncertain liveness, and leaves the tree stopped.
-
-Conversion keeps all message and acknowledgement bytes and IDs. Messages for stopped or unknown recipients remain open. Messages for positively deleted recipients can settle without an acknowledgement, and acknowledged replies with an open same-recipient original stay open. The command reports the record, acknowledgement and stray temporary file counts.
-
-If conversion is interrupted, keep the tree stopped and rerun the same command. The format changes only after the new layout is verified. If the command reports damage or conflicting files, use the stopped backup to investigate and recover the damaged store. Run `brg msg integrity-check --team ROOT` for every converted store. Once every store passes, resume the trees that were active with `brg up ROOT --resume`. Keep stopped trees stopped. For rollback, restore the stopped backup before using an older brg with that root. Restoring it discards any publications and acknowledgements made since the backup.
-
 ## Callers and recipients
 
 Inside a member use `"$BORGCHART_BIN"`, the brg that started it. Its team, member and start ID come from `BORGCHART_TEAM`, `BORGCHART_MEMBER` and `BORGCHART_INCARNATION`. Outside a member, `msg list`, `msg read`, `msg ack`, `msg wait` and `msg integrity-check` require `--team ID`; inside one that option may only repeat its own team. `msg send` takes the team in its target address. Without team context, outside callers default to `external:owner`; `--external NAME` overrides it. A plugin process with only `BORGCHART_TEAM` set must still name `--external NAME` to send, ack or wait.

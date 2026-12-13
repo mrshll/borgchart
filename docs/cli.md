@@ -16,7 +16,7 @@ Only explicit keys are stored. At every start or resume, the team's choices for 
 
 **Completion.** `BRG_COMPLETE=<shell> brg` prints the shell's registration (bash, zsh, fish, elvish or powershell). Load it when the shell starts, so it always matches the installed brg: in fish, put `BRG_COMPLETE=fish brg | source` in `~/.config/fish/completions/brg.fish`; in bash, `source <(BRG_COMPLETE=bash brg)` in `~/.bashrc`. On each tab press the shell runs brg with the same variable, and brg prints subcommands, flags, template names, team IDs and `<team>/<member>` addresses of kept members. It reads brg's records without a lock, so a tab press writes nothing and starts nothing. It uses `clap_complete`'s dynamic completion, which is outside semver; reload the shell after upgrading brg.
 
-`brg <command> --help` documents each command. The bus pages cover message submission and examples (`msg send --help`), all unacked messages (`msg list --help`), the one wait and its outcomes (`msg wait --help`), store health (`msg integrity-check --help`), and offline store conversion (`msg convert --help`).
+`brg <command> --help` documents each command. The bus pages cover message submission and examples (`msg send --help`), all unacked messages (`msg list --help`), the one wait and its outcomes (`msg wait --help`), and store health (`msg integrity-check --help`).
 
 | Command | What it does |
 | --- | --- |
@@ -47,7 +47,6 @@ Only explicit keys are stored. At every start or resume, the team's choices for 
 | `brg msg read ID [--json]` | Show one message in full, including an acknowledged one |
 | `brg msg ack ID… [--external NAME] [--json]` | Acknowledge messages addressed to you. Acking twice is a no-op. A write failure after an earlier commit or an ack with uncertain durability exits 1 and reports where the batch stopped and what remains. See [acknowledgement results](bus.md#commands) |
 | `brg msg integrity-check [--json]` | Audit the whole store, including settled history, for gaps, unreadable files and stray temporaries without writing. Every start in the root team, including adding or starting one member, also audits the whole store |
-| `brg msg convert --team ROOT` | Convert one stopped root tree's format-4 store to format 5 from outside any team. See [the conversion steps](bus.md#convert-a-format-4-store) |
 
 **Creating a tree that needs secrets.** Register each name against the new root ID before running `create`. For example, pipe `example-secrets read fake://orchard/pager-token | brg secret add orchard-north PAGER_TOKEN`, then run `brg create orchard --name north`. A create refused for missing names prints their add commands and a retry command with the suffix chosen for that ID. If create issues the ID and rolls back before any window starts, choose a new suffix and register the values again.
 

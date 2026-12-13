@@ -4,7 +4,6 @@
 mod acknowledge;
 mod audit;
 mod console;
-mod convert;
 mod read;
 mod settle;
 mod wait;
@@ -12,7 +11,6 @@ mod wait;
 pub use acknowledge::{AckOutcome, AckResult, ack};
 pub(crate) use acknowledge::{try_ack, try_resolve_owner};
 pub(crate) use console::{ACTIVITY_LIMIT, ConsoleView, TO_OWNER};
-pub(super) use convert::convert;
 pub use read::{Located, OpenView};
 pub use wait::wait;
 
