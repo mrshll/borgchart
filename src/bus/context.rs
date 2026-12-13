@@ -25,13 +25,6 @@ const MEMBER_ONLY_ENV: [&str; 5] = [
     "BORGCHART_PARENT",
 ];
 
-pub(super) fn has_team_context() -> bool {
-    MEMBER_ONLY_ENV
-        .into_iter()
-        .chain([ENV_INSTANCE])
-        .any(|key| std::env::var_os(key).is_some_and(|value| !value.is_empty()))
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Caller {
     Member {

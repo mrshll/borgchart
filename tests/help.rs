@@ -37,7 +37,15 @@ fn send_help_describes_identity_references_and_committed_delivery() {
 #[test]
 fn msg_exposes_all_message_commands() {
     let text = help(&["msg"]);
-    for name in ["send", "list", "read", "ack", "wait", "integrity-check"] {
+    for name in [
+        "send",
+        "list",
+        "read",
+        "ack",
+        "wait",
+        "integrity-check",
+        "pack",
+    ] {
         assert!(
             text.lines()
                 .any(|line| line.split_whitespace().next() == Some(name)),

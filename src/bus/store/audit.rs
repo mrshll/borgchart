@@ -2,7 +2,7 @@
 
 use super::read::{Names, read_ack, read_record};
 use super::settle::{deleted_recipient, same_recipient_originals};
-use super::{Snapshot, StorePaths, parse_record_id, record_id};
+use super::{Snapshot, StorePaths, pack, parse_record_id, record_id};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn audit(paths: &StorePaths) -> Snapshot {
@@ -20,14 +20,65 @@ pub(super) fn audit(paths: &StorePaths) -> Snapshot {
     }
     let mut settled = BTreeSet::new();
     for bucket in names.buckets.clone() {
-        for seq in names.records(&paths.bucket_dir(bucket), Some(bucket)) {
-            if !numbers.insert(seq) {
-                names
-                    .problems
-                    .push(format!("{} is both open and settled", record_id(seq)));
+        let packed = names.packs.contains(&bucket);
+        if packed {
+            match pack::load(paths, bucket, || Ok(())) {
+                Ok(entries) => {
+                    let first = bucket * StorePaths::BUCKET_SIZE + 1;
+                    for (seq, entry) in (first..).zip(entries) {
+                        note_settled(seq, &mut numbers, &mut settled, &mut names);
+                        let id = record_id(seq);
+                        let ack = entry.ack(seq);
+                        match entry.record {
+                            Ok(record) => {
+                                result.records.insert(seq, record);
+                            }
+                            Err(e) => {
+                                result.records.remove(&seq);
+                                names.problems.push(format!("packed record {id}: {e}"));
+                            }
+                        }
+                        match ack {
+                            Ok(Some(ack)) if result.records.contains_key(&seq) => {
+                                result.acks.insert(seq, ack);
+                            }
+                            Ok(_) => {}
+                            Err(e) => {
+                                result.unknown_acks.insert(seq);
+                                names
+                                    .problems
+                                    .push(format!("packed acknowledgement for {id}: {e}"));
+                            }
+                        }
+                    }
+                }
+                Err(e) => names.problems.push(e.message),
             }
-            settled.insert(seq);
-            load(paths.settled_record(seq), seq, &mut result, &mut names);
+        }
+        for seq in names.records(&paths.bucket_dir(bucket), Some(bucket)) {
+            let path = paths.settled_record(seq);
+            if packed {
+                match read_record(&path, seq) {
+                    Ok(Some(record))
+                        if settled.contains(&seq) && result.records.get(&seq) == Some(&record) =>
+                    {
+                        result.packed_leftovers.entry(bucket).or_default().records += 1;
+                    }
+                    Ok(Some(_)) => names.problems.push(format!(
+                        "loose record conflicts with packed {}",
+                        record_id(seq)
+                    )),
+                    Ok(None) => names
+                        .problems
+                        .push(format!("loose record {} disappeared", record_id(seq))),
+                    Err(e) => names
+                        .problems
+                        .push(format!("loose record {}: {e}", record_id(seq))),
+                }
+            } else {
+                note_settled(seq, &mut numbers, &mut settled, &mut names);
+                load(path, seq, &mut result, &mut names);
+            }
         }
     }
     check_gap(&numbers, &mut names);
@@ -59,8 +110,23 @@ pub(super) fn audit(paths: &StorePaths) -> Snapshot {
                 .push(format!("settled reply {} has an open original", record.id));
         }
     }
+    names.observe_pack(paths, numbers.last().copied().unwrap_or(0));
     (result.problems, result.strays) = names.finish(paths);
     result
+}
+
+fn note_settled(
+    seq: u64,
+    numbers: &mut BTreeSet<u64>,
+    settled: &mut BTreeSet<u64>,
+    names: &mut Names,
+) {
+    if !numbers.insert(seq) {
+        names
+            .problems
+            .push(format!("{} is both open and settled", record_id(seq)));
+    }
+    settled.insert(seq);
 }
 
 pub(super) fn check_gap(numbers: &BTreeSet<u64>, names: &mut Names) {
@@ -101,7 +167,18 @@ pub(super) fn load_acks(
         }
         let record = result.records.get(&seq);
         let to = record.map(|r| (r.to.as_str(), r.ack_required));
+        let bucket = StorePaths::bucket(seq);
         match read_ack(&paths.acks_dir().join(&name), &record_id(seq), to) {
+            Ok(Some(ack)) if names.packs.contains(&bucket) => {
+                if result.acks.get(&seq) == Some(&ack) {
+                    result.packed_leftovers.entry(bucket).or_default().acks += 1;
+                } else {
+                    names.problems.push(format!(
+                        "acks/{name}: loose acknowledgement conflicts with packed {}",
+                        record_id(seq)
+                    ));
+                }
+            }
             Ok(Some(ack)) if record.is_some() => {
                 result.acks.insert(seq, ack);
             }

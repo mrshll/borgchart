@@ -85,8 +85,16 @@ impl Feed {
         }
     }
     pub fn poll(&mut self, now: Duration) -> Result<(), String> {
+        let paths = self.paths.clone();
+        store::try_follow(&paths, |points| self.poll_messages(points, now)).map_err(|e| e.message)
+    }
+    fn poll_messages(
+        &mut self,
+        points: &mut store::Points<'_>,
+        now: Duration,
+    ) -> Result<(), crate::bus::outcome::Failure> {
         while let Some(next) = self.next
-            && let Some(record) = store::next_record(&self.paths, next).map_err(|e| e.message)?
+            && let Some((record, _)) = points.record(next, || Ok(()))?
         {
             self.next = next.checked_add(1);
             let Some(msg) = Msg::read(record) else {
@@ -103,7 +111,7 @@ impl Feed {
         }
         let mut acked = Vec::new();
         for m in self.waiting.values() {
-            if let Some(ack) = store::ack_of(&self.paths, &m.id, &m.to).map_err(|e| e.message)?
+            if let Some(ack) = points.observed_ack(m.seq, &m.to)?
                 && let Some(at) = time::parse_utc(&ack.at)
             {
                 acked.push((m.clone(), at.duration_since(m.at).unwrap_or_default()));
@@ -133,8 +141,8 @@ mod tests {
     use crate::bus::{context::Actor, fsx, record::Record, store::Ack, time};
     use std::time::{Duration, UNIX_EPOCH};
 
-    pub(super) fn record(paths: &StorePaths, seq: u64, from: &str, ack_required: bool) {
-        let r = Record {
+    fn fixture_record(seq: u64, from: &str, ack_required: bool) -> Record {
+        Record {
             schema: crate::bus::SCHEMA,
             id: format!("m{seq}"),
             seq,
@@ -144,14 +152,16 @@ mod tests {
             body: "PRIVATE-MARKER-7f49".into(),
             reply_to: vec![],
             ack_required,
-        };
+        }
+    }
+    pub(super) fn record(paths: &StorePaths, seq: u64, from: &str, ack_required: bool) {
         fsx::write_new(
             &if ack_required {
                 paths.open_record(seq)
             } else {
                 paths.settled_record(seq)
             },
-            &serde_json::to_vec(&r).unwrap(),
+            &serde_json::to_vec(&fixture_record(seq, from, ack_required)).unwrap(),
         )
         .unwrap();
     }
@@ -214,6 +224,54 @@ mod tests {
         assert!(feed.waiting.is_empty());
         feed.poll(Duration::from_secs(2)).unwrap();
         assert_eq!(feed.events.len(), 2);
+    }
+    #[test]
+    fn an_ack_moved_into_a_pack_between_feed_polls_is_reported_once() {
+        use std::io::Write;
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path());
+        let mut feed = Feed::open(paths.clone()).unwrap();
+        record(&paths, 1, "external:owner", true);
+        feed.poll(Duration::ZERO).unwrap();
+        assert!(feed.waiting.contains_key(&1));
+        ack(&paths, 1, "demo/lead-abcd");
+        let acknowledgement: Ack =
+            serde_json::from_slice(&std::fs::read(paths.ack("m1")).unwrap()).unwrap();
+        std::fs::create_dir_all(paths.records_dir()).unwrap();
+        let mut pack = std::fs::File::create(paths.records_dir().join("000000.jsonl")).unwrap();
+        for seq in 1..=1000 {
+            let record = fixture_record(seq, "external:owner", seq == 1);
+            let ack = (seq == 1).then_some(&acknowledgement);
+            writeln!(
+                pack,
+                "{}",
+                serde_json::json!({"record": record, "ack": ack})
+            )
+            .unwrap();
+        }
+        drop(pack);
+        std::fs::remove_file(paths.open_record(1)).unwrap();
+        std::fs::remove_file(paths.ack("m1")).unwrap();
+
+        feed.poll(Duration::from_secs(1)).unwrap();
+        assert!(feed.waiting.is_empty());
+        assert_eq!(feed.last.as_ref().unwrap().id, "m1000");
+        assert_eq!(
+            feed.events.iter().filter(|event| {
+                event.msg.id == "m1"
+                    && matches!(event.kind, Kind::Acked(latency) if latency == Duration::from_secs(41))
+            }).count(),
+            1
+        );
+        feed.poll(Duration::from_secs(2)).unwrap();
+        assert_eq!(
+            feed.events
+                .iter()
+                .filter(|event| matches!(event.kind, Kind::Acked(_)))
+                .count(),
+            1
+        );
     }
     #[test]
     fn new_record_is_announced_once_and_waits_until_its_recipient_acks() {

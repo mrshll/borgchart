@@ -95,24 +95,28 @@ pub enum MsgCommand {
         #[arg(long)]
         json: bool,
     },
-    /// Check the team's message storage. Never writes.
+    /// Audit the team's message storage.
+    ///
+    /// The audit is read-only. Optional automatic packing can run after the report.
     IntegrityCheck {
         /// Print the report as JSON.
         #[arg(long)]
         json: bool,
     },
-    /// Convert one stopped root tree's format-4 store to format 5.
+    /// Pack complete ranges of settled messages and finish interrupted cleanup.
     ///
-    /// Name a root team with --team ROOT from outside any team. Stop affected
-    /// trees with the old binary before replacing it. Back up the stopped
-    /// state for rollback. If interrupted, rerun the same command while the
-    /// tree is stopped. Convert and check every store before resuming trees.
-    Convert,
+    /// Run from outside a team with --team ROOT and the exact root team ID.
+    /// A tree can stay running. Open messages defer their own range.
+    Pack {
+        /// Preview which ranges can be packed or cleaned up without writing.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Args, Clone)]
 pub struct Who {
-    /// Another member's inbox, read-only.
+    /// List another member's inbox.
     #[arg(long, conflicts_with = "external")]
     pub member: Option<String>,
     /// The inbox of `external:NAME` (default: owner without team context).
@@ -272,14 +276,7 @@ pub fn msg(instance: Option<&str>, command: MsgCommand, started: Instant) -> Exi
             json,
         } => wait(instance, external, timeout, full, json, started),
         MsgCommand::IntegrityCheck { json } => check(instance, json),
-        MsgCommand::Convert => finish(
-            false,
-            store::convert(instance).map(|text| Output {
-                json: Value::Null,
-                text: format!("{text}\n"),
-                code: Code::Ok,
-            }),
-        ),
+        MsgCommand::Pack { dry_run } => pack(instance, dry_run),
         MsgCommand::Read { id, json } => finish(
             json,
             (|| {
@@ -552,4 +549,44 @@ fn check(instance: Option<&str>, json: bool) -> ExitCode {
         println!("{}: {} record(s)", code.as_str(), report.records);
     }
     ExitCode::from(code.exit())
+}
+
+fn pack(instance: Option<&str>, dry_run: bool) -> ExitCode {
+    let mut report = store::PackReport::default();
+    let result = (|| {
+        let id = context::instance(instance)?;
+        if !matches!(context::caller(None)?, Caller::External { .. }) {
+            return Err(Failure::new(
+                Code::Refused,
+                "run brg msg pack --team ROOT from outside any team",
+            ));
+        }
+        if !crate::names::is_valid_member_id(&id) {
+            return Err(Failure::new(
+                Code::Usage,
+                "use --team ROOT with the exact root team ID",
+            ));
+        }
+        let bus = open_bus(Some(&id))?;
+        store::pack_explicit(&bus, dry_run, &mut report)
+    })();
+    let text = report.text(dry_run);
+    match result {
+        Ok(()) => finish(
+            false,
+            Ok(Output {
+                json: Value::Null,
+                text: if text.is_empty() {
+                    "No message ranges to pack\n".into()
+                } else {
+                    text
+                },
+                code: Code::Ok,
+            }),
+        ),
+        Err(error) => {
+            print!("{text}");
+            finish(false, Err(error))
+        }
+    }
 }

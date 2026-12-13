@@ -39,6 +39,8 @@ struct ConfigRaw {
     schema: u32,
     auth: Option<Auth>,
     auto_trust: Option<bool>,
+    #[serde(default, deserialize_with = "auto_pack_messages")]
+    auto_pack_messages: bool,
     #[serde(rename = "templates")]
     teams: Option<Vec<String>>,
     plugins_dir: Option<String>,
@@ -46,6 +48,15 @@ struct ConfigRaw {
     github: Option<Github>,
     #[serde(default)]
     review_merge_method: ReviewMergeMethod,
+}
+
+fn auto_pack_messages<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Bool(value) => Ok(value),
+        _ => Err(serde::de::Error::custom(
+            "`auto_pack_messages` needs a boolean",
+        )),
+    }
 }
 
 /// How the outside caller merges a review from Needs you.
@@ -150,6 +161,8 @@ pub struct Config {
     /// `Some(false)` for none. Codex: session config, only with `Some(true)`
     /// and only without restricted access.
     pub auto_trust: Option<bool>,
+    /// Pack one observed full range after a command finishes and flushes its output.
+    pub auto_pack_messages: bool,
     /// Where template names are looked up, in order.
     #[serde(rename = "templates")]
     pub teams: Vec<PathBuf>,
@@ -187,6 +200,7 @@ impl Default for Config {
             file: None,
             auth: Auth::default(),
             auto_trust: None,
+            auto_pack_messages: false,
             teams: vec![default_dir().join("templates")],
             plugins_dir: None,
             tmux_user_config: None,
@@ -267,6 +281,7 @@ pub fn load_file(file: &Path, report: &mut Report) -> Option<Config> {
         file: Some(file.clone()),
         auth: raw.auth.unwrap_or_default(),
         auto_trust: raw.auto_trust,
+        auto_pack_messages: raw.auto_pack_messages,
         teams,
         plugins_dir: raw.plugins_dir.as_deref().map(|p| expand_home(base, p)),
         tmux_user_config,

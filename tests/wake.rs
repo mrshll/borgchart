@@ -823,6 +823,15 @@ fn claude_empty_normal_mode_stays_stored_without_claiming_a_draft() {
 
 #[test]
 fn claude_acked_block_does_not_hide_the_next_delivery_episode() {
+    acked_block_does_not_hide_next_episode(false);
+}
+
+#[test]
+fn a_packed_ack_does_not_hide_the_next_delivery_episode() {
+    acked_block_does_not_hide_next_episode(true);
+}
+
+fn acked_block_does_not_hide_next_episode(packed: bool) {
     let e = Env::new(Vendor::Claude);
     e.send_setup(Vendor::Claude, false, false);
     e.control("mode=dialog");
@@ -837,6 +846,39 @@ fn claude_acked_block_does_not_hide_the_next_delivery_episode() {
         incarnation: "m-1".into(),
     };
     borgchart::bus::store::ack(&bus, &actor, &["m1".into()]).unwrap();
+    if packed {
+        use serde_json::{Value, json};
+        use std::io::Write;
+
+        let path = bus.paths.settled_record(1);
+        let ack_path = bus.paths.ack("m1");
+        let record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let ack: Value = serde_json::from_slice(&fs::read(&ack_path).unwrap()).unwrap();
+        let mut pack = fs::File::create(bus.paths.records_dir().join("000000.jsonl")).unwrap();
+        writeln!(pack, "{}", json!({"record": record, "ack": ack})).unwrap();
+        for seq in 2..=1000 {
+            let id = format!("m{seq}");
+            writeln!(
+                pack,
+                "{}",
+                json!({
+                    "record": {
+                        "schema": 4, "id": id, "seq": seq, "at": "2026-01-01T12:00:00Z",
+                        "from": "external:owner", "to": "state/m", "body": "Settled delivery",
+                        "ack_required": true
+                    },
+                    "ack": {
+                        "schema": 4, "id": id, "at": "2026-01-01T12:00:01Z",
+                        "by": {"type": "member", "member": "state/m", "incarnation": "m-1"}
+                    }
+                })
+            )
+            .unwrap();
+        }
+        drop(pack);
+        fs::remove_file(path).unwrap();
+        fs::remove_file(ack_path).unwrap();
+    }
     assert!(e.status_row().get("delivery").is_none());
     e.keys(&["draft"]);
     e.wait_for("the new draft", |e| e.screen().contains("draft"));

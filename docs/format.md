@@ -259,6 +259,7 @@ brg's configuration is `~/.config/borgchart/config.yaml`, or the file `$BORGCHAR
 schema: 1
 auth: login                   # login (default) | api_key, for every member
 auto_trust: true              # trust each member's folder without a person (Claude default: restricted members only)
+auto_pack_messages: false     # pack one observed message range after a command (default: false)
 templates:                    # where template names are looked up, each a folder of templates
   - ~/.config/borgchart/templates # the default
 plugins_dir: ~/borgchart-plugins   # where shared:<name> plugins live
@@ -272,6 +273,7 @@ github:
 
 - **`github`:** optional; without it GitHub intake is off. `owner` and `gh_config_dir` must be non-empty, and the profile path follows the path rules above. `repositories` is an optional list of strings, used when the template's `template.yaml` lists none in the plugin's `env.GITHUB_REPOSITORIES`; `-owner/name` excludes one repository from an `org/*` entry in the same list. The plugin rereads both files every poll, so edits need no restart; an invalid file stops discovery. See the [GitHub plugin](../plugins/github/README.md).
 - **`review_merge_method`** sets how the owner console merges pull requests. Use `merge` for a merge commit, `squash` or `rebase`. It applies independently of GitHub intake.
+- **`auto_pack_messages`** accepts `true` or `false` and defaults to `false`. With it on, a command can pack one eligible range it already observed after flushing its output. See [automatic message packing](bus.md#automatic-packing) for the cost and rollout requirement.
 - **Settings:** members that start use current `auth`, `auto_trust` and template files. Run `brg up` to apply edits to plugin declarations. A team retains its recorded template folder.
 - **`auth: login`:** brg passes no API-key variables, so a stray key in your shell can't replace your login.
 - **`auth: api_key`:** brg passes each member its own vendor's key by name: `ANTHROPIC_API_KEY` to Claude members, `OPENAI_API_KEY` to Codex members, from the environment that runs `create`, `up` or `start`. Nothing stores the key.

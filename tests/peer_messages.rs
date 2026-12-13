@@ -201,6 +201,52 @@ fn peer_replies_qualify_the_own_store_id_and_reject_unrelated_references_without
 }
 
 #[test]
+fn a_peer_reply_preserves_its_reference_after_the_recipient_packs_it() {
+    let peers = Peers::new();
+    let from = &peers.trees[1];
+    let received = value(peers.send(0, &[]));
+    assert_eq!(received["id"], "m2");
+    value(
+        peers
+            .cmd(1, &["msg", "ack", "m1", "m2", "--json"])
+            .output()
+            .unwrap(),
+    );
+    let store = peers.env.path(&format!("state/{from}/messages"));
+    let records = store.join("records/000000");
+    let acks = store.join("acks");
+    let mut record: Value =
+        serde_json::from_slice(&fs::read(records.join("0000000001.json")).unwrap()).unwrap();
+    let mut ack: Value = serde_json::from_slice(&fs::read(acks.join("m1.json")).unwrap()).unwrap();
+    for seq in 3..=1000 {
+        let id = format!("m{seq}");
+        record["id"] = json!(id);
+        record["seq"] = json!(seq);
+        ack["id"] = json!(id);
+        fs::write(
+            records.join(format!("{seq:010}.json")),
+            serde_json::to_vec(&record).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            acks.join(format!("{id}.json")),
+            serde_json::to_vec(&ack).unwrap(),
+        )
+        .unwrap();
+    }
+    peers.env.ok(&["msg", "pack", "--team", from]);
+    assert!(!records.exists());
+    assert!(store.join("records/000000.jsonl").is_file());
+    let sent = value(peers.send(1, &["m2"]));
+    assert_eq!(sent["store"], peers.trees[0]);
+    let inbox = peers.inbox(0);
+    assert_eq!(
+        inbox["records"][1]["reply_to"],
+        json!([format!("{from}:m2")])
+    );
+}
+
+#[test]
 fn peer_routes_refuse_non_roots_child_roots_locked_ends_and_identity_overrides() {
     let peers = Peers::new();
     for side in 0..=1 {

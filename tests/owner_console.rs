@@ -5,6 +5,7 @@ mod common;
 mod team_env;
 
 use std::fs;
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 use std::time::{Duration, SystemTime};
@@ -961,6 +962,72 @@ fn only_required_settled_damage_in_the_activity_window_blocks_owner_resolution()
     assert_eq!(roads.record(&tree, &pending)["acked"], false);
     screen.close();
     env.fails(&["msg", "--team", &tree, "integrity-check"]);
+}
+
+#[test]
+fn activity_reads_a_packed_tail_and_owner_resolution_uses_an_older_packed_reference() {
+    use serde_json::json;
+
+    let roads = Roads::new();
+    let env = &roads.env;
+    let tree = roads.create("east");
+    let send = |body, refs: &[&str]| roads.send(&tree, "lead-owl", "external:owner", body, refs);
+    let original = send("Old north pier inspection", &[]);
+    env.ok(&["msg", "ack", "--team", &tree, &original]);
+
+    let paths =
+        borgchart::bus::layout::StorePaths::from_root(&env.path(&format!("state/{tree}/messages")));
+    let loose_record = paths.settled_record(1);
+    let loose_ack = paths.ack(&original);
+    let message: Value = serde_json::from_slice(&fs::read(&loose_record).unwrap()).unwrap();
+    let ack: Value = serde_json::from_slice(&fs::read(&loose_ack).unwrap()).unwrap();
+    let mut pack = fs::File::create(paths.records_dir().join("000000.jsonl")).unwrap();
+    writeln!(pack, "{}", json!({"record": message, "ack": ack})).unwrap();
+    for seq in 2..=1000 {
+        let id = format!("m{seq}");
+        writeln!(
+            pack,
+            "{}",
+            json!({
+                "record": {
+                    "schema": 4, "id": id, "seq": seq, "at": "2026-01-01T12:00:00Z",
+                    "from": format!("{tree}/lead-owl"), "to": "external:traffic",
+                    "ack_required": true, "body": format!("South ramp survey {seq}")
+                },
+                "ack": {
+                    "schema": 4, "id": id, "at": "2026-01-01T12:00:01Z",
+                    "by": {"type": "external", "name": "traffic"}
+                }
+            })
+        )
+        .unwrap();
+    }
+    drop(pack);
+    fs::remove_file(loose_record).unwrap();
+    fs::remove_file(loose_ack).unwrap();
+
+    let screen = Screen::open(env, &env.cmd(&["status", "-i"]), "120", "36");
+    let first = screen.wait_for("adjacent packed messages", |text| {
+        text.contains("South ramp survey 1000") && text.contains("South ramp survey 999")
+    });
+    assert!(!first.contains("Old north pier inspection"), "{first}");
+    let pending = send("Approve the detour?", &[]);
+    let reply = send("Detour approved", &[&original, &pending]);
+    screen.keys(&["r"]);
+    let refreshed = screen.wait_for("owner reply across the packed boundary", |text| {
+        text.contains("Detour approved") && text.contains("needs you 0")
+    });
+    assert!(
+        !refreshed.contains("Old north pier inspection"),
+        "{refreshed}"
+    );
+    assert_eq!(roads.record(&tree, &pending)["acked"], true);
+    assert_eq!(roads.record(&tree, &reply)["acked"], true);
+    screen.close();
+    env.ok(&["stop", &tree]);
+    env.ok(&["up", &tree]);
+    env.ok(&["create", &format!("{tree}/span"), "--name", "south"]);
+    env.ok(&["up", &format!("{tree}/span-south")]);
 }
 
 #[test]

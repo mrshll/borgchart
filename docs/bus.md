@@ -20,23 +20,14 @@ One store belongs to a whole team tree: its root team and every child team share
 | `lock` | Tree publication/acknowledgement lock |
 | `open/<seq:010>.json` | Messages that may still need an acknowledgement |
 | `records/<bucket:06>/<seq:010>.json` | Settled messages, in groups of 1,000. Bucket 000000 holds IDs m1 through m1000 |
+| `records/<bucket:06>.jsonl` | A complete group of 1,000 settled messages, one record and its acknowledgement (or null) per line, in ID order |
 | `acks/<id>.json` | Recipient acknowledgements, such as `m1.json` |
 
-Each message has one canonical file. IDs run from m1 without gaps across both folders. Message and acknowledgement JSON still use schema 4. Only the root initializes storage. A child team refuses to start if the store is missing or its open messages or numbering tail are damaged.
+Each message has one canonical location in the open folder, a loose settled file, or a packed group. A full audit reports matching loose records and acknowledgements left beside a pack as warnings and conflicting copies as damage. IDs run from m1 without gaps. Message and acknowledgement JSON still use schema 4. Only the root initializes storage. A child team refuses to start if the store is missing or its open messages or numbering tail are damaged.
 
 Start records are in brg's own files outside messages: `members/<member>/incarnation.json`, with history in `members/<member>/incarnations/<id>.json`. Routing uses the member/parent entries in `start.json`. A stopped or replaced start cannot act for the member. In-tree publication and acknowledgement recheck this under the tree message lock. Incarnation changes use that same lock. Lock order is registry, lifecycle, then tree store; the typing lock is taken after releasing the store lock.
 
 Directories must be real, owned by you and private (0700; files 0600). Immutable files use a flushed temporary sibling and a no-replace hard link; a crash may leave a `.tmp-*` file, which readers skip. Inbox, wait, status, publication and acknowledgement normally read open messages and check the numbering tail by filename. Individual reads and replies look up their IDs directly. Bodies, including restricted notices, persist under existing plugin read rights.
-
-### Convert a format-4 store
-
-From your own shell, use the old brg to record which trees are active with `brg status`. Drain old clients, including external readers and writers, and keep them quiescent through the cutover. Finish `brg stop ROOT` for every affected root with the old binary before replacing it. Take a private backup of the stopped state, including the `messages` directories. One snapshot can cover all affected roots. Use `make install` for a checkout install. Avoid `make up` and `make upgrade` for this cutover because they can start trees before conversion.
-
-With the new binary, run `brg msg convert --team ROOT` for each format-4 store. Use the exact root team ID. The command checks the root and all kept descendants, refuses an unfinished stop or uncertain liveness, and leaves the tree stopped.
-
-Conversion keeps all message and acknowledgement bytes and IDs. Messages for stopped or unknown recipients remain open. Messages for positively deleted recipients can settle without an acknowledgement, and acknowledged replies with an open same-recipient original stay open. The command reports the record, acknowledgement and stray temporary file counts.
-
-If conversion is interrupted, keep the tree stopped and rerun the same command. The format changes only after the new layout is verified. If the command reports damage or conflicting files, use the stopped backup to investigate and recover the damaged store. Run `brg msg integrity-check --team ROOT` for every converted store. Once every store passes, resume the trees that were active with `brg up ROOT --resume`. Keep stopped trees stopped. For rollback, restore the stopped backup before using an older brg with that root. Restoring it discards any publications and acknowledgements made since the backup.
 
 ## Callers and recipients
 
@@ -138,7 +129,7 @@ If an ack fails before it commits and an earlier ack in the batch has committed,
 
 Ack everything you've taken on, then wait. Claude arms one wait with its Bash tool in background mode, and on exit 9 waits again. Codex runs no wait: it finishes its turn, and brg queues each new message into its session as its next turn. A waiting member with unacked messages is woken about once a minute.
 
-**Check:** `brg msg integrity-check [--json]` reports gaps, unreadable files and stray temporaries, without writing.
+**Check:** `brg msg integrity-check [--json]` reports gaps, unreadable files and stray temporaries. The audit is read-only. With automatic packing enabled, an eligible range can be packed after the report.
 
 ```sh
 brg msg integrity-check --team dev-team-k3f9 --json
@@ -147,6 +138,27 @@ brg msg integrity-check --team dev-team-k3f9 --json
 ```json
 {"ok": true, "code": 0, "outcome": "ok", "records": 2, "errors": [], "warnings": []}
 ```
+
+**Pack:** From outside any team, use the exact root team ID. The tree can stay running.
+
+```sh
+brg msg pack --team dev-team-k3f9 --dry-run
+brg msg pack --team dev-team-k3f9
+```
+
+The preview shows which ranges can be packed, which are deferred, and which have verified loose files left to clean up. It leaves the store untouched. A real run can finish deferred settlement first, including work for positively deleted recipients. An open message or a reply held for its open original defers only its own range. A range becomes eligible at exactly 1,000 settled messages, even when it includes the newest message.
+
+Packing preserves IDs, messages and acknowledgements. The command checks the store before writing and verifies the durable pack before removing loose copies. If packing is interrupted, run the same command again to finish verified cleanup. When the command reports damage, use `brg msg integrity-check --team ROOT` to inspect it before retrying.
+
+A point read of packed history can decode and retain a full range at once. At the 64 KiB body limit, 1,000 bodies can occupy 62.5 MiB, plus other data and allocations. Total process memory can be higher.
+
+### Automatic packing
+
+Before the first pack or before enabling automatic packing, upgrade every client that uses the store. Reopen running status consoles (`brg status -i`) and watches (`brg status -w`) with the new build. Let old `brg msg wait` processes finish or restart them with the new build, including background waits in running members. Installing the new binary or running `make up` leaves those waits running on their original build. If needed, stop the tree and restart it with `brg up ROOT --resume` to replace them. Once a range is packed, older clients can report incomplete storage, refuse sends and acknowledgements, and exit 7 from `msg wait`. After this one-time upgrade, pack normally while the tree is running.
+
+Set `auto_pack_messages: true` in [global configuration](format.md#configyaml) to opt in. Manual packing works with the setting off.
+
+A command that observes a full range of 1,000 settled messages can try to pack one range after finishing its work and flushing its output. This includes reads such as `msg list` and `msg integrity-check`. It tries the publication lock once and skips a busy or stale range. Verifying and syncing the pack adds time to the observing command. A failure warns on stderr and preserves the command's output and exit status. Automatic attempts skip existing packs. To finish interrupted cleanup, run `brg msg pack --team ROOT` from outside the team. Explicit packing handles its own work, and its dry run leaves the store untouched.
 
 ## Damage and status
 

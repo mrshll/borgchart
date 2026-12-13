@@ -346,7 +346,7 @@ enum Command {
         #[arg(short = 'n', long, default_value_t = 200)]
         lines: usize,
     },
-    /// Send, list, read, acknowledge, wait for, check and convert messages.
+    /// Send, list, read, acknowledge, wait for, check and pack messages.
     Msg {
         /// The team (outside a member; inside one, only its own).
         #[arg(long = "team", value_name = "TEAM", global = true, add = crate::complete::instances())]
@@ -507,11 +507,24 @@ pub fn main() -> ExitCode {
             error.exit();
         }
     };
+    let explicit_pack = matches!(
+        &cli.command,
+        Command::Msg {
+            command: crate::bus::cli::MsgCommand::Pack { .. },
+            ..
+        }
+    );
+    if !explicit_pack {
+        crate::bus::store::automatic::begin();
+    }
     let code = run(cli, started);
     // A fenced wait belongs to an ended start and must not linger or retry.
-    if code != ExitCode::SUCCESS && code != ExitCode::from(crate::bus::outcome::Code::Fenced.exit())
-    {
+    let fenced = code == ExitCode::from(crate::bus::outcome::Code::Fenced.exit());
+    if code != ExitCode::SUCCESS && !fenced {
         back_off();
+    }
+    if !(explicit_pack || (waiting && fenced)) {
+        crate::bus::store::automatic::finish();
     }
     code
 }

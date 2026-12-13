@@ -3,8 +3,11 @@
 
 mod acknowledge;
 mod audit;
+pub(crate) mod automatic;
 mod console;
-mod convert;
+mod pack;
+mod pack_write;
+mod packing;
 mod read;
 mod settle;
 mod wait;
@@ -12,7 +15,8 @@ mod wait;
 pub use acknowledge::{AckOutcome, AckResult, ack};
 pub(crate) use acknowledge::{try_ack, try_resolve_owner};
 pub(crate) use console::{ACTIVITY_LIMIT, ConsoleView, TO_OWNER};
-pub(super) use convert::convert;
+pub(super) use packing::{PackReport, pack_explicit};
+pub(crate) use read::Points;
 pub use read::{Located, OpenView};
 pub use wait::wait;
 
@@ -562,7 +566,7 @@ pub fn lookup(paths: &StorePaths, seq: u64) -> Result<Option<Located>, Failure> 
         return Ok(None);
     }
     let _lock = read_lock(paths)?;
-    read::point(paths, seq, || read::head(paths))
+    read::point(paths, seq)
 }
 
 /// For delivery alerts, only a proven acknowledgement clears the old event.
@@ -574,7 +578,7 @@ pub(crate) fn delivery_acknowledged(paths: &StorePaths, id: &str) -> Result<bool
         ReadLock::Held(lock) => Some(lock),
         ReadLock::NoStore => None,
     };
-    Ok(read::point(paths, seq, || read::head(paths))?.is_some_and(|located| located.ack.is_some()))
+    Ok(read::point(paths, seq)?.is_some_and(|located| located.ack.is_some()))
 }
 
 /// Open work and the latest message from one consistent observation.
@@ -585,7 +589,9 @@ pub(crate) fn feed_start(paths: &StorePaths) -> Result<(OpenView, Option<Record>
     let last = if view.head == 0 {
         None
     } else {
-        view.point(paths, view.head)?.map(|located| located.record)
+        Points::new(paths)
+            .in_open_view(&view, view.head, || Ok(()))?
+            .map(|located| located.record)
     };
     Ok((view, last))
 }
@@ -614,6 +620,13 @@ pub struct Snapshot {
     pub problems: Vec<String>,
     /// Stray temporary files left by a crash (harmless).
     pub strays: Vec<PathBuf>,
+    packed_leftovers: BTreeMap<u64, PackedLeftovers>,
+}
+
+#[derive(Debug, Default)]
+struct PackedLeftovers {
+    records: usize,
+    acks: usize,
 }
 
 impl Snapshot {
@@ -708,9 +721,10 @@ pub fn publish(bus: &Bus, caller: &Caller, draft_bytes: &[u8]) -> Result<Record,
     }
     let view = scan_open(&bus.paths);
     view.require_healthy()?;
+    let mut points = Points::new(&bus.paths);
     for id in &draft.reply_to {
         let seq = parse_record_id(id).expect("validated draft");
-        if view.point(&bus.paths, seq)?.is_none() {
+        if points.in_open_view(&view, seq, || Ok(()))?.is_none() {
             return Err(Failure::new(
                 Code::Invalid,
                 format!("{} names no record", id),
@@ -795,10 +809,11 @@ pub fn publish_peer(
         let sender_error =
             |e: Failure| Failure::new(e.code, format!("team `{}`: {}", sender.instance, e.message));
         own.require_healthy().map_err(sender_error)?;
+        let mut points = Points::new(&sender.paths);
         for id in &mut draft.reply_to {
             let seq = parse_record_id(id).expect("validated draft");
-            if own
-                .point(&sender.paths, seq)
+            if points
+                .in_open_view(&own, seq, || Ok(()))
                 .map_err(sender_error)?
                 .is_none_or(|r| r.record.from != draft.to || r.record.to != actor_label(&actor))
             {
@@ -888,14 +903,16 @@ fn commit(
         )
     })?;
     if view.head > 0 {
-        let tail = if view.records.contains_key(&view.head) {
-            bus.paths.open_record(view.head)
+        let tail_parent = if view.records.contains_key(&view.head) {
+            bus.paths.open_dir()
+        } else if view.packed_tail {
+            bus.paths.records_dir()
         } else {
-            bus.paths.settled_record(view.head)
+            bus.paths.bucket_dir(StorePaths::bucket(view.head))
         };
         // A preceding writer may have linked its record but failed to sync
         // the directory. Persist that name before publishing its successor.
-        fsx::sync_dir(tail.parent().expect("tail record folder"))
+        fsx::sync_dir(&tail_parent)
             .map_err(|e| Failure::io("cannot sync the preceding record's folder", e))?;
     }
     match fsx::publish_new(&path, &bytes).map_err(|e| Failure::io("cannot write the record", e))? {
@@ -1002,19 +1019,18 @@ pub fn full(r: &Record, acked: bool) -> Value {
     v
 }
 
-/// Read the acknowledgement for a record already observed by the feed.
-pub(crate) fn ack_of(paths: &StorePaths, id: &str, to: &str) -> Result<Option<Ack>, Failure> {
-    read::ack_for(paths, id, to, true)
-}
-
-/// Follow an immutable publication. A busy writer is tried on the next poll.
-pub(crate) fn next_record(paths: &StorePaths, seq: u64) -> Result<Option<Record>, Failure> {
+/// Follow publications and acknowledgements under one nonblocking read lock.
+/// A busy writer is tried on the next poll.
+pub(crate) fn try_follow(
+    paths: &StorePaths,
+    poll: impl FnOnce(&mut Points<'_>) -> Result<(), Failure>,
+) -> Result<(), Failure> {
     let _lock = match read_lock_until(paths, Some(Instant::now()), || true)? {
-        ReadLock::TimedOut => return Ok(None),
+        ReadLock::TimedOut => return Ok(()),
         ReadLock::Held(lock) => Some(lock),
         ReadLock::NoStore => None,
     };
-    Ok(read::point_record(paths, seq)?.map(|(record, _)| record))
+    poll(&mut Points::new(paths))
 }
 
 // --- check ---
@@ -1030,11 +1046,29 @@ pub struct CheckReport {
 
 pub fn check(bus: &Bus) -> Result<CheckReport, Failure> {
     let snap = snapshot(bus)?;
+    let root = owning_store(bus);
+    let corrupt = !snap.healthy();
+    let repair = if corrupt {
+        "Repair the reported damage first. "
+    } else {
+        ""
+    };
     let mut report = CheckReport {
         records: snap.records.len(),
-        corrupt: !snap.healthy(),
-        errors: snap.problems.clone(),
-        ..CheckReport::default()
+        corrupt,
+        errors: snap.problems,
+        warnings: snap
+            .packed_leftovers
+            .into_iter()
+            .map(|(bucket, leftovers)| {
+                format!(
+                    "Packed range {} has matching loose copies ({} record(s), {} acknowledgement(s)). {repair}Run `brg msg pack --team {root}` from outside the team to finish cleanup.",
+                    packing::range_label(bucket),
+                    leftovers.records,
+                    leftovers.acks
+                )
+            })
+            .collect(),
     };
     for stray in &snap.strays {
         report.warnings.push(format!(

@@ -5,7 +5,7 @@ use crate::state::StateDir;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-pub(super) const FORMAT: u32 = 5;
+const FORMAT: u32 = 5;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StorePaths {
@@ -14,15 +14,9 @@ pub struct StorePaths {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct StoreIdentity {
-    pub format: u32,
-    pub root: String,
-}
-
-pub(crate) fn conversion_hint(root: &str) -> String {
-    format!(
-        "team `{root}` uses message store format 4; stop the entire tree with `brg stop {root}`, then run `brg msg convert --team {root}` from outside the tree"
-    )
+struct StoreIdentity {
+    format: u32,
+    root: String,
 }
 
 impl StorePaths {
@@ -86,9 +80,6 @@ impl StorePaths {
         if identity.root != root {
             return Err(damaged("store.json names another tree root"));
         }
-        if identity.format == 4 {
-            return Err(conversion_hint(root));
-        }
         if identity.format != FORMAT {
             return Err(damaged("store.json names another format"));
         }
@@ -137,6 +128,12 @@ impl StorePaths {
     }
     pub(super) fn bucket_dir(&self, bucket: u64) -> PathBuf {
         self.records_dir().join(format!("{bucket:06}"))
+    }
+    pub(super) fn packed_bucket(&self, bucket: u64) -> PathBuf {
+        self.records_dir().join(format!("{bucket:06}.jsonl"))
+    }
+    pub(super) fn packed_end(bucket: u64) -> Option<u64> {
+        bucket.checked_add(1)?.checked_mul(Self::BUCKET_SIZE)
     }
     pub fn settled_record(&self, seq: u64) -> PathBuf {
         self.bucket_dir(Self::bucket(seq))

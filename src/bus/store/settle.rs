@@ -58,9 +58,14 @@ pub(super) fn same_recipient_originals<'a>(
 }
 
 pub(super) fn settle(paths: &StorePaths, view: &OpenView, sweep_deleted: bool) -> io::Result<()> {
+    move_ready(paths, view, &ready(paths, view, sweep_deleted))
+}
+
+/// Settlement in sequence order, with held originals keeping their replies open.
+pub(super) fn ready(paths: &StorePaths, view: &OpenView, sweep_deleted: bool) -> Vec<u64> {
     let mut held = BTreeSet::new();
     let mut deleted = BTreeMap::new();
-    let mut ack_dir_synced = false;
+    let mut ready = Vec::new();
     for (&seq, record) in &view.records {
         let acked = view.acks.contains_key(&seq);
         let deleted = sweep_deleted
@@ -71,11 +76,19 @@ pub(super) fn settle(paths: &StorePaths, view: &OpenView, sweep_deleted: bool) -
             || same_recipient_originals(record, &view.records).any(|id| held.contains(&id))
         {
             held.insert(seq);
-            continue;
+        } else {
+            ready.push(seq);
         }
+    }
+    ready
+}
+
+pub(super) fn move_ready(paths: &StorePaths, view: &OpenView, ready: &[u64]) -> io::Result<()> {
+    let mut ack_dir_synced = false;
+    for &seq in ready {
         // An earlier writer may have linked its ack and died before syncing
         // the directory. Make those names durable before moving anything.
-        if acked && !ack_dir_synced {
+        if view.acks.contains_key(&seq) && !ack_dir_synced {
             fsx::sync_dir(&paths.acks_dir())?;
             ack_dir_synced = true;
         }
