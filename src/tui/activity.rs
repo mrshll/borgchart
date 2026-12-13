@@ -17,7 +17,8 @@ use super::{safe_chars, tone_style};
 const PREVIEW_BYTES: usize = 1024;
 const CLOCK_CELLS: usize = 10;
 const ROUTE_SPACES: usize = 7; // Two gaps of two cells and " → ".
-const MIN_ROUTE_WIDTH: usize = CLOCK_CELLS + ROUTE_SPACES + 3 + 2;
+const MIN_CLOCK_WIDTH: usize = 26;
+const MIN_ROUTE_WIDTH: usize = 40;
 
 #[derive(Default)]
 pub(super) struct Activity {
@@ -59,16 +60,17 @@ impl Activity {
         let (from_team, from) = endpoint(&record.from);
         let (to_team, to) = endpoint(&record.to);
         // Peer messages live in the recipient's store. Only outside senders
-        // need the store's tree as their context.
+        // or unqualified addresses need the store's tree as their context.
+        // Both the decoded addresses and the registered tree ID are ASCII.
         let team = from_team.unwrap_or(tree);
         self.rows.insert(
             key,
             Traffic {
                 clock: record.at[11..19].into(),
-                team: safe_label(team),
-                from: safe_label(from),
-                to_team: to_team.filter(|other| *other != team).map(safe_label),
-                to: safe_label(record.to.strip_prefix(EXTERNAL_PREFIX).unwrap_or(to)),
+                team: team.into(),
+                from: from.into(),
+                to_team: to_team.filter(|other| *other != team).map(str::to_owned),
+                to: to.strip_prefix(EXTERNAL_PREFIX).unwrap_or(to).into(),
                 preview,
             },
         );
@@ -82,20 +84,19 @@ impl Activity {
         let visible = self.rows.values().rev().take(usize::from(height));
         let columns = (width >= MIN_ROUTE_WIDTH).then(|| {
             let mut longest = [1; 3];
+            let mut qualified = false;
             for row in visible.clone() {
-                let to_team = row.to_team.as_deref().map_or(0, |team| cells(team) + 1);
-                for (max, measured) in longest.iter_mut().zip([
-                    cells(&row.team),
-                    cells(&row.from),
-                    to_team + cells(&row.to),
-                ]) {
+                let to_team = row.to_team.as_ref().map_or(0, |team| team.len() + 1);
+                qualified |= to_team > 0;
+                let lengths = [row.team.len(), row.from.len(), to_team + row.to.len()];
+                for (max, measured) in longest.iter_mut().zip(lengths) {
                     *max = (*max).max(measured);
                 }
             }
             let space = width - CLOCK_CELLS - ROUTE_SPACES;
             // Preserve a preview even when every label needs clipping.
             let budget = space - (space / 3).clamp(2, 12);
-            column_widths(longest, budget)
+            column_widths(longest, budget, qualified)
         });
         visible
             .enumerate()
@@ -104,9 +105,15 @@ impl Activity {
     }
 }
 
-fn column_widths(longest: [usize; 3], budget: usize) -> [usize; 3] {
-    let endpoint = (budget / 4).max(1);
-    let shares = [budget.div_ceil(2).min(budget - 2), endpoint, endpoint];
+fn column_widths(longest: [usize; 3], budget: usize, qualified: bool) -> [usize; 3] {
+    let sender = budget / 4;
+    // A qualified recipient has a team and a name to fit.
+    let recipient = if qualified {
+        (budget - sender) / 2
+    } else {
+        sender
+    };
+    let shares = [budget - sender - recipient, sender, recipient];
     let mut widths = std::array::from_fn(|i| shares[i].min(longest[i]));
     let mut spare = budget - widths.iter().sum::<usize>();
     for (width, longest) in widths.iter_mut().zip(longest) {
@@ -129,20 +136,20 @@ impl Traffic {
         let route_style = tone_style(if newest { Tone::Team } else { Tone::Busy }, colour);
         let mut line = Line::default();
         let mut remaining = width;
-        if width >= CLOCK_CELLS + 4 {
+        if width >= MIN_CLOCK_WIDTH {
             line.push_span(Span::styled(format!(" {} ", self.clock), faded));
             remaining -= CLOCK_CELLS;
         }
         if let Some([team, from, to]) = columns {
-            let team = padded(clipped(&self.team, team, true), team);
+            let team = padded(clipped(&self.team, team, 0), team);
             let sender = self
                 .from
                 .strip_prefix(EXTERNAL_PREFIX)
-                .filter(|_| cells(&self.from) > from);
+                .filter(|_| self.from.len() > from);
             let sender = match sender {
                 // Keep the colon that marks an outside endpoint when clipped.
-                Some(name) => format!(":{}", clipped(name, from - 1, true)),
-                None => clipped(&self.from, from, true),
+                Some(name) => format!(":{}", clipped(name, from - 1, 0)),
+                None => clipped(&self.from, from, 0),
             };
             let from = padded(sender, from);
             let to = self.recipient(to);
@@ -151,7 +158,7 @@ impl Traffic {
         } else if remaining >= 4 {
             // Keep the team and some text when the complete route won't fit.
             line.push_span(Span::styled(
-                clipped(&self.team, (remaining - 1) / 2, true),
+                clipped(&self.team, (remaining - 1) / 2, 0),
                 route_style,
             ));
             line.push_span(Span::raw(" "));
@@ -166,18 +173,19 @@ impl Traffic {
 
     fn recipient(&self, width: usize) -> String {
         let Some(team) = &self.to_team else {
-            return clipped(&self.to, width, true);
+            return clipped(&self.to, width, 0);
         };
-        if width < 5 {
-            return clipped(&format!("{team}/{}", self.to), width, true);
+        if team.len() + 1 + self.to.len() <= width {
+            return format!("{team}/{}", self.to);
         }
         let available = width - 1;
-        let team_width =
-            cells(team).min((available / 2).max(available.saturating_sub(cells(&self.to))));
+        let team_width = team
+            .len()
+            .min((available * 2 / 3).max(available.saturating_sub(self.to.len())));
         format!(
             "{}/{}",
-            clipped(team, team_width, false),
-            clipped(&self.to, width - 1 - team_width, true),
+            clipped(team, team_width, 8),
+            clipped(&self.to, available - team_width, 0),
         )
     }
 }
@@ -199,59 +207,25 @@ fn endpoint(address: &str) -> (Option<&str>, &str) {
     (None, address)
 }
 
-fn safe_label(text: &str) -> String {
-    safe_chars(text)
-        .filter(|c| !matches!(c, '\n' | '\u{2028}' | '\u{2029}'))
-        .collect()
-}
-
-fn cells(text: &str) -> usize {
-    Span::raw(text)
-        .styled_graphemes(Style::default())
-        .map(|g| Span::raw(g.symbol).width())
-        .sum()
-}
-
 fn padded(mut text: String, width: usize) -> String {
-    text.extend(std::iter::repeat_n(' ', width - cells(&text)));
+    let padding = width - Span::raw(&text).width();
+    text.extend(std::iter::repeat_n(' ', padding));
     text
 }
 
-fn clipped(text: &str, width: usize, keep_head: bool) -> String {
-    let total = cells(text);
-    if total <= width {
+// Validated ASCII addresses can be measured and sliced without scanning the
+// part that will be elided. A recipient qualifier gives its suffix first claim.
+fn clipped(text: &str, width: usize, min_tail: usize) -> String {
+    if text.len() <= width {
         return text.to_owned();
     }
     if width == 0 {
         return String::new();
     }
-    let span = Span::raw(text);
-    let mut short = String::new();
-    let mut left = width - 1;
-    if keep_head {
-        let mut head = left / 2;
-        for g in span.styled_graphemes(Style::default()) {
-            let w = Span::raw(g.symbol).width();
-            if w > head {
-                break;
-            }
-            short.push_str(g.symbol);
-            head -= w;
-            left -= w;
-        }
-    }
-    short.push('…');
-    let mut skip = 0;
-    let mut tail = total;
-    for g in span.styled_graphemes(Style::default()) {
-        if tail <= left {
-            break;
-        }
-        skip += g.symbol.len();
-        tail -= Span::raw(g.symbol).width();
-    }
-    short.push_str(&text[skip..]);
-    short
+    let remaining = width - 1;
+    let head = remaining.saturating_sub(min_tail) / 2;
+    let tail = remaining - head;
+    format!("{}…{}", &text[..head], &text[text.len() - tail..])
 }
 
 pub(super) fn label(name: &str, width: usize) -> String {

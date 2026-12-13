@@ -604,6 +604,15 @@ fn activity_attributes_child_peer_and_outside_messages_to_their_actual_routes() 
             .any(|row| row.contains("…") && row.contains("→")),
         "{narrow}"
     );
+    let peer = narrow
+        .lines()
+        .find(|row| row.contains("roads-west") && row.contains("Inspect the"))
+        .unwrap_or_else(|| panic!("{narrow}"));
+    let recipient = peer.split_once("→ ").unwrap().1;
+    assert!(
+        recipient.contains("east/") && recipient.contains("wl"),
+        "{narrow}"
+    );
     screen.close();
 }
 

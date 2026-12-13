@@ -127,9 +127,13 @@ store can leave gaps while other trees' traffic stays visible.
 The console keeps up to 64 recent rows for display and takes up to 1 KiB from
 the start of each message. The team and route columns align across visible rows.
 Narrow widths shorten labels to leave room for a one-line preview. An outside
-sender can shorten to `:name`. At very narrow widths the team and preview take
-priority over the route. A short terminal shows a cue in place of the Activity
-panel to leave room for Tree. Viewing Activity leaves message state untouched.
+sender can shorten to `:name`. A shortened recipient team favors the end of
+its path. Long paths with similar endings can still look alike in narrow panes.
+Inside the panel borders, the route drops below 40 columns and the clock drops
+below 26. The sender's team and preview share the remaining space, with only
+the preview below four columns. A short terminal shows a cue in place of the
+Activity panel to leave room for Tree. Viewing Activity leaves message state
+untouched.
 
 ## Runtime
 
