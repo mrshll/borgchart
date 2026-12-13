@@ -1,13 +1,16 @@
 //! Repeat the message store timings with:
-//! `tools/cargo-slot cargo test --release --locked -p borgchart --features test-support --test store_timing -- --ignored --nocapture`
+//! `tools/cargo-slot cargo test --release --locked -p borgchart --features test-support --test store_timing -- --ignored --nocapture --test-threads=1`
+//! Append `packed::measure_packed_store_paths` to run only the loose/packed comparison.
 //! Set `BRG_STORE_TIMING_SMOKE=1` for the smallest case with two samples.
 #![cfg(feature = "test-support")]
 
 mod common;
+#[path = "store_timing/packed.rs"]
+mod packed;
 mod team_env;
 
 use std::fs;
-use std::process::Command;
+use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
 use borgchart::bus::SCHEMA;
@@ -37,6 +40,16 @@ struct Fixture {
 
 impl Fixture {
     fn new(total: u64, open: u64) -> Self {
+        // Spread open mail through the history and reserve the newest record
+        // for the ack in every trial.
+        let pending = (0..open - 1)
+            .map(|i| record_id(1 + i * (total / open)))
+            .chain(std::iter::once(record_id(total)))
+            .collect();
+        Self::with_pending(total, pending)
+    }
+
+    fn with_pending(total: u64, pending: Vec<String>) -> Self {
         let env = Env::new();
         env.write(
             "templates/oncall/template.yaml",
@@ -51,12 +64,6 @@ impl Fixture {
         .unwrap();
         let to = format!("{team}/{member}");
         let paths = StorePaths::from_root(&env.path(&format!("state/{team}/messages")));
-        // Spread open mail through the history and reserve the newest record
-        // for the ack in every trial.
-        let pending = (0..open - 1)
-            .map(|i| record_id(1 + i * (total / open)))
-            .chain(std::iter::once(record_id(total)))
-            .collect();
         let fixture = Self {
             env,
             team,
@@ -243,14 +250,13 @@ impl Fixture {
             .arg(cmd.get_program())
             .args(cmd.get_args());
 
-        let expected = format!("{} unacked", self.pending.len());
         let start = Instant::now();
         let out = launch.output().unwrap();
         assert!(out.status.success(), "{}", both(&out));
         let elapsed = loop {
             let frame = self.console_frame(&socket);
             let elapsed = start.elapsed();
-            if frame.contains("needs you 0") && frame.contains(&expected) && frame.contains(BODY) {
+            if populated_frame(&frame, self.pending.len(), false) {
                 break elapsed;
             }
             assert!(elapsed < Duration::from_secs(30), "{frame}");
@@ -273,16 +279,7 @@ impl Fixture {
 
     fn refresh(&self, socket: &str, publish: bool) -> Duration {
         if publish {
-            let (_, sent) = run(self.env.cmd(&[
-                "msg",
-                "send",
-                &self.to,
-                SENT_BODY,
-                "--external",
-                "sample",
-                "--json",
-            ]));
-            assert_eq!(sent["id"], record_id(self.total + 1), "{sent}");
+            self.publish_follow_up();
         }
         let ready = self.env.path("refresh-ready");
         let out = self
@@ -297,23 +294,56 @@ impl Fixture {
             .wait_for("completed console collection", || ready.is_file());
         let elapsed = Duration::from_nanos(fs::read_to_string(&ready).unwrap().parse().unwrap());
         fs::remove_file(ready).unwrap();
-        let expected = format!("{} unacked", self.pending.len() + usize::from(publish));
         self.env.wait_for("displayed console refresh", || {
-            let frame = self.console_frame(socket);
-            frame.contains(&expected) && frame.contains(SENT_BODY) == publish
+            populated_frame(
+                &self.console_frame(socket),
+                self.pending.len() + usize::from(publish),
+                publish,
+            )
         });
         if publish {
             fs::remove_file(self.paths.open_record(self.total + 1)).unwrap();
         }
         elapsed
     }
+
+    fn publish_follow_up(&self) {
+        let (_, sent) = run(self.env.cmd(&[
+            "msg",
+            "send",
+            &self.to,
+            SENT_BODY,
+            "--external",
+            "sample",
+            "--json",
+        ]));
+        assert_eq!(sent["id"], record_id(self.total + 1), "{sent}");
+        assert_eq!(sent["delivery"], "stored", "{sent}");
+    }
 }
 
-fn run(mut cmd: Command) -> (Duration, Value) {
+fn populated_frame(frame: &str, pending: usize, fresh: bool) -> bool {
+    let count_visible = if pending == 0 {
+        !frame.contains(" unacked")
+    } else {
+        frame.contains(&format!("{pending} unacked"))
+    };
+    count_visible
+        && frame.contains("needs you 0")
+        && frame.contains(BODY)
+        && frame.contains(SENT_BODY) == fresh
+}
+
+fn timed_output(mut cmd: Command) -> (Duration, Output) {
     let start = Instant::now();
     let out = cmd.output().unwrap();
     let elapsed = start.elapsed();
     assert!(out.status.success(), "{cmd:?}: {}", both(&out));
+    (elapsed, out)
+}
+
+fn run(cmd: Command) -> (Duration, Value) {
+    let (elapsed, out) = timed_output(cmd);
     (elapsed, serde_json::from_slice(&out.stdout).unwrap())
 }
 
