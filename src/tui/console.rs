@@ -183,6 +183,7 @@ impl Console {
             needs: mut next,
             activity,
             empty_note,
+            ..
         } = local;
         self.refreshed = SystemTime::now();
         self.displayed = Instant::now();
