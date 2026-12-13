@@ -78,6 +78,7 @@ impl Plan {
         let open = scan_open(paths);
         open.require_healthy()?;
         let ready = settle::ready(paths, &open, true);
+        let settling: BTreeSet<_> = ready.iter().map(|&seq| StorePaths::bucket(seq)).collect();
         let ready_set: BTreeSet<_> = ready.iter().copied().collect();
         let pinned: BTreeSet<_> = open
             .records
@@ -105,7 +106,7 @@ impl Plan {
             } else {
                 Action::Pack
             };
-            if action.writes() {
+            if action.writes() || settling.contains(&bucket) {
                 pack_write::check_directories(paths, bucket)?;
             }
             ranges.push((bucket, action));

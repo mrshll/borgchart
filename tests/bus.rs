@@ -445,6 +445,81 @@ fn pack_previews_without_writes_and_packs_an_exactly_full_tail() {
 }
 
 #[test]
+fn pack_refuses_unsafe_directories_for_settlement_in_an_incomplete_range() {
+    use std::os::unix::fs::PermissionsExt;
+
+    for unsafe_dir in ["open", "acks", "records/000000"] {
+        let f = Fixture::new();
+        write_loose(&f, 1, &packed_entry(1), true);
+        let store = f.store_dir();
+        let path = store.join(unsafe_dir);
+        fs::create_dir_all(&path).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o770)).unwrap();
+        let before = f.tree();
+        let preview = pack_cli(&f, true);
+        assert_eq!(
+            f.tree(),
+            before,
+            "preview changed the store at {unsafe_dir}"
+        );
+        let packed = pack_cli(&f, false);
+        assert_eq!(f.tree(), before, "pack changed the store at {unsafe_dir}");
+        for result in [preview, packed] {
+            assert_ne!(result.code, 0, "accepted {unsafe_dir}: {:?}", result.json);
+            assert!(!result.stderr.contains(f.dir.path().to_str().unwrap()));
+        }
+
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(pack_cli(&f, true).code, 0);
+        assert_eq!(f.tree(), before);
+        assert_eq!(pack_cli(&f, false).code, 0);
+        assert!(!store.join("open/0000000001.json").exists());
+        assert!(store.join("records/000000/0000000001.json").is_file());
+        assert!(store.join("acks/m1.json").is_file());
+    }
+}
+
+#[test]
+fn pack_refuses_all_settlement_before_moving_to_an_unsafe_later_range() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let f = Fixture::new();
+    write_settled(&f, 3..=1000);
+    write_loose(&f, 1, &packed_entry(1), true);
+    let mut pending = packed_entry(2);
+    pending["ack"] = Value::Null;
+    write_loose(&f, 2, &pending, true);
+    write_loose(&f, 1001, &packed_entry(1001), true);
+    let store = f.store_dir();
+    let later = store.join("records/000001");
+    fs::create_dir(&later).unwrap();
+    fs::set_permissions(&later, fs::Permissions::from_mode(0o770)).unwrap();
+    let before = f.tree();
+    let preview = pack_cli(&f, true);
+    assert_eq!(f.tree(), before);
+    let packed = pack_cli(&f, false);
+    assert!(store.join("open/0000000001.json").is_file());
+    assert_eq!(f.tree(), before);
+    assert_ne!(preview.code, 0, "{:?}", preview.json);
+    assert_ne!(packed.code, 0, "{:?}", packed.json);
+    assert!(!preview.stderr.contains(f.dir.path().to_str().unwrap()));
+    assert!(!packed.stderr.contains(f.dir.path().to_str().unwrap()));
+
+    fs::set_permissions(&later, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(pack_cli(&f, false).code, 0);
+    assert!(store.join("records/000000/0000000001.json").is_file());
+    assert!(later.join("0000001001.json").is_file());
+    assert_eq!(ids(&f.inbox(&As::Member("lead"), &[])), ["m2"]);
+
+    let earlier = store.join("records/000000");
+    fs::set_permissions(earlier, fs::Permissions::from_mode(0o770)).unwrap();
+    let before = f.tree();
+    assert_eq!(pack_cli(&f, true).code, 0);
+    assert_eq!(pack_cli(&f, false).code, 0);
+    assert_eq!(f.tree(), before);
+}
+
+#[test]
 fn pack_finishes_recoverable_settlement_without_packing_held_work() {
     let f = Fixture::new();
     let team = f.root().join(TEAM).join("team.json");
