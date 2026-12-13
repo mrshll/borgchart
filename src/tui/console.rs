@@ -1,4 +1,4 @@
-//! The outside caller's Needs you, Tree, Map and Activity panes share one focus.
+//! The outside caller's Tree and Needs you views.
 
 use std::io::{self, Write};
 use std::time::{Duration, Instant, SystemTime};
@@ -16,7 +16,7 @@ use super::{REFRESH, Section};
 
 mod draw;
 mod local;
-mod map;
+mod needs_list;
 #[cfg(test)]
 mod tests;
 
@@ -26,14 +26,15 @@ const STALE_AFTER: Duration = REFRESH.saturating_mul(2);
 
 pub(super) struct Console {
     focus: Pane,
-    map: map::Map,
+    needs_visited: bool,
     activity: Activity,
-    paused: Option<Activity>,
     needs: Needs,
     reviews: ReviewInbox,
     selected: usize,
     offset: usize,
     needs_page: usize,
+    needs_page_up: usize,
+    needs_page_down: usize,
     detail_page: usize,
     detail_last: usize,
     modal: Option<Modal>,
@@ -46,19 +47,6 @@ pub(super) struct Console {
 enum Pane {
     Needs,
     Tree,
-    Map,
-    Activity,
-}
-
-impl Pane {
-    fn next(self, backwards: bool) -> Self {
-        match (self, backwards) {
-            (Self::Activity, false) | (Self::Tree, true) => Self::Needs,
-            (Self::Needs, false) | (Self::Map, true) => Self::Tree,
-            (Self::Tree, false) | (Self::Activity, true) => Self::Map,
-            (Self::Map, false) | (Self::Needs, true) => Self::Activity,
-        }
-    }
 }
 
 enum Modal {
@@ -163,15 +151,16 @@ fn unmodified_or_shift(modifiers: KeyModifiers) -> bool {
 impl Default for Console {
     fn default() -> Self {
         Self {
-            focus: Pane::Needs,
-            map: map::Map::default(),
+            focus: Pane::Tree,
+            needs_visited: false,
             activity: Activity::default(),
-            paused: None,
             needs: Needs::default(),
             reviews: ReviewInbox::default(),
             selected: 0,
             offset: 0,
             needs_page: 0,
+            needs_page_up: 0,
+            needs_page_down: 0,
             detail_page: 0,
             detail_last: 0,
             modal: None,
@@ -183,12 +172,8 @@ impl Default for Console {
 }
 
 impl Console {
-    pub(super) fn load(
-        &mut self,
-        one: Option<&Instance>,
-        colour: bool,
-    ) -> Result<Vec<Section>, String> {
-        let local = local::Local::collect(one, colour, self.map.update(), &StatusRead::default())?;
+    pub(super) fn load(&mut self, one: Option<&Instance>) -> Result<Vec<Section>, String> {
+        let local = local::Local::collect(one, &StatusRead::default())?;
         Ok(self.apply(local))
     }
 
@@ -197,17 +182,30 @@ impl Console {
             sections,
             needs: mut next,
             activity,
-            map,
             empty_note,
         } = local;
-        self.map.apply(map);
         self.refreshed = SystemTime::now();
         self.displayed = Instant::now();
         self.empty_note = empty_note;
-        self.reviews.refresh();
-        for review in &self.reviews.items {
-            next.add_review(review);
+        next.replace_reviews(&self.reviews.items);
+        self.activity = activity;
+        let index = self.selected().and_then(|selected| next.position(selected));
+        self.needs = next;
+        self.select_need(index.unwrap_or(self.selected));
+        sections
+    }
+
+    pub(super) fn refresh_reviews(&mut self) -> bool {
+        if !self.reviews.refresh() {
+            return false;
         }
+        let selected = self.selected().cloned();
+        self.needs.replace_reviews(&self.reviews.items);
+        let index = selected
+            .as_ref()
+            .and_then(|selected| self.needs.position(selected));
+        self.select_need(index.unwrap_or(self.selected));
+
         if let Some(Modal::Merge(confirmation)) = &mut self.modal
             && !self
                 .reviews
@@ -219,16 +217,7 @@ impl Console {
             // have been sent for it before the refresh invalidated it.
             confirmation.stale = true;
         }
-        self.activity = activity;
-        let index = self.selected().and_then(|selected| {
-            next.items
-                .iter()
-                .position(|need| need.same_target(selected))
-        });
-        self.selected =
-            index.unwrap_or_else(|| self.selected.min(next.items.len().saturating_sub(1)));
-        self.needs = next;
-        sections
+        true
     }
 
     fn stale_age(&self, now: Instant) -> Option<u64> {
@@ -245,6 +234,26 @@ impl Console {
 
     fn selected(&self) -> Option<&Need> {
         self.needs.items.get(self.selected)
+    }
+
+    fn show_needs(&mut self) {
+        self.focus = Pane::Needs;
+        if !self.needs_visited {
+            self.select_need(0);
+            self.needs_visited = true;
+        }
+    }
+
+    fn select_need(&mut self, index: usize) {
+        self.selected = index.min(self.needs.items.len().saturating_sub(1));
+        self.offset = self.offset.min(self.selected);
+    }
+
+    fn remove_need(&mut self, index: Option<usize>) {
+        if let Some(index) = index {
+            self.needs.items.remove(index);
+            self.select_need(self.selected - usize::from(index < self.selected));
+        }
     }
 
     pub(super) fn paste(&mut self, text: &str, notice: &mut String) {
@@ -304,9 +313,10 @@ impl Console {
         }
         if matches!(code, KeyCode::Tab | KeyCode::BackTab) && unmodified_or_shift(key.modifiers) {
             self.modal = None;
-            self.focus = self
-                .focus
-                .next(code == KeyCode::BackTab || key.modifiers.contains(KeyModifiers::SHIFT));
+            match self.focus {
+                Pane::Tree => self.show_needs(),
+                Pane::Needs => self.focus = Pane::Tree,
+            }
             notice.clear();
             return Input::Handled;
         }
@@ -317,19 +327,26 @@ impl Console {
             if self.focus == Pane::Tree {
                 return Input::MoveTree(movement);
             }
-            if self.focus == Pane::Needs {
-                if let Some(Modal::Detail(_, scroll)) = &mut self.modal {
-                    let movement = match movement {
-                        Movement::Page(direction) => Movement::HalfPage(direction),
-                        other => other,
-                    };
-                    *scroll = movement.target(*scroll, self.detail_last, self.detail_page);
-                } else {
-                    let last = self.needs.items.len().saturating_sub(1);
-                    self.selected = movement.target(self.selected, last, self.needs_page);
-                }
-                notice.clear();
+            if let Some(Modal::Detail(_, scroll)) = &mut self.modal {
+                let movement = match movement {
+                    Movement::Page(direction) => Movement::HalfPage(direction),
+                    other => other,
+                };
+                *scroll = movement.target(*scroll, self.detail_last, self.detail_page);
+            } else {
+                let last = self.needs.items.len().saturating_sub(1);
+                self.selected = match movement {
+                    Movement::Page(direction) if self.needs_page > 0 => {
+                        if direction < 0 {
+                            self.needs_page_up
+                        } else {
+                            self.needs_page_down
+                        }
+                    }
+                    other => other.target(self.selected, last, self.needs_page),
+                };
             }
+            notice.clear();
             return Input::Handled;
         }
         if !key.modifiers.is_empty()
@@ -338,26 +355,12 @@ impl Console {
             return Input::Handled;
         }
         if code == KeyCode::Esc && self.focus != Pane::Needs {
-            self.focus = Pane::Needs;
+            self.show_needs();
             notice.clear();
             return Input::Handled;
         }
-        match self.focus {
-            Pane::Tree => return Input::Tree,
-            Pane::Map | Pane::Activity => {
-                return match code {
-                    KeyCode::Char('q') => Input::Quit,
-                    KeyCode::Char(' ') => {
-                        self.map.toggle(Instant::now());
-                        if self.paused.take().is_none() {
-                            self.paused = Some(self.activity.clone());
-                        }
-                        Input::Handled
-                    }
-                    _ => Input::Handled,
-                };
-            }
-            Pane::Needs => {}
+        if self.focus == Pane::Tree {
+            return Input::Tree;
         }
         let in_detail = matches!(self.modal, Some(Modal::Detail(..)));
         let visible = if in_detail {
@@ -414,6 +417,8 @@ impl Console {
                     Ok(outcome) => {
                         *notice = outcome;
                         self.reviews.merged(&confirmation.review.target);
+                        let index = self.needs.position(&Need::Review(confirmation.review));
+                        self.remove_need(index);
                         return Input::Refresh;
                     }
                     Err(error) => *notice = error.into(),
@@ -441,12 +446,14 @@ impl Console {
                     Err(e) => format!("cannot write clipboard request: {e}"),
                 };
             }
-            (Some(Need::Message(m)), KeyCode::Char('e')) => {
+            (Some(need @ Need::Message(m)), KeyCode::Char('e')) => {
                 before_write();
                 match m.ack() {
                     Ok(()) => {
                         *notice = format!("acknowledged {} {}", m.tree, m.record.id);
+                        let index = self.needs.position(need);
                         self.modal = None;
+                        self.remove_need(index);
                     }
                     Err(e) => *notice = e,
                 }

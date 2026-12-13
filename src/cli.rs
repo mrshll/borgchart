@@ -155,12 +155,19 @@ enum Command {
     /// fill a role to max. A full start leaves stopped scheduled run members
     /// for the timer to clean up. A worktree it adds for a new member is
     /// named after the tree. With a bus, a member caller may manage only
-    /// its subtree, using its latest running start. Members that start use
-    /// current files and configuration.
+    /// its subtree, using its latest running start. A current root lead can
+    /// also use plain `up <team>` on a running top-level team. That applies
+    /// changes to its running child teams and skips saved stop snapshots.
+    /// If a plugin change would close a team's last live window, ask the
+    /// owner to run `brg up <team>`.
+    /// Members that start use current files and configuration.
     Up {
-        /// `<team>` or `<team>/<child-team>`.
-        #[arg(add = crate::complete::instances())]
-        target: String,
+        /// `<team>` or `<team>/<child-team>`. Required unless using `--check-caller`.
+        #[arg(add = crate::complete::instances(), required_unless_present = "check_caller")]
+        target: Option<String>,
+        /// Check a member's root lead permission for make up without changing state.
+        #[arg(long, conflicts_with_all = ["target", "template", "resume"])]
+        check_caller: bool,
         /// Point a stopped team at its template folder's new place.
         #[arg(long)]
         template: Option<PathBuf>,
@@ -289,8 +296,9 @@ enum Command {
         /// Seconds between refreshes with --watch.
         #[arg(long, default_value_t = 2)]
         interval: u64,
-        /// Interactive status. In the owner shell, Tab and Shift-Tab cycle
-        /// Needs you, Tree, Map and Activity.
+        /// Interactive status. The outside console opens on Tree with live
+        /// Activity below it. Tab and Shift-Tab switch between Tree and
+        /// Needs you, which lists the newest needs first.
         ///
         /// In the outside console's Needs you, Tree and details, j/k or arrows
         /// move and g/G go to the ends. Page Up/Down moves by a page in lists
@@ -305,13 +313,12 @@ enum Command {
         /// Tree, r rereads local status in the background. The header shows
         /// the data's age after four seconds without a fresh read. GitHub
         /// keeps its own refresh interval.
-        /// Esc returns from Tree, Map or Activity to the selected need.
+        /// Esc returns from Tree to the selected need.
         /// Esc in the Needs list resets it. Esc or q backs out of details.
-        /// Map counts teams and members that do not fit and plays up to eight
-        /// waiting drawable routes. Activity previews recent messages across
-        /// trees. Space pauses or resumes both from Map or Activity. q quits
-        /// from the top level. Inside a team, j/k or arrows move, a shows all
-        /// or folds quiet rows, Enter expands or attaches, and r refreshes.
+        /// Activity previews recent messages across trees when height allows.
+        /// q quits from the top level. Inside a team, j/k or arrows move,
+        /// a shows all or folds quiet rows, Enter expands or attaches,
+        /// and r refreshes.
         #[arg(short, long)]
         interactive: bool,
     },
@@ -574,9 +581,15 @@ fn run(cli: Cli, started: std::time::Instant) -> ExitCode {
         }
         Command::Up {
             target,
+            check_caller,
             template,
             resume,
         } => {
+            if check_caller {
+                or_fail!(runtime::check_rollout_caller());
+                return ExitCode::SUCCESS;
+            }
+            let target = target.expect("clap requires a target for up");
             let result = match or_fail!(address::resolve(&target)) {
                 (inst, Target::Instance) => runtime::up(inst, template.as_deref(), resume),
                 (inst, Target::Member(m) | Target::Role(m)) => Err(format!(

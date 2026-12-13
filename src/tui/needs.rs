@@ -1,5 +1,6 @@
 //! Owner inbox, sustained member blocks and pull request reviews.
 
+use std::cmp::Reverse;
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::address::{self, Instance};
@@ -143,15 +144,18 @@ pub(super) struct Needs {
 }
 
 impl Needs {
+    pub(super) fn position(&self, target: &Need) -> Option<usize> {
+        self.items.iter().position(|need| need.same_target(target))
+    }
+
     pub(super) fn read_inbox(
         &mut self,
         inst: &Instance,
         observed: Option<StatusMessages>,
         activity: &mut Activity,
-        observe: impl FnOnce(&Snapshot),
         read: &StatusRead<'_>,
     ) {
-        match inbox(inst, observed, activity, observe, read) {
+        match inbox(inst, observed, activity, read) {
             Ok(Some((records, complete))) => {
                 self.items.extend(records.into_iter().map(|record| {
                     Need::Message(Message {
@@ -177,21 +181,21 @@ impl Needs {
         );
     }
 
-    pub(super) fn sort(&mut self) {
-        // Per-store order is already by sequence. Keep it for equal timestamps.
-        self.items.sort_by_cached_key(|need| {
-            let since = need.since();
-            (since.is_none(), since)
-        });
+    pub(super) fn sort_local(&mut self) {
+        // Stable ties retain the order from collection. Unknown times come last.
+        self.items.sort_by_cached_key(|need| Reverse(need.since()));
     }
 
-    pub(super) fn add_review(&mut self, review: &Review) {
-        // Keep locally collected needs ahead of reviews at the same time.
-        let index = self
-            .items
-            .partition_point(|need| need.since().is_some_and(|since| since <= review.since));
-        self.items
-            .insert(index, Need::Review(Box::new(review.clone())));
+    pub(super) fn replace_reviews(&mut self, reviews: &[Review]) {
+        self.items.retain(|need| !matches!(need, Need::Review(_)));
+        for review in reviews {
+            // Keep local rows and earlier reviews ahead at equal times.
+            let index = self
+                .items
+                .partition_point(|need| need.since() >= Some(review.since));
+            self.items
+                .insert(index, Need::Review(Box::new(review.clone())));
+        }
     }
 }
 
@@ -208,7 +212,6 @@ fn inbox(
     inst: &Instance,
     observed: Option<StatusMessages>,
     activity: &mut Activity,
-    observe: impl FnOnce(&Snapshot),
     read: &StatusRead<'_>,
 ) -> Result<Option<(Vec<Record>, bool)>, Failure> {
     let bus = match store::open(&inst.state) {
@@ -226,7 +229,6 @@ fn inbox(
         None => resolve(&bus, read)?,
     };
     let recipient = Recipient::External(OWNER.into()).to_string();
-    observe(&snap);
     for record in snap.records.values().rev() {
         activity.record(&inst.id, record);
     }
@@ -363,6 +365,44 @@ mod tests {
             reply_to: reply_to.iter().map(|id| id.to_string()).collect(),
             body: "Check the detour".into(),
         }
+    }
+
+    #[test]
+    fn needs_sort_newest_first_and_keep_the_local_sequence_at_equal_or_unknown_times() {
+        let at = "2026-01-01T12:00:00.000Z";
+        let message = |seq, at: &str| {
+            let mut record = record(seq, &[]);
+            record.at = at.into();
+            Need::Message(Message {
+                tree: "roads-east".into(),
+                record,
+            })
+        };
+        let mut inbox = Needs::default();
+        inbox.items.extend([
+            message(1, "unknown"),
+            message(2, at),
+            message(3, "2026-01-01T12:00:01.000Z"),
+            message(4, at),
+            message(5, "unknown"),
+            message(6, "2026-01-01T11:59:59.000Z"),
+        ]);
+        let mut review = crate::tui::reviews::tests::review("roads/bridges", "Inspect the ramp");
+        review.since = parse_utc(at).unwrap();
+        inbox.sort_local();
+        inbox.replace_reviews(&[review]);
+        assert_eq!(
+            inbox
+                .items
+                .iter()
+                .map(|need| match need {
+                    Need::Message(m) => m.record.id.as_str(),
+                    Need::Review(r) => r.title.as_str(),
+                    Need::Blocked(_) => unreachable!(),
+                })
+                .collect::<Vec<_>>(),
+            ["m3", "m2", "m4", "Inspect the ramp", "m6", "m1", "m5"]
+        );
     }
 
     #[test]

@@ -4,12 +4,18 @@ use super::*;
 use rustix::process::{Pid, test_kill_process};
 use std::time::Instant;
 
-struct ReadGate<'a> {
+pub(super) struct ReadGate<'a> {
     env: &'a Env,
 }
 
 impl<'a> ReadGate<'a> {
     fn open(env: &'a Env, team: Option<&str>) -> (Self, Screen<'a>) {
+        let mut command = env.cmd(&["status", "-i"]);
+        command.args(team);
+        Self::with_command(env, command)
+    }
+
+    pub(super) fn with_command(env: &'a Env, mut command: Command) -> (Self, Screen<'a>) {
         let path = env.path("refresh-gate");
         fs::create_dir(&path).unwrap();
         team_env::script(
@@ -40,8 +46,6 @@ exec {guard} "$@"
                 guard = borgchart::state::shell_quote(env.tmux.guard().to_str().unwrap()),
             ),
         );
-        let mut command = env.cmd(&["status", "-i"]);
-        command.args(team);
         let inherited = command
             .get_envs()
             .find_map(|(key, value)| (key == "PATH").then(|| value.unwrap()))
@@ -55,13 +59,13 @@ exec {guard} "$@"
         (Self { env }, Screen::open(env, &command, "120", "36"))
     }
 
-    fn arm(&self, name: &str, operation: &str) {
+    pub(super) fn arm(&self, name: &str, operation: &str) {
         let temporary = self.env.path("refresh-gate/next");
         fs::write(&temporary, format!("{name} {operation}\n")).unwrap();
         fs::rename(temporary, self.env.path("refresh-gate/arm")).unwrap();
     }
 
-    fn entered(&self, name: &str) -> Pid {
+    pub(super) fn entered(&self, name: &str) -> Pid {
         let path = self.env.path(&format!("refresh-gate/{name}.pid"));
         let pid = || {
             fs::read_to_string(&path)
@@ -75,11 +79,11 @@ exec {guard} "$@"
         pid().unwrap()
     }
 
-    fn release(&self, name: &str) {
+    pub(super) fn release(&self, name: &str) {
         self.env.write(&format!("refresh-gate/{name}.go"), "");
     }
 
-    fn fail(&self, name: &str) {
+    pub(super) fn fail(&self, name: &str) {
         self.env.write(&format!("refresh-gate/{name}.overflow"), "");
         self.release(name);
     }
@@ -90,16 +94,29 @@ exec {guard} "$@"
             .len()
     }
 
-    fn assert_cancelled(&self, name: &str, pid: Pid) {
+    fn assert_cancelled(&self, name: &str, pid: Pid, action: Instant) {
         assert_eq!(
             test_kill_process(pid),
             Err(rustix::io::Errno::SRCH),
             "{name} pane read survived"
         );
+        assert!(
+            action.elapsed() < Duration::from_secs(7),
+            "{name} cancellation took {:?}",
+            action.elapsed()
+        );
     }
 }
 
-fn displayed_age(text: &str) -> Option<u64> {
+pub(super) fn needs_rows(text: &str) -> impl Iterator<Item = &str> {
+    text.lines()
+        .skip_while(|line| !(line.starts_with('╭') && line.contains("Needs you")))
+        .skip(1)
+        .take_while(|line| line.starts_with('│'))
+        .filter_map(|line| line.split('│').nth(1))
+}
+
+pub(super) fn displayed_age(text: &str) -> Option<u64> {
     let (_, data) = text.lines().next()?.split_once("data ")?;
     data.split_once("s old")?.0.parse().ok()
 }
@@ -115,6 +132,55 @@ fn aged(screen: &Screen<'_>, seconds: u64, count: u64) -> String {
             })
         },
     )
+}
+
+#[test]
+fn missing_ps_during_a_pane_read_keeps_other_trees_fresh() {
+    let roads = Roads::new();
+    let env = &roads.env;
+    let east = roads.create("east");
+    let west = roads.create("west");
+    let bin = env.path("isolated-bin");
+    fs::create_dir(&bin).unwrap();
+    let unavailable = env.path("unavailable-panes");
+    team_env::script(
+        &bin.join("tmux"),
+        &format!(
+            "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = list-panes ] && [ -f {unavailable} ]; then exit 1; fi\ndone\nexec {guard} \"$@\"\n",
+            unavailable = borgchart::state::shell_quote(unavailable.to_str().unwrap()),
+            guard = borgchart::state::shell_quote(env.tmux.guard().to_str().unwrap()),
+        ),
+    );
+    // Keep the private tmux client on PATH while making ps unavailable to brg.
+    let mut command = env.cmd(&["status", "-i", &east]);
+    command.env("PATH", bin).env("NO_COLOR", "1");
+    let screen = Screen::open(env, &command, "120", "36");
+    screen.wait("needs you 0");
+    env.write("unavailable-panes", "");
+    roads.send(&west, "lead-owl", "external:owner", "Survey the pier?", &[]);
+    screen.keys(&["r"]);
+    let tree = screen.wait("Survey the pier?");
+    assert!(
+        tree.lines()
+            .any(|row| row.contains("lead-owl") && row.contains("idle")),
+        "{tree}"
+    );
+    screen.show_needs();
+    let fresh = screen.wait_for(
+        "another tree's request after a pane listing fails",
+        |text| {
+            text.contains("needs you 1")
+                && needs_rows(text).any(|row| row.contains("Survey the pier?"))
+        },
+    );
+    assert_eq!(
+        needs_rows(&fresh)
+            .filter(|row| row.contains("Survey the pier?"))
+            .count(),
+        1
+    );
+    assert_eq!(env.state_of(&east, "lead"), "idle");
+    screen.close();
 }
 
 #[test]
@@ -143,20 +209,19 @@ fn stalled_refresh_keeps_keys_live_and_only_a_landed_pass_clears_age() {
     let (gate, screen) = ReadGate::open(env, None);
     let current = screen.wait("needs you 2");
     assert!(!current.contains("s old"), "{current}");
-    let earlier = roads.send(
+    // Let the scheduled pass reach its pane read after taking the old snapshot.
+    gate.arm("stalled", "capture-pane");
+    let pid = gate.entered("stalled");
+    let passes = gate.passes();
+    let incoming = roads.send(
         &tree,
         "lead-owl",
         "external:owner",
         "Check the bridge?",
         &[],
     );
-    roads.set_message_time(&tree, &earlier, "2026-01-01T12:00:00Z");
-    screen.keys(&["Tab"]);
+    roads.set_message_time(&tree, &incoming, "2026-01-01T12:00:03Z");
     screen.wait("> Tree");
-    gate.arm("stalled", "capture-pane");
-    screen.keys(&["r"]);
-    let pid = gate.entered("stalled");
-    assert_eq!(gate.passes(), 2);
 
     let scout_expanded = |text: &str| {
         text.lines()
@@ -175,11 +240,9 @@ fn stalled_refresh_keeps_keys_live_and_only_a_landed_pass_clears_age() {
     screen.wait_for("quiet scout folded again", |text| {
         text.contains("> Tree") && !scout_expanded(text)
     });
-    screen.keys(&["+", "r", "r", "r", "Tab", "Space"]);
-    screen.wait("space:resume");
-    screen.keys(&["Escape"]);
+    screen.keys(&["+", "r", "r", "r", "Tab"]);
     screen.wait("> Needs you");
-    screen.keys(&["j", "R"]);
+    screen.keys(&["R"]);
     screen.wait("To roads-east/lead-owl");
     screen.paste("Keep the ramp open");
     screen.wait("Keep the ramp open▏");
@@ -189,7 +252,7 @@ fn stalled_refresh_keeps_keys_live_and_only_a_landed_pass_clears_age() {
     );
     assert_eq!(
         gate.passes(),
-        2,
+        passes,
         "keys started reads while a pass was outstanding"
     );
 
@@ -209,14 +272,20 @@ fn stalled_refresh_keeps_keys_live_and_only_a_landed_pass_clears_age() {
     );
 
     gate.arm("coalesced", "list-windows");
+    let completed = Instant::now();
     gate.fail("stalled");
     gate.entered("coalesced");
+    assert!(
+        completed.elapsed() < Duration::from_millis(1700),
+        "the queued refresh waited for the automatic interval: {:?}",
+        completed.elapsed()
+    );
     let after_failure = screen.text();
     assert!(
         after_failure.contains("s old") && after_failure.contains("needs you 2"),
         "{after_failure}"
     );
-    assert_eq!(gate.passes(), 3);
+    assert_eq!(gate.passes(), passes + 1);
 
     gate.arm("automatic", "list-windows");
     let released = Instant::now();
@@ -228,29 +297,27 @@ fn stalled_refresh_keeps_keys_live_and_only_a_landed_pass_clears_age() {
     );
     screen.call(&["resize-window", "-x", "120", "-y", "36"]);
     let recovered_wide = screen.wait_for("wide recovered draft", |text| {
-        text.contains("╭ Map ") && text.contains("Keep the ramp open▏")
+        text.lines().any(|row| row.chars().count() == 120) && text.contains("Keep the ramp open▏")
     });
     assert!(!recovered_wide.contains("s old"), "{recovered_wide}");
     screen.keys(&["Escape"]);
-    screen.wait_for(
-        "selection follows the request and the tree stays unfolded",
-        |text| {
-            scout_expanded(text)
-                && text
-                    .lines()
-                    .any(|line| line.starts_with("│>") && line.contains("Inspect the ramp?"))
-        },
-    );
+    screen.wait_for("selection follows the request", |text| {
+        text.lines()
+            .any(|line| line.starts_with("│>") && line.contains("Inspect the ramp?"))
+    });
     screen.keys(&["BTab"]);
-    screen.wait("space:resume");
+    screen.wait_for("Tree stays unfolded and Activity catches up", |text| {
+        scout_expanded(text) && text.contains("Check the bridge?")
+    });
     let next = gate.entered("automatic");
     assert!(
         released.elapsed() >= Duration::from_secs(2),
         "queued refreshes ran more than once"
     );
-    assert_eq!(gate.passes(), 4);
+    assert_eq!(gate.passes(), passes + 2);
+    let quit = Instant::now();
     screen.close();
-    gate.assert_cancelled("automatic", next);
+    gate.assert_cancelled("automatic", next, quit);
 }
 
 #[test]
@@ -293,10 +360,16 @@ fn explicit_writes_attach_and_quit_cancel_the_pass_before_resolutions() {
         "Inspect the ramp?",
         &[],
     );
-    roads.set_message_time(&tree, &original, "2026-01-01T12:00:01Z");
-    roads.set_message_time(&tree, &manual, "2026-01-01T12:00:02Z");
+    let detail = roads.send(&tree, "lead-owl", "external:owner", "Open the ramp?", &[]);
+    roads.set_message_time(&tree, &original, "2026-01-01T12:00:03Z");
+    roads.set_message_time(&tree, &detail, "2026-01-01T12:00:02Z");
+    roads.set_message_time(&tree, &manual, "2026-01-01T12:00:01Z");
     let (gate, screen) = ReadGate::open(env, Some(&tree));
-    screen.wait("needs you 2");
+    screen.wait("needs you 3");
+    screen.keys(&["Tab"]);
+    screen.wait("> Needs you");
+    gate.arm("before-ack", "list-windows");
+    let before_ack = gate.entered("before-ack");
     let resolution = roads.send(
         &tree,
         "lead-owl",
@@ -305,39 +378,76 @@ fn explicit_writes_attach_and_quit_cancel_the_pass_before_resolutions() {
         &[&original],
     );
 
-    gate.arm("before-ack", "list-windows");
-    screen.keys(&["r"]);
-    let before_ack = gate.entered("before-ack");
-    gate.arm("before-reply", "list-windows");
-    screen.keys(&["j", "e"]);
-    screen.wait(&format!("acknowledged {tree} {manual}"));
-    gate.assert_cancelled("before-ack", before_ack);
-    let before_reply = gate.entered("before-reply");
+    gate.arm("before-detail", "list-windows");
+    let ack = Instant::now();
+    screen.keys(&["G", "e"]);
+    let after_ack = screen.wait(&format!("acknowledged {tree} {manual}"));
+    gate.assert_cancelled("before-ack", before_ack, ack);
+    let before_detail = gate.entered("before-detail");
+    assert!(after_ack.contains("needs you 2"), "{after_ack}");
+    assert!(
+        !needs_rows(&after_ack).any(|row| row.contains("Inspect the ramp?")),
+        "{after_ack}"
+    );
+    assert!(
+        needs_rows(&after_ack).any(|row| row.starts_with('>') && row.contains("Open the ramp?")),
+        "{after_ack}"
+    );
     assert_eq!(roads.record(&tree, &manual)["acked"], true);
     assert_eq!(roads.record(&tree, &original)["acked"], false);
     assert_eq!(roads.record(&tree, &resolution)["acked"], false);
 
-    screen.keys(&["k", "R"]);
+    screen.keys(&["Enter"]);
+    screen.wait("esc/q:back");
+    gate.arm("failed-ack", "list-windows");
+    let ack = Instant::now();
+    screen.keys(&["e"]);
+    screen.wait(&format!("acknowledged {tree} {detail}"));
+    gate.assert_cancelled("before-detail", before_detail, ack);
+    gate.entered("failed-ack");
+    gate.arm("before-reply", "list-windows");
+    gate.fail("failed-ack");
+    let before_reply = gate.entered("before-reply");
+    let after_failure = screen.text();
+    assert!(after_failure.contains("needs you 1"), "{after_failure}");
+    assert!(
+        !needs_rows(&after_failure).any(|row| row.contains("Open the ramp?")),
+        "{after_failure}"
+    );
+    assert!(
+        needs_rows(&after_failure)
+            .any(|row| row.starts_with('>') && row.contains("Survey the pier?")),
+        "{after_failure}"
+    );
+    assert_eq!(roads.record(&tree, &detail)["acked"], true);
+
+    screen.keys(&["R"]);
     screen.wait("To roads-east/lead-owl");
     screen.paste("Keep the pier open");
     screen.wait("Keep the pier open▏");
     gate.arm("before-attach", "capture-pane");
+    let send = Instant::now();
     screen.keys(&["Enter"]);
-    screen.wait("committed: m4");
-    gate.assert_cancelled("before-reply", before_reply);
+    screen.wait("committed: m5");
+    gate.assert_cancelled("before-reply", before_reply, send);
     let before_attach = gate.entered("before-attach");
-    let reply = roads.record(&tree, "m4");
+    assert!(
+        screen.text().contains("needs you 1"),
+        "reply marked the original done"
+    );
+    let reply = roads.record(&tree, "m5");
     assert_eq!(reply["reply_to"], serde_json::json!([original]));
     assert_eq!(reply["body"], "Keep the pier open");
     assert_eq!(roads.record(&tree, &resolution)["acked"], false);
 
     screen.keys(&["Tab"]);
     screen.wait("> Tree");
+    let attach = Instant::now();
     screen.keys(&["Enter"]);
     env.wait_for("attach to the live member", || {
         env.tmux(&["list-clients", "-F", "#{session_name}"]).trim() == format!("brg-{tree}")
     });
-    gate.assert_cancelled("before-attach", before_attach);
+    gate.assert_cancelled("before-attach", before_attach, attach);
     assert_eq!(roads.record(&tree, &resolution)["acked"], false);
     let while_away = roads.send(&tree, "lead-owl", "external:owner", "Open the bridge?", &[]);
     screen.keys(&["C-b", "d"]);
@@ -346,6 +456,7 @@ fn explicit_writes_attach_and_quit_cancel_the_pass_before_resolutions() {
     assert_eq!(roads.record(&tree, &original)["acked"], true);
     assert_eq!(roads.record(&tree, &resolution)["acked"], true);
 
+    gate.arm("before-quit", "list-panes");
     let done = roads.send(
         &tree,
         "lead-owl",
@@ -353,11 +464,10 @@ fn explicit_writes_attach_and_quit_cancel_the_pass_before_resolutions() {
         "Bridge opened",
         &[&while_away],
     );
-    gate.arm("before-quit", "list-panes");
-    screen.keys(&["r"]);
     let before_quit = gate.entered("before-quit");
+    let quit = Instant::now();
     screen.close();
-    gate.assert_cancelled("before-quit", before_quit);
+    gate.assert_cancelled("before-quit", before_quit, quit);
     gate.release("before-quit");
     assert_eq!(roads.record(&tree, &while_away)["acked"], false);
     assert_eq!(roads.record(&tree, &done)["acked"], false);
@@ -382,6 +492,8 @@ fn stale_blocked_selection_cannot_attach_to_a_replacement_start() {
 
     let (gate, screen) = ReadGate::open(env, Some(&tree));
     screen.wait("needs you 1");
+    screen.keys(&["Tab"]);
+    screen.wait("> Needs you");
     gate.arm("old-start", "capture-pane");
     screen.keys(&["r"]);
     let pid = gate.entered("old-start");
@@ -393,9 +505,10 @@ fn stale_blocked_selection_cannot_attach_to_a_replacement_start() {
     let new: Value = serde_json::from_slice(&fs::read(&observation).unwrap()).unwrap();
     assert_ne!(old["start_id"], new["start_id"]);
 
+    let attach = Instant::now();
     screen.keys(&["t"]);
     screen.wait("is no longer at that prompt");
-    gate.assert_cancelled("old-start", pid);
+    gate.assert_cancelled("old-start", pid, attach);
     screen.wait("needs you 0");
     assert!(env.tmux(&["list-clients"]).is_empty());
     assert_eq!(

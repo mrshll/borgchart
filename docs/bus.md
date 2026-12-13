@@ -158,13 +158,17 @@ Delete needs `--force` for unacked messages to the team's kept members, unacked 
 
 `brg status` and `-i` show positive unacked counts beside members. Each count uses the tree's open messages, including messages to child teams. `--json` includes zero for readable counts. An unreadable store omits counts throughout the tree and adds a short check note; a busy store asks for a retry.
 
-Outside a team, `brg status -i` opens **Needs you**. It shows unacked owner
-messages, members observed blocked for at least two minutes across all trees,
+Outside a team, `brg status -i` opens **Tree** with live Activity below it.
+Tab and Shift-Tab switch between Tree and **Needs you**. Needs you shows
+unacked owner messages, members observed blocked for at least two minutes across all trees,
 and [GitHub pull requests ready for your review](cli.md#owner-console-reviews).
-Tab and Shift-Tab cycle through Needs you, Tree,
-[Map](cli.md#owner-console-map) and [Activity](cli.md#owner-console-activity).
-A named team limits only the Tree pane. In Needs you, Enter or Space shows
-details for the selected need. Esc returns from Tree, Map or Activity to the
+Rows are newest first, with unknown times last. Age starts at message
+publication, the blocked observation, or the latest review request.
+Equal times keep their order within each source, with local needs before
+reviews. Amber identifies reviews and red identifies blocked members.
+Each row names its kind and the selected row has a `>` marker.
+A named team limits only Tree. In Needs you, Enter or Space shows
+details for the selected need. Esc returns from Tree to the
 selected need and clears feedback. Esc or q returns from details, and Esc in
 the list selects the first need. From the list or details, e marks a message
 done by acknowledging it and removes it from Needs you. Press R to compose

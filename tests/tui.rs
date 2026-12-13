@@ -107,12 +107,6 @@ fn status_i_attaches_detaches_and_quits() {
     let clients = || tmux(&private, &inner, &["list-clients"]).lines().count();
     let dump = || format!("outer screen:\n{}", screen());
 
-    wait(
-        "Needs you has focus",
-        || screen().contains("> Needs you"),
-        dump,
-    );
-    tmux(&private, &outer, &["send-keys", "-t", "=o:", "Tab"]);
     wait("Tree has focus", || screen().contains("> Tree"), dump);
     wait(
         "the status screen",
@@ -356,11 +350,10 @@ fn bare_status_i_shows_every_team_and_attaches_in_the_selected_one() {
     wait("two teams", || instances().len() == 2, dump);
     let ids = instances();
     wait(
-        "owner status defaults to Needs you",
-        || screen().contains("> Needs you") && screen().contains("needs you 0"),
+        "owner status defaults to Tree",
+        || screen().contains("> Tree") && screen().contains("needs you 0"),
         dump,
     );
-    tmux(&private, &outer, &["send-keys", "-t", "=o:", "Tab"]);
     // Each team's header line, then its tree with alpha idle.
     wait(
         "both teams on the screen",
@@ -920,7 +913,7 @@ fn watch_tabs(all: bool) {
 
 #[test]
 fn status_i_clears_old_output_when_alternate_screen_is_disabled() {
-    clears_old_output("-i", "[Needs you]");
+    clears_old_output("-i", "[Tree]");
 }
 
 #[test]

@@ -11,8 +11,9 @@ use std::time::{Duration, Instant};
 use crate::bounded_process::{self, Limits};
 use crate::state::tmux_socket;
 
-/// A status pass shares this through nested pane reads. A failed bounded
-/// command aborts the pass, even where an ordinary tmux exit means "absent".
+/// A status pass shares this through nested pane reads. An incomplete
+/// bounded read aborts the pass. A command that cannot start leaves the
+/// caller to handle the unavailable helper as it does in a foreground read.
 #[derive(Default)]
 pub(crate) struct StatusRead<'a> {
     cancelled: Option<&'a AtomicBool>,
@@ -32,10 +33,10 @@ impl<'a> StatusRead<'a> {
             .cancelled
             .is_some_and(|flag| flag.load(Ordering::Relaxed))
         {
-            return Err("local refresh cancelled".into());
+            return Err("status read cancelled".into());
         }
         if self.failed.get() {
-            return Err("local status read did not finish; press r to retry".into());
+            return Err("status read failed".into());
         }
         Ok(())
     }
@@ -58,7 +59,9 @@ impl<'a> StatusRead<'a> {
             stderr_bytes: 64 * 1024,
         };
         bounded_process::run_cancellable(command, limits, cancelled).map_err(|error| {
-            self.failed.set(true);
+            if !matches!(error, bounded_process::Error::Spawn(_)) {
+                self.failed.set(true);
+            }
             error.to_string()
         })
     }
@@ -309,9 +312,15 @@ impl Tmux {
         self.windows(session).into_iter().find(|w| w.name == name)
     }
 
-    /// Start `command` in a new window, creating the session if needed.
-    pub fn start_window(&self, session: &str, name: &str, command: &str) -> Result<(), String> {
-        if self.has_session(session) {
+    /// Start `command` in a new window, creating the session only when allowed.
+    pub fn start_window(
+        &self,
+        session: &str,
+        name: &str,
+        command: &str,
+        create_session: bool,
+    ) -> Result<(), String> {
+        if !create_session || self.has_session(session) {
             self.ok(&[
                 "new-window",
                 "-d",
