@@ -9,7 +9,7 @@ use crate::address::{self, Instance};
 use crate::runtime;
 use crate::tmux::StatusRead;
 
-use super::{Activity, Console, Needs, Section, map};
+use super::{Activity, Needs, Section};
 use crate::tui::REFRESH;
 
 const COMPLETION_POLL: Duration = Duration::from_millis(40);
@@ -19,21 +19,14 @@ pub(in crate::tui) struct Local {
     pub(super) sections: Vec<Section>,
     pub(super) needs: Needs,
     pub(super) activity: Activity,
-    pub(super) map: map::Update,
     pub(super) empty_note: Option<String>,
 }
 
 impl Local {
-    pub(super) fn collect(
-        one: Option<&Instance>,
-        colour: bool,
-        mut map: map::Update,
-        read: &StatusRead<'_>,
-    ) -> Result<Self, String> {
+    pub(super) fn collect(one: Option<&Instance>, read: &StatusRead<'_>) -> Result<Self, String> {
         read.check()?;
         let instances = address::every()?;
         let empty_note = (one.is_none() && instances.is_empty()).then(address::known);
-        map.prepare(instances.iter().map(|inst| inst.id.as_str()));
         let mut needs = Needs::default();
         let mut activity = Activity::default();
         let mut sections = Vec::new();
@@ -42,22 +35,15 @@ impl Local {
             let (rows, messages) = runtime::status_with_messages(&inst, true, read);
             read.check()?;
             let section = Section::from_status(inst, rows, false);
-            map.sync_section(&section);
             read.check()?;
-            needs.read_inbox(
-                &section.inst,
-                messages,
-                &mut activity,
-                |snapshot| map.observe(&section.inst.id, snapshot, colour),
-                read,
-            );
+            needs.read_inbox(&section.inst, messages, &mut activity, read);
             sections.push(section);
         }
         needs.add_blocks(&sections, SystemTime::now());
-        needs.sort();
+        needs.sort_local();
         read.check()?;
         if let Some(inst) = one {
-            // The other panes always cover all trees, even for a named child.
+            // Needs and Activity always cover all trees, even for a named child.
             let section = if let Some(index) = sections.iter().position(|s| s.inst.id == inst.id) {
                 sections.swap_remove(index)
             } else {
@@ -78,7 +64,6 @@ impl Local {
             sections,
             needs,
             activity,
-            map,
             empty_note,
         })
     }
@@ -138,22 +123,16 @@ impl Refresh {
         result.ok()?.ok()
     }
 
-    pub(in crate::tui) fn start_due(
-        &mut self,
-        owner: &Console,
-        one: Option<&Instance>,
-        colour: bool,
-    ) {
+    pub(in crate::tui) fn start_due(&mut self, one: Option<&Instance>) {
         if self.pending.is_some() || Instant::now() < self.due {
             return;
         }
         let one = one.cloned();
-        let map = owner.map.update();
         let cancelled = Arc::new(AtomicBool::new(false));
         let worker = Arc::clone(&cancelled);
-        match thread::Builder::new().spawn(move || {
-            Local::collect(one.as_ref(), colour, map, &StatusRead::background(&worker))
-        }) {
+        match thread::Builder::new()
+            .spawn(move || Local::collect(one.as_ref(), &StatusRead::background(&worker)))
+        {
             Ok(result) => self.pending = Some(Pending { cancelled, result }),
             Err(_) => self.due = Instant::now() + REFRESH,
         }

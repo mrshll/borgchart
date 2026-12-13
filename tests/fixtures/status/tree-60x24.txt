@@ -1,0 +1,24 @@
+borgchart    needs you 3  ! 1 alert  · 1 idle
+[Tree] │ Needs you
+╭ > Tree ──────────────────────────────────────────────────╮
+│> roads-west-bridge-inspection  folder /example/bridges   │
+│  └─ · crew-owl-01    idle                      - default │
+│     └─ ? crew-oak    blocked (folder trust)    Λ         │
+│    waiting at folder trust                               │
+│    brg attach roads-west-bridge-inspection/crew-oak      │
+│    blocked since 2026-01-01T11:40:00.000Z                │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+╰──────────────────────────────────────────────────────────╯
+╭ Activity · UTC ──────────────────────────────────────────╮
+│ 11:59:57 crew-ash → crew-elm  The west pier survey finish│
+│ 11:22:00 crew-owl-01 → owner  Approve bridge detour? Afte│
+│                                                          │
+│                                                          │
+╰──────────────────────────────────────────────────────────╯
+enter:attach/expand  +/=:expand  r:refresh  prefix+d:detach
+j/k:move  g/G  pgup/dn  ^u/^d  tab/shift-tab:switch  q:quit

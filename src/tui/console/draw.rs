@@ -1,6 +1,6 @@
 //! Drawing the owner console at the current terminal size.
 
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Instant, SystemTime};
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -17,6 +17,8 @@ use crate::tui::{safe_chars, summary_line, tone_style};
 const PAGE_KEYS: &str = "g/G  pgup/dn  ^u/^d";
 const SWITCH_KEYS: &str = "tab/shift-tab:switch";
 const PANE_KEYS: &str = "tab/shift-tab:switch  q:quit";
+const MIN_TREE_HEIGHT: u16 = 8;
+const MIN_ACTIVITY_HEIGHT: u16 = 5;
 
 impl Console {
     pub(in crate::tui) fn draw(
@@ -26,63 +28,41 @@ impl Console {
         all: bool,
         notice: &str,
         colour: bool,
-        draw_tree: impl FnOnce(&mut Frame, Rect, bool),
-    ) -> Option<Duration> {
+        draw_tree: impl FnOnce(&mut Frame, Rect),
+    ) {
         let area = frame.area();
-        let wide = area.width >= 120 && area.height >= 24;
         let [band, body, footer] = Layout::vertical([
             Constraint::Length(2),
             Constraint::Min(1),
             Constraint::Length(2),
         ])
         .areas(area);
-        let left = if wide {
-            Rect {
-                width: body.width - 52,
-                ..body
+        match self.focus {
+            Pane::Needs => self.draw_needs(frame, body, colour),
+            Pane::Tree => {
+                let show_activity = body.height >= MIN_TREE_HEIGHT + MIN_ACTIVITY_HEIGHT;
+                let activity_height = if show_activity {
+                    (body.height / 3).max(MIN_ACTIVITY_HEIGHT)
+                } else {
+                    // Keep a border and at least one Tree row before adding the cue.
+                    u16::from(body.height > 3)
+                };
+                let [tree, activity] =
+                    Layout::vertical([Constraint::Min(0), Constraint::Length(activity_height)])
+                        .areas(body);
+                draw_tree(frame, tree);
+                if show_activity {
+                    self.draw_activity(frame, activity, colour);
+                } else {
+                    frame.render_widget(
+                        Paragraph::new("Activity hidden · enlarge terminal"),
+                        activity,
+                    );
+                }
             }
-        } else {
-            body
-        };
-        let (needs, tree) = if wide {
-            let [needs, tree] =
-                Layout::vertical([Constraint::Length(10), Constraint::Min(3)]).areas(left);
-            (needs, tree)
-        } else {
-            (left, left)
-        };
-        if wide || self.focus == Pane::Needs {
-            self.draw_needs(frame, needs, wide, colour);
-        }
-        if wide || self.focus == Pane::Tree {
-            draw_tree(frame, tree, self.focus == Pane::Tree);
-        }
-        let (map, activity) = if wide {
-            let right = Rect::new(left.right(), body.y, 52, body.height);
-            let [map, activity] =
-                Layout::vertical([Constraint::Min(6), Constraint::Length(12)]).areas(right);
-            (map, activity)
-        } else {
-            (body, body)
-        };
-        let block = panel("Map", self.focus == Pane::Map, colour);
-        let inner = block.inner(map);
-        self.map.fit(inner.width, inner.height);
-        let map_timeout = self.map.advance(Instant::now());
-        if wide || self.focus == Pane::Map {
-            frame.render_widget(block, map);
-            let area = if inner.is_empty() && self.map.has_trees() {
-                map
-            } else {
-                inner
-            };
-            self.map.draw(frame, area, colour);
-        }
-        if wide || self.focus == Pane::Activity {
-            self.draw_activity(frame, activity, colour);
         }
         if let Some(modal) = &mut self.modal {
-            (self.detail_page, self.detail_last) = draw_modal(frame, left, modal, colour);
+            (self.detail_page, self.detail_last) = draw_modal(frame, body, modal, colour);
         }
 
         let mut summary = summary_line(rows, colour);
@@ -113,26 +93,20 @@ impl Console {
                 ),
             );
         }
-        let hint = if !wide {
-            match self.focus {
-                Pane::Needs => "[Needs you] │ Tree │ Map │ Activity",
-                Pane::Tree => "Needs you │ [Tree] │ Map │ Activity",
-                Pane::Map => "Needs you │ Tree │ [Map] │ Activity",
-                Pane::Activity => "Needs you │ Tree │ Map │ [Activity]",
-            }
-            .into()
-        } else if !self.needs.unavailable.is_empty() {
-            format!("Inbox unavailable: {}", self.needs.unavailable.join(", "))
+        let tabs = match self.focus {
+            Pane::Tree => "[Tree] │ Needs you",
+            Pane::Needs => "Tree │ [Needs you]",
+        };
+        let hint = if self.needs.unavailable.is_empty() {
+            tabs.to_owned()
         } else {
-            String::new()
+            format!(
+                "{tabs}  ·  Inbox unavailable: {}",
+                self.needs.unavailable.join(", ")
+            )
         };
         frame.render_widget(Paragraph::new(vec![summary, Line::raw(hint)]), band);
 
-        let traffic_action = if self.paused.is_some() {
-            "resume"
-        } else {
-            "pause"
-        };
         let movement = || {
             let full = format!("j/k:move  {PAGE_KEYS}  {PANE_KEYS}");
             if full.len() <= usize::from(footer.width) {
@@ -179,14 +153,6 @@ impl Console {
                     movement(),
                 )
             }
-            None if self.focus == Pane::Map => (
-                format!("◆ team  ● working  ○ idle  ? blocked  space:{traffic_action}"),
-                PANE_KEYS.into(),
-            ),
-            None if self.focus == Pane::Activity => (
-                format!("space:{traffic_action}  newest first · UTC"),
-                PANE_KEYS.into(),
-            ),
             None => self.selected().filter(|_| self.needs_page > 0).map_or_else(
                 || ("r:refresh".into(), PANE_KEYS.into()),
                 |need| {
@@ -207,11 +173,6 @@ impl Console {
         };
         let second = if !notice.is_empty() {
             safe(notice).lines().next().unwrap_or_default().to_owned()
-        } else if self.modal.is_none() && !wide && !self.needs.unavailable.is_empty() {
-            format!(
-                "{PANE_KEYS}  Inbox unavailable: {}",
-                self.needs.unavailable.join(", ")
-            )
         } else {
             more
         };
@@ -219,11 +180,10 @@ impl Console {
             Paragraph::new(vec![Line::raw(keys), Line::raw(second)]),
             footer,
         );
-        map_timeout
     }
 
-    fn draw_needs(&mut self, frame: &mut Frame, area: Rect, wide: bool, colour: bool) {
-        let block = panel("Needs you", self.focus == Pane::Needs, colour);
+    fn draw_needs(&mut self, frame: &mut Frame, area: Rect, colour: bool) {
+        let block = panel("Needs you", true, colour);
         let mut inner = block.inner(area);
         self.needs_page = 0;
         frame.render_widget(block, area);
@@ -244,134 +204,18 @@ impl Console {
             frame.render_widget(Paragraph::new(" Nothing needs you"), inner);
             return;
         }
-        let height = if wide { 1 } else { 2 };
-        let visible = usize::from(inner.height.saturating_sub(1) / height);
-        if visible == 0 || inner.width == 0 {
-            return;
-        }
-        self.needs_page = visible;
-        self.offset = self
-            .offset
-            .min(self.selected)
-            .min(self.needs.items.len().saturating_sub(visible))
-            .max((self.selected + 1).saturating_sub(visible));
-        let widths = [
-            Constraint::Length(6),
-            Constraint::Length(15),
-            Constraint::Length(22),
-            Constraint::Min(0),
-        ];
-        let header = Rect { height: 1, ..inner };
-        let names = if wide {
-            [" age", "kind", "tree / repo", "text"]
-        } else {
-            [" age", "kind", "tree / repo", ""]
-        };
-        row(
-            frame,
-            header,
-            widths,
-            names.map(str::to_owned),
-            tone_style(Tone::Faded, colour),
-        );
-
-        for (i, need) in self
-            .needs
-            .items
-            .iter()
-            .enumerate()
-            .skip(self.offset)
-            .take(visible)
-        {
-            let y = inner.y + 1 + (i - self.offset) as u16 * height;
-            let selected = i == self.selected && self.focus == Pane::Needs;
-            let mark = if selected { ">" } else { " " };
-            let style = if selected {
-                Style::default().add_modifier(Modifier::REVERSED)
-            } else if matches!(need, Need::Blocked(_)) {
-                tone_style(Tone::Alert, colour)
-            } else if matches!(need, Need::Review(_)) {
-                tone_style(Tone::Team, colour)
-            } else {
-                Style::default()
-            };
-            let (kind, preview) = match need {
-                Need::Message(m) => (
-                    "message",
-                    safe(m.record.body.lines().next().unwrap_or_default()),
-                ),
-                Need::Blocked(b) => (b.kind.as_str(), b.member.clone()),
-                Need::Review(review) => (
-                    "review",
-                    format!("#{} {}", review.target.number, review.title),
-                ),
-            };
-            let at = Rect {
-                y,
-                height: 1,
-                ..inner
-            };
-            let age = age(need, self.refreshed);
-            let tree_width = if wide {
-                22
-            } else {
-                inner.width.saturating_sub(21)
-            };
-            let team = address_label(need.team(), usize::from(tree_width));
-            if wide {
-                row(
-                    frame,
-                    at,
-                    widths,
-                    [format!("{mark}{age}"), safe(kind), team, preview],
-                    style,
-                );
-            } else {
-                row(
-                    frame,
-                    at,
-                    [
-                        Constraint::Length(6),
-                        Constraint::Length(15),
-                        Constraint::Min(0),
-                        Constraint::Length(0),
-                    ],
-                    [format!("{mark}{age}"), safe(kind), team, String::new()],
-                    style,
-                );
-                frame.render_widget(
-                    Paragraph::new(format!("      {preview}")).style(style),
-                    Rect { y: y + 1, ..at },
-                );
-            }
-        }
+        self.draw_need_rows(frame, inner, colour);
     }
 
     fn draw_activity(&self, frame: &mut Frame, area: Rect, colour: bool) {
-        let block = panel("Activity", self.focus == Pane::Activity, colour);
+        let block = panel("Activity · UTC", false, colour);
         let inner = block.inner(area);
         frame.render_widget(block, area);
-        let activity = self.paused.as_ref().unwrap_or(&self.activity);
         frame.render_widget(
-            Paragraph::new(activity.lines(inner.width, inner.height, colour)),
+            Paragraph::new(self.activity.lines(inner.width, inner.height, colour)),
             inner,
         );
     }
-}
-
-fn address_label(address: &str, width: usize) -> String {
-    let len = address.chars().count();
-    if len <= width || width < 3 {
-        return address.to_owned();
-    }
-    let prefix = (width - 1) / 2;
-    let suffix = width - 1 - prefix;
-    address
-        .chars()
-        .take(prefix)
-        .chain(std::iter::once('…'))
-        .chain(address.chars().skip(len - suffix))
-        .collect()
 }
 
 fn panel(title: &str, focused: bool, colour: bool) -> Block<'static> {
@@ -385,14 +229,6 @@ fn panel(title: &str, focused: bool, colour: bool) -> Block<'static> {
             format!(" {}{title} ", if focused { "> " } else { "" }),
             Style::default().add_modifier(Modifier::BOLD),
         ))
-}
-
-fn row(frame: &mut Frame, area: Rect, widths: [Constraint; 4], cells: [String; 4], style: Style) {
-    let columns: [Rect; 4] = Layout::horizontal(widths).areas(area);
-    frame.render_widget(Paragraph::new("").style(style), area);
-    for (column, text) in columns.into_iter().zip(cells) {
-        frame.render_widget(Paragraph::new(text).style(style), column);
-    }
 }
 
 fn action_hint(need: &Need) -> &'static str {
@@ -520,7 +356,7 @@ fn wrap(text: &str, width: usize) -> Vec<Line<'static>> {
     lines
 }
 
-fn age(need: &Need, now: SystemTime) -> String {
+pub(super) fn age(need: &Need, now: SystemTime) -> String {
     let Some(age) = need.since().and_then(|at| now.duration_since(at).ok()) else {
         return "?".into();
     };
@@ -533,7 +369,7 @@ fn age(need: &Need, now: SystemTime) -> String {
     }
 }
 
-fn safe(text: &str) -> String {
+pub(super) fn safe(text: &str) -> String {
     safe_chars(text).collect()
 }
 
@@ -544,102 +380,127 @@ mod tests {
     use ratatui::{Terminal, backend::TestBackend};
 
     use super::*;
+    use crate::address::Instance;
     use crate::bus::{
         SCHEMA,
         record::Record,
-        store::Snapshot,
         time::{format_utc, parse_utc},
     };
     use crate::graph::layout::tests::row;
-    use crate::tui::console::map::tests::{bridge, section};
-    use crate::tui::needs::{Blocked, Message, Needs};
-    use crate::tui::{TableState, draw_tree, fold_tests::paint};
+    use crate::state::StateDir;
+    use crate::tui::needs::{Blocked, Message};
+    use crate::tui::reviews::tests::review;
+    use crate::tui::{Section, TableState, draw_tree, fold_tests::paint};
+    use crossterm::event::KeyCode;
 
-    #[test]
-    fn owner_screen_places_map_above_activity_and_keeps_the_route_when_resized() {
+    const TEAM: &str = "roads-west-bridge-inspection";
+    const MEMBER: &str = "crew-owl-01";
+    const REPO: &str = "westbound-bridge-repair-crew-a/green-river-upper-deck-repairs";
+    const LONG_TRAFFIC: &str = "The west pier survey finished before the rain. The crew packed the survey equipment, checked the ramp, and reopened the bridge to traffic.";
+
+    fn request(seq: u64, at: &str, body: &str) -> Record {
+        Record {
+            ack_required: true,
+            schema: SCHEMA,
+            id: format!("m{seq}"),
+            seq,
+            at: at.into(),
+            from: format!("{TEAM}/{MEMBER}"),
+            to: "external:owner".into(),
+            reply_to: Vec::new(),
+            body: body.into(),
+        }
+    }
+
+    fn example() -> (Console, Section) {
         let now = parse_utc("2026-01-01T12:00:00Z").unwrap();
-        let mut lead = row("roads-west", "lead-owl", None);
+        let mut lead = row(TEAM, MEMBER, None);
         lead.state = "idle".into();
-        let mut blocked = row("roads-west", "crew-oak", Some("lead-owl"));
+        let mut blocked = row(TEAM, "crew-oak", Some(MEMBER));
         blocked.state = "blocked".into();
         blocked.start_id = Some("crew-oak.1".into());
         blocked.rule = Some("trust-dialog".into());
         blocked.vendor = Some("codex".into());
         blocked.blocked_since = Some(format_utc(now - Duration::from_secs(1200)));
-        blocked.detail = Some("waiting at folder trust: `brg attach roads-west/crew-oak`".into());
+        blocked.detail = Some(format!(
+            "waiting at folder trust: `brg attach {TEAM}/crew-oak`"
+        ));
         let trust = Need::Blocked(Blocked::observed(&blocked, now).unwrap());
-        let mut east = vec![row("roads-east", "lead-owl", None)];
-        east.extend(bridge());
-        let sections = [
-            section("roads-east", east),
-            section("roads-west", vec![lead, blocked]),
-            section("roads-north", vec![row("roads-north", "lead-jay", None)]),
-        ];
-        let rows: Vec<_> = sections
-            .iter()
-            .flat_map(|section| section.rows.clone())
-            .collect();
-        let request = Record {
-            ack_required: true,
-            schema: SCHEMA,
-            id: "m1".into(),
-            seq: 1,
-            at: format_utc(now - Duration::from_secs(38 * 60)),
-            from: "roads-west/lead-owl".into(),
-            to: "external:owner".into(),
-            reply_to: Vec::new(),
-            body: "Approve bridge detour?\nAfter the night test.".into(),
-        };
-        let mut activity = crate::tui::activity::Activity::default();
-        activity.record("roads-west", &request);
-        let route = Record {
-            id: "m2".into(),
-            seq: 2,
-            at: format_utc(now - Duration::from_secs(3)),
-            from: "roads-east/span-fir/crew-ash".into(),
-            to: "roads-east/span-fir/crew-elm".into(),
-            body: "Tunnel lights passed the night test.".into(),
-            ..request.clone()
-        };
-        activity.record("roads-east", &route);
-        let message = Need::Message(Message {
-            tree: "roads-west".into(),
-            record: request,
-        });
-        let mut console = Console {
-            activity,
-            needs: Needs {
-                items: vec![message, trust],
-                unavailable: Vec::new(),
+        let section = Section::new(
+            Instance {
+                id: TEAM.into(),
+                state: StateDir::from_root(
+                    std::path::Path::new("/example/state").join(TEAM).as_path(),
+                ),
+                record: serde_json::from_value(serde_json::json!({
+                    "schema": 1, "id": TEAM, "template": "roads",
+                    "template_dir": "/example/roads", "folder": "/example/bridges",
+                    "created_at": "2026-01-01T00:00:00Z", "members": {}
+                }))
+                .unwrap(),
             },
-            refreshed: now,
-            ..Console::default()
-        };
-        console.map.sync(&sections);
-        console.map.observe(
-            "roads-east",
-            &Snapshot {
-                records: [(route.seq, route)].into(),
-                ..Snapshot::default()
-            },
-            true,
+            format!("{TEAM}  folder /example/bridges"),
+            vec![lead, blocked],
+            false,
         );
-        let mut terminal = Terminal::new(TestBackend::new(120, 36)).unwrap();
+        let request = request(
+            1,
+            "2026-01-01T11:22:00Z",
+            "Approve bridge detour?\nAfter the night test.",
+        );
+        let mut console = Console::default();
+        console.activity.record(TEAM, &request);
+        console.activity.record(
+            "roads-east",
+            &Record {
+                id: "m2".into(),
+                seq: 2,
+                at: "2026-01-01T11:59:57Z".into(),
+                from: "roads-east/span-fir/crew-ash".into(),
+                to: "roads-east/span-fir/crew-elm".into(),
+                body: LONG_TRAFFIC.into(),
+                ..request.clone()
+            },
+        );
+        console.needs.items.extend([
+            Need::Message(Message {
+                tree: TEAM.into(),
+                record: request,
+            }),
+            trust,
+        ]);
+        let mut bridge = review(
+            REPO,
+            "Replace the deck before the first frost on the westbound bridge",
+        );
+        bridge.target.number = 1234;
+        bridge.since = now - Duration::from_secs(600);
+        console.needs.sort_local();
+        console.needs.replace_reviews(&[bridge]);
+        console.refreshed = now;
+        (console, section)
+    }
+
+    #[test]
+    fn owner_views_use_the_full_width_and_keep_the_tree_usable_at_short_height() {
+        let (mut console, section) = example();
+        let sections = [section];
         let lines = crate::tui::entries(&sections, true);
+        let mut terminal = Terminal::new(TestBackend::new(60, 24)).unwrap();
         let render = |terminal: &mut Terminal<TestBackend>, console: &mut Console| {
             paint(terminal, |frame| {
-                console.draw(frame, &rows, false, "", true, |f, area, focused| {
+                console.draw(frame, &sections[0].rows, false, "", true, |f, area| {
                     draw_tree(
                         f,
                         area,
-                        "Tree",
+                        "> Tree",
                         &sections,
                         &lines,
-                        &mut TableState::default(),
+                        &mut TableState::default().with_selected(Some(0)),
                         None,
                         true,
                         None,
-                        focused,
+                        true,
                     );
                 });
             })
@@ -648,45 +509,118 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n")
         };
-        let wide = render(&mut terminal, &mut console);
-        terminal.backend_mut().resize(60, 24);
-        let narrow = render(&mut terminal, &mut console);
-        console.key(
-            crossterm::event::KeyCode::BackTab.into(),
-            &mut String::new(),
-            || {},
+        for (width, height, expected_tree, expected_needs) in [
+            (
+                60,
+                24,
+                include_str!("../../../tests/fixtures/status/tree-60x24.txt"),
+                include_str!("../../../tests/fixtures/status/needs-60x24.txt"),
+            ),
+            (
+                120,
+                36,
+                include_str!("../../../tests/fixtures/status/tree-120x36.txt"),
+                include_str!("../../../tests/fixtures/status/needs-120x36.txt"),
+            ),
+            (
+                200,
+                60,
+                include_str!("../../../tests/fixtures/status/tree-200x60.txt"),
+                include_str!("../../../tests/fixtures/status/needs-200x60.txt"),
+            ),
+        ] {
+            terminal.backend_mut().resize(width, height);
+            let tree = render(&mut terminal, &mut console);
+            console.key(KeyCode::Tab.into(), &mut String::new(), || {});
+            let needs = render(&mut terminal, &mut console);
+            console.key(KeyCode::BackTab.into(), &mut String::new(), || {});
+            assert_eq!(tree.trim_end(), expected_tree.trim_end());
+            assert_eq!(needs.trim_end(), expected_needs.trim_end());
+            let heading = needs
+                .lines()
+                .find(|line| line.contains("tree / repo"))
+                .unwrap();
+            let review = needs.lines().find(|line| line.contains("#1234")).unwrap();
+            let cells_before =
+                |line: &str, token: &str| Span::raw(&line[..line.find(token).unwrap()]).width();
+            assert_eq!(
+                cells_before(heading, "text"),
+                cells_before(review, "#1234"),
+                "{needs}"
+            );
+            assert!(review.contains("  #1234"), "{needs}");
+            if width == 60 {
+                assert!(review.contains('…') && !review.contains(REPO), "{needs}");
+            } else if width == 200 {
+                assert!(
+                    review.contains(REPO) && tree.contains(LONG_TRAFFIC),
+                    "{needs}\n{tree}"
+                );
+            }
+        }
+        terminal.backend_mut().resize(60, 10);
+        let short = render(&mut terminal, &mut console);
+        assert!(
+            short.contains("Activity hidden") && short.contains(MEMBER),
+            "{short}"
         );
-        let activity = render(&mut terminal, &mut console);
-        console.key(
-            crossterm::event::KeyCode::BackTab.into(),
-            &mut String::new(),
-            || {},
-        );
-        let map = render(&mut terminal, &mut console);
         assert_eq!(
-            wide,
-            include_str!("../../../tests/fixtures/status/owner-120x36.txt").trim_end()
-        );
-        assert_eq!(
-            narrow,
-            include_str!("../../../tests/fixtures/status/owner-60x24.txt").trim_end()
-        );
-        assert_eq!(
-            activity,
-            include_str!("../../../tests/fixtures/status/activity-60x24.txt").trim_end()
-        );
-        assert_eq!(
-            map,
-            include_str!("../../../tests/fixtures/status/map-60x24.txt").trim_end()
+            short,
+            include_str!("../../../tests/fixtures/status/tree-60x10.txt").trim_end()
         );
     }
 
     #[test]
+    fn selection_keeps_each_needs_kind_readable_with_and_without_colour() {
+        use ratatui::style::Color;
+
+        let (mut console, _) = example();
+        console.key(KeyCode::Tab.into(), &mut String::new(), || {});
+        let mut terminal = Terminal::new(TestBackend::new(60, 24)).unwrap();
+        for colour in [true, false] {
+            for selection in 0..3 {
+                let text = paint(&mut terminal, |frame| {
+                    console.draw(frame, &[], false, "", colour, |_, _| {});
+                });
+                let buffer = terminal.backend().buffer();
+                for (index, (kind, tone)) in [
+                    ("review", Tone::Team),
+                    ("blocked", Tone::Alert),
+                    ("message", Tone::Plain),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let (y, line) = text
+                        .lines()
+                        .enumerate()
+                        .find(|(_, line)| {
+                            line.starts_with('│') && line.contains(&format!(" {kind} "))
+                        })
+                        .unwrap();
+                    let x = Span::raw(&line[..line.find(kind).unwrap()]).width();
+                    let cell = &buffer[(x as u16, y as u16)];
+                    let style = tone_style(tone, colour);
+                    assert_eq!(cell.fg, style.fg.unwrap_or(Color::Reset), "{kind}: {text}");
+                    assert_eq!(
+                        cell.modifier.contains(Modifier::BOLD),
+                        style.add_modifier.contains(Modifier::BOLD)
+                    );
+                    assert_eq!(
+                        cell.modifier.contains(Modifier::REVERSED),
+                        index == selection
+                    );
+                    assert_eq!(line.starts_with("│>"), index == selection, "{text}");
+                }
+                console.key(KeyCode::Down.into(), &mut String::new(), || {});
+            }
+            console.key(KeyCode::Char('g').into(), &mut String::new(), || {});
+        }
+    }
+
+    #[test]
     fn activity_clips_wide_previews_and_keeps_controls_inside_one_row() {
-        let mut console = Console {
-            focus: Pane::Activity,
-            ..Console::default()
-        };
+        let mut console = Console::default();
         let record = Record {
             ack_required: true,
             schema: SCHEMA,
@@ -717,9 +651,7 @@ mod tests {
         for width in [1, 8, 16, 40, 60] {
             let mut terminal = Terminal::new(TestBackend::new(width, 24)).unwrap();
             let screen = paint(&mut terminal, |frame| {
-                console.draw(frame, &[], false, "", false, |_, _, _| {
-                    panic!("Tree is hidden")
-                });
+                console.draw(frame, &[], false, "", false, |_, _| {});
             });
             let rows: Vec<_> = screen.lines().collect();
             assert_eq!(rows.len(), 24, "{screen}");
@@ -731,31 +663,28 @@ mod tests {
             );
             if width > 1 {
                 assert_eq!(
-                    terminal.backend().buffer()[(width - 1, 4)].symbol(),
+                    terminal.backend().buffer()[(width - 1, 17)].symbol(),
                     "│",
                     "{screen}"
                 );
             }
             if width == 60 {
                 assert!(
-                    rows[3].contains("… → ") && rows[3].contains("West pier"),
+                    rows[17].contains("… → ") && rows[17].contains("West pier"),
                     "{screen}"
                 );
                 assert!(
-                    rows[4].contains("crew-ash → lead-owl  Pier A 橋") && rows[4].contains("BC"),
+                    rows[18].contains("crew-ash → lead-owl  Pier A 橋") && rows[18].contains("BC"),
                     "{screen}"
                 );
-                assert!(!rows[5].contains("橋"), "{screen}");
+                assert!(!rows[19].contains("橋"), "{screen}");
             }
         }
     }
 
     #[test]
     fn activity_keeps_the_64_newest_publications_across_trees() {
-        let mut console = Console {
-            focus: Pane::Activity,
-            ..Console::default()
-        };
+        let mut console = Console::default();
         let midnight = parse_utc("2026-01-01T00:00:00Z").unwrap();
         // Fill the history before publishing times on both sides of its cutoff.
         for (index, second) in (3..67).rev().chain([0, 1, 2, 69, 68, 67]).enumerate() {
@@ -778,11 +707,9 @@ mod tests {
             );
         }
 
-        let mut terminal = Terminal::new(TestBackend::new(90, 80)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(90, 220)).unwrap();
         let screen = paint(&mut terminal, |frame| {
-            console.draw(frame, &[], false, "", false, |_, _, _| {
-                panic!("Tree is hidden")
-            });
+            console.draw(frame, &[], false, "", false, |_, _| {});
         });
         let traffic: Vec<_> = screen.lines().filter(|row| row.contains(" → ")).collect();
         assert_eq!(traffic.len(), 64);

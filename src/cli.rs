@@ -296,8 +296,9 @@ enum Command {
         /// Seconds between refreshes with --watch.
         #[arg(long, default_value_t = 2)]
         interval: u64,
-        /// Interactive status. In the owner shell, Tab and Shift-Tab cycle
-        /// Needs you, Tree, Map and Activity.
+        /// Interactive status. The outside console opens on Tree with live
+        /// Activity below it. Tab and Shift-Tab switch between Tree and
+        /// Needs you, which lists the newest needs first.
         ///
         /// In the outside console's Needs you, Tree and details, j/k or arrows
         /// move and g/G go to the ends. Page Up/Down moves by a page in lists
@@ -312,13 +313,12 @@ enum Command {
         /// Tree, r rereads local status in the background. The header shows
         /// the data's age after four seconds without a fresh read. GitHub
         /// keeps its own refresh interval.
-        /// Esc returns from Tree, Map or Activity to the selected need.
+        /// Esc returns from Tree to the selected need.
         /// Esc in the Needs list resets it. Esc or q backs out of details.
-        /// Map counts teams and members that do not fit and plays up to eight
-        /// waiting drawable routes. Activity previews recent messages across
-        /// trees. Space pauses or resumes both from Map or Activity. q quits
-        /// from the top level. Inside a team, j/k or arrows move, a shows all
-        /// or folds quiet rows, Enter expands or attaches, and r refreshes.
+        /// Activity previews recent messages across trees when height allows.
+        /// q quits from the top level. Inside a team, j/k or arrows move,
+        /// a shows all or folds quiet rows, Enter expands or attaches,
+        /// and r refreshes.
         #[arg(short, long)]
         interactive: bool,
     },

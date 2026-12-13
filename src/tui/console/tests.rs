@@ -9,7 +9,7 @@ fn render(console: &mut Console, (width, height): (u16, u16), notice: &str) -> S
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     terminal
         .draw(|frame| {
-            console.draw(frame, &[], false, notice, false, |_, _, _| {});
+            console.draw(frame, &[], false, notice, false, |_, _| {});
         })
         .unwrap();
     terminal
@@ -49,7 +49,10 @@ fn local_age_starts_at_two_intervals_and_ticks_from_the_display_time() {
 
 #[test]
 fn a_resize_after_drawing_blocks_y_until_confirmation_is_drawn_again() {
-    let mut console = Console::default();
+    let mut console = Console {
+        focus: Pane::Needs,
+        ..Console::default()
+    };
     let review = review("roads/bridges", "Repair west pier");
     let wide = (120, 36);
     let narrow = (60, 24);
@@ -72,7 +75,10 @@ fn a_resize_after_drawing_blocks_y_until_confirmation_is_drawn_again() {
 #[test]
 fn a_refreshed_head_keeps_the_selected_review_and_invalidates_its_confirmation() {
     let size = (60, 24);
-    let mut console = Console::default();
+    let mut console = Console {
+        focus: Pane::Needs,
+        ..Console::default()
+    };
     let original = review("roads/bridges", "Repair west pier");
     let other = review("roads/tunnels", "Inspect east ramp");
     publish(&mut console, vec![original.clone(), other.clone()], false);
@@ -112,7 +118,10 @@ fn a_refreshed_head_keeps_the_selected_review_and_invalidates_its_confirmation()
 #[test]
 fn a_complete_refresh_removes_the_incomplete_notice_and_preserves_action_feedback() {
     for size in [(120, 36), (60, 24)] {
-        let mut console = Console::default();
+        let mut console = Console {
+            focus: Pane::Needs,
+            ..Console::default()
+        };
         publish(&mut console, Vec::new(), true);
         let text = render(&mut console, size, "clipboard copy requested");
         assert_eq!(
