@@ -494,12 +494,8 @@ pub(super) fn load_open(
     Ok(view)
 }
 
-pub(super) fn point(
-    paths: &StorePaths,
-    seq: u64,
-    head: impl FnOnce() -> Result<u64, Failure>,
-) -> Result<Option<Located>, Failure> {
-    Points::new(paths).point(seq, head, || Ok(()))
+pub(super) fn point(paths: &StorePaths, seq: u64) -> Result<Option<Located>, Failure> {
+    Points::new(paths).point(seq, || head_after_miss(paths, seq), || Ok(()))
 }
 
 /// Point reads made under one publication lock. Nearby reads share one decoded
@@ -682,9 +678,13 @@ fn read_point(paths: &StorePaths, path: &Path, seq: u64, id: &str) -> Result<Rec
         .ok_or_else(|| damage(paths, format!("record {id} disappeared")))
 }
 
-pub(super) fn head(paths: &StorePaths) -> Result<u64, Failure> {
+fn head_after_miss(paths: &StorePaths, seq: u64) -> Result<u64, Failure> {
     let mut names = Names::load(paths);
     let head = names.head(paths);
+    // A missing record at or below the head is damage, even if the names check passed.
+    if seq > head {
+        names.observe_pack(paths, head);
+    }
     super::require_healthy(&names.finish(paths).0)?;
     Ok(head)
 }

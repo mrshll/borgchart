@@ -566,7 +566,7 @@ pub fn lookup(paths: &StorePaths, seq: u64) -> Result<Option<Located>, Failure> 
         return Ok(None);
     }
     let _lock = read_lock(paths)?;
-    read::point(paths, seq, || read::head(paths))
+    read::point(paths, seq)
 }
 
 /// For delivery alerts, only a proven acknowledgement clears the old event.
@@ -578,7 +578,7 @@ pub(crate) fn delivery_acknowledged(paths: &StorePaths, id: &str) -> Result<bool
         ReadLock::Held(lock) => Some(lock),
         ReadLock::NoStore => None,
     };
-    Ok(read::point(paths, seq, || read::head(paths))?.is_some_and(|located| located.ack.is_some()))
+    Ok(read::point(paths, seq)?.is_some_and(|located| located.ack.is_some()))
 }
 
 /// Open work and the latest message from one consistent observation.

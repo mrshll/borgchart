@@ -431,6 +431,65 @@ fn automatic_pack_is_opt_in_and_leaves_preview_and_point_reads_alone() {
 }
 
 #[test]
+fn automatic_pack_after_not_found_preserves_the_read_result_and_history() {
+    let f = Fixture::new();
+    write_settled(&f, 1..=1000);
+    let history = checked_history(&f);
+    let pack = f.store_dir().join("records/000000.jsonl");
+    let read = || {
+        f.command(&As::Operator, &["msg", "read", "m1001", "--json"])
+            .output()
+            .unwrap()
+    };
+
+    let before = f.tree();
+    let disabled = read();
+    assert_eq!(disabled.status.code(), Some(10));
+    assert_eq!(f.tree(), before);
+
+    auto_pack_config(&f, "auto_pack_messages: true\n");
+    let enabled = read();
+    assert_eq!(enabled.status, disabled.status);
+    assert_eq!(enabled.stdout, disabled.stdout);
+    assert_eq!(enabled.stderr, disabled.stderr);
+    assert!(
+        pack.is_file(),
+        "the healthy tail was observed but not packed"
+    );
+    let packed_history = checked_history(&f);
+    assert_eq!(packed_history.records, history.records);
+    assert_eq!(packed_history.acks, history.acks);
+}
+
+#[test]
+fn missing_id_reads_leave_other_ranges_unpacked_when_numbering_is_damaged() {
+    let f = Fixture::new();
+    write_settled(&f, 1..=2001);
+    auto_pack_config(&f, "auto_pack_messages: true\n");
+    let store = f.store_dir();
+    let pack = store.join("records/000000.jsonl");
+    let read = |id| f.brg(&As::Operator, &["msg", "read", id, "--json"], None);
+
+    // The head check counts this older directory without listing its entries.
+    fs::remove_file(store.join("records/000001/0000001500.json")).unwrap();
+    let before = f.tree();
+    assert_eq!(read("m1500").code, 7);
+    assert!(!pack.exists(), "a missing historical ID triggered packing");
+    assert_eq!(f.tree(), before);
+
+    write_loose(&f, 1500, &packed_entry(1500), false);
+    fs::remove_file(store.join("records/000002/0000002001.json")).unwrap();
+    write_loose(&f, 2002, &packed_entry(2002), false);
+    let before = f.tree();
+    assert_eq!(read("m2003").code, 7);
+    assert!(
+        !pack.exists(),
+        "a gap in the numbering tail triggered packing"
+    );
+    assert_eq!(f.tree(), before);
+}
+
+#[test]
 fn automatic_audit_packs_one_range_and_leaves_damaged_observations_alone() {
     let f = Fixture::new();
     write_settled(&f, 1..=2000);
