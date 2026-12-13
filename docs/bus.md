@@ -164,7 +164,10 @@ unacked owner messages, members observed blocked for at least two minutes across
 and [GitHub pull requests ready for your review](cli.md#owner-console-reviews).
 Needs you includes owner messages regardless of age and looks up the records
 needed to validate open replies. Activity reads a [recent window](cli.md#owner-console-activity).
-Damage in settled history outside those reads can still be found by a full audit.
+An unreadable message used only for Activity leaves a gap in the panel.
+Damage to open work or the records needed to validate it can leave Needs you
+incomplete and delay automatic acknowledgements. A full audit can find damage
+throughout settled history.
 Rows are newest first, with unknown times last. Age starts at message
 publication, the blocked observation, or the latest review request.
 Equal times keep their order within each source, with local needs before

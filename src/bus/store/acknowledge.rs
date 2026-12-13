@@ -1,11 +1,12 @@
 //! Validate whole acknowledgement requests before committing and settling.
 
+use super::console::ConsoleRecords;
 #[cfg(feature = "test-support")]
 use super::mutation_pause;
 use super::{
-    Ack, Actor, Bus, Caller, Code, ConsoleView, Failure, OpenView, Publication, actor_for,
-    check_read, fsx, is_recipient, lock_for_write, owning_store, parse_record_id, read,
-    recheck_authority, record_id, scan_open, settle, time, uncertain,
+    Ack, Actor, Bus, Caller, Code, Failure, OpenView, Publication, actor_for, check_read, fsx,
+    is_recipient, lock_for_write, owning_store, parse_record_id, read, recheck_authority,
+    record_id, scan_open, settle, time, uncertain,
 };
 use crate::bus::context::OWNER;
 use std::collections::BTreeMap;
@@ -80,22 +81,22 @@ pub(crate) fn try_resolve_owner(bus: &Bus, active: impl Fn() -> bool) -> Result<
     let (bus, _lock) = lock_for_write(bus, false)?;
     check_read(active())?;
     let open = read::load_open(&bus.paths, &active)?;
-    let view = ConsoleView::read(&bus, open, &active)?;
-    if !view.complete {
+    let Some(resolutions) =
+        ConsoleRecords::new(&bus.paths, &open, &active).owner_resolutions(&bus)?
+    else {
         return Err(Failure::new(Code::Corrupt, "incomplete messages"));
-    }
+    };
     // Every settled owner record was already acknowledged. The fresh read
     // validated it, and only the still pending IDs need writes.
-    let seqs: Vec<_> = view
-        .resolutions
+    let seqs: Vec<_> = resolutions
         .into_iter()
-        .filter(|seq| view.open.records.contains_key(seq) && !view.open.acks.contains_key(seq))
+        .filter(|seq| open.records.contains_key(seq) && !open.acks.contains_key(seq))
         .collect();
     if seqs.is_empty() {
         return Ok(());
     }
     let actor = Actor::External { name: OWNER.into() };
-    complete(acknowledge(&bus, &actor, view.open, seqs, active)?)
+    complete(acknowledge(&bus, &actor, open, seqs, active)?)
 }
 
 fn complete(result: AckResult) -> Result<(), Failure> {

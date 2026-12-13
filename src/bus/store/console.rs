@@ -24,24 +24,9 @@ impl ConsoleView {
         open: OpenView,
         active: impl Fn() -> bool,
     ) -> Result<Self, Failure> {
-        let mut records = ConsoleRecords {
-            paths: &bus.paths,
-            open: &open,
-            points: BTreeMap::new(),
-            complete: open.healthy(),
-            active,
-        };
-        let first = open.head.saturating_sub(ACTIVITY_LIMIT as u64 - 1).max(1);
-        let mut activity = Vec::new();
-        for seq in (first..=open.head).rev() {
-            records.load(seq)?;
-            activity.extend(records.get(seq).cloned());
-        }
-        let resolutions = if records.complete {
-            records.resolutions(|author| root_author(bus, author))?
-        } else {
-            Vec::new()
-        };
+        let mut records = ConsoleRecords::new(&bus.paths, &open, active);
+        let resolutions = records.owner_resolutions(bus)?.unwrap_or_default();
+        let activity = records.activity()?;
         Ok(Self {
             complete: records.complete,
             activity,
@@ -51,7 +36,7 @@ impl ConsoleView {
     }
 }
 
-struct ConsoleRecords<'a, Active> {
+pub(super) struct ConsoleRecords<'a, Active> {
     paths: &'a StorePaths,
     open: &'a OpenView,
     points: BTreeMap<u64, Option<Located>>,
@@ -59,8 +44,57 @@ struct ConsoleRecords<'a, Active> {
     active: Active,
 }
 
-impl<Active: Fn() -> bool> ConsoleRecords<'_, Active> {
-    fn load(&mut self, seq: u64) -> Result<(), Failure> {
+impl<'a, Active: Fn() -> bool> ConsoleRecords<'a, Active> {
+    pub(super) fn new(paths: &'a StorePaths, open: &'a OpenView, active: Active) -> Self {
+        Self {
+            paths,
+            open,
+            points: BTreeMap::new(),
+            complete: open.healthy(),
+            active,
+        }
+    }
+
+    pub(super) fn owner_resolutions(&mut self, bus: &Bus) -> Result<Option<Vec<u64>>, Failure> {
+        if !self.complete {
+            return Ok(None);
+        }
+        let ids = self.resolutions(|author| root_author(bus, author))?;
+        Ok(self.complete.then_some(ids))
+    }
+
+    fn activity(&mut self) -> Result<Vec<Record>, Failure> {
+        let first = self
+            .open
+            .head
+            .saturating_sub(ACTIVITY_LIMIT as u64 - 1)
+            .max(1);
+        let mut activity = Vec::new();
+        for seq in (first..=self.open.head).rev() {
+            check_read((self.active)())?;
+            if let Some(record) = self.get(seq) {
+                activity.push(record.clone());
+            } else if !self.points.contains_key(&seq)
+                && let Ok(Some((record, settled))) = point_record(self.paths, seq)
+            {
+                // An observed settled reply with an open original is damage
+                // to the open work, even when found while reading Activity.
+                self.complete &= !self.settled_reply_has_open_original(&record, settled);
+                activity.push(record);
+            }
+        }
+        Ok(activity)
+    }
+
+    fn settled_reply_has_open_original(&self, record: &Record, settled: bool) -> bool {
+        settled
+            && record.ack_required
+            && same_recipient_originals(record, &self.open.records)
+                .next()
+                .is_some()
+    }
+
+    fn load_reference(&mut self, seq: u64) -> Result<(), Failure> {
         check_read((self.active)())?;
         if self.open.records.contains_key(&seq) || self.points.contains_key(&seq) {
             return Ok(());
@@ -74,14 +108,7 @@ impl<Active: Fn() -> bool> ConsoleRecords<'_, Active> {
                         None
                     }
                 };
-                if settled
-                    && record.ack_required
-                    && same_recipient_originals(&record, &self.open.records)
-                        .next()
-                        .is_some()
-                {
-                    self.complete = false;
-                }
+                self.complete &= !self.settled_reply_has_open_original(&record, settled);
                 Some(Located { record, ack })
             }
             Ok(None) | Err(_) => {
@@ -152,7 +179,7 @@ impl<Active: Fn() -> bool> ConsoleRecords<'_, Active> {
                 valid = false;
                 continue;
             };
-            self.load(target)?;
+            self.load_reference(target)?;
             valid &= self.get(target).is_some();
         }
         Ok(valid)
@@ -212,13 +239,11 @@ mod tests {
         let mut open = OpenView::default();
         open.records
             .extend(open_records.into_iter().map(|record| (record.seq, record)));
-        ConsoleRecords {
-            paths: &StorePaths::from_root(std::path::Path::new("/example/messages")),
-            open: &open,
-            points: BTreeMap::new(),
-            complete: true,
-            active: || true,
-        }
+        ConsoleRecords::new(
+            &StorePaths::from_root(std::path::Path::new("/example/messages")),
+            &open,
+            || true,
+        )
         .resolutions(|author| author == "roads-east/lead-owl")
         .unwrap()
     }

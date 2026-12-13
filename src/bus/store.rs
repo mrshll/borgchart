@@ -516,21 +516,6 @@ pub(crate) fn scan_open(paths: &StorePaths) -> OpenView {
     read::load_open(paths, || true).expect("an unconditional read cannot be cancelled")
 }
 
-pub enum WaitSnapshot {
-    Ready(Snapshot),
-    TimedOut,
-}
-
-/// Wait for a consistent read of the whole store.
-pub fn wait_snapshot(bus: &Bus, deadline: Instant) -> Result<WaitSnapshot, Failure> {
-    let _lock = match read_lock_until(&bus.paths, Some(deadline), || true)? {
-        ReadLock::TimedOut => return Ok(WaitSnapshot::TimedOut),
-        ReadLock::NoStore => None,
-        ReadLock::Held(f) => Some(f),
-    };
-    Ok(WaitSnapshot::Ready(audit::audit(&bus.paths)))
-}
-
 /// A consistent read of the whole store under the shared publication lock.
 pub fn snapshot(bus: &Bus) -> Result<Snapshot, Failure> {
     let _lock = read_lock(&bus.paths)?;

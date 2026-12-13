@@ -902,6 +902,68 @@ fn old_owner_work_still_resolves_through_unrelated_settled_damage() {
 }
 
 #[test]
+fn only_required_settled_damage_in_the_activity_window_blocks_owner_resolution() {
+    let roads = Roads::new();
+    let env = &roads.env;
+    let tree = roads.create("east");
+    let send = |body, refs: &[&str]| roads.send(&tree, "lead-owl", "external:owner", body, refs);
+    let settled = send("Check the crossing?", &[]);
+    env.ok(&["msg", "ack", "--team", &tree, &settled]);
+    let traffic = roads.send(
+        &tree,
+        "lead-owl",
+        "external:traffic",
+        "Old ramp schedule",
+        &[],
+    );
+    env.ok(&[
+        "msg",
+        "ack",
+        "--team",
+        &tree,
+        "--external",
+        "traffic",
+        &traffic,
+    ]);
+    let original = send("Approve the detour?", &[]);
+    let reply = send("Detour approved", &[&settled, &original]);
+    let pending = send("Inspect the north pier?", &[]);
+
+    let paths =
+        borgchart::bus::layout::StorePaths::from_root(&env.path(&format!("state/{tree}/messages")));
+    let settled_path =
+        |id| paths.settled_record(borgchart::bus::record::parse_record_id(id).unwrap());
+    let required = settled_path(&settled);
+    let saved = fs::read(&required).unwrap();
+    fs::write(&required, "unreadable").unwrap();
+    fs::write(settled_path(&traffic), "unreadable").unwrap();
+
+    let screen = Screen::open(env, &env.cmd(&["status", "-i"]), "120", "36");
+    let first = screen.wait("Detour approved");
+    assert!(first.contains("Inbox unavailable"), "{first}");
+    for id in [&original, &reply] {
+        assert_eq!(roads.record(&tree, id)["acked"], false, "{id}");
+    }
+
+    // The required record is readable again, but the same Activity window
+    // still contains the unreadable, unrelated traffic.
+    fs::write(&required, saved).unwrap();
+    screen.keys(&["r"]);
+    let refreshed = screen.wait("Check the crossing?");
+    assert!(!refreshed.contains("Inbox unavailable"), "{refreshed}");
+    assert!(refreshed.contains("Detour approved"), "{refreshed}");
+    for id in [&original, &reply] {
+        assert_eq!(roads.record(&tree, id)["acked"], true, "{id}");
+    }
+    screen.show_needs();
+    let needs = screen.wait("Inspect the north pier?");
+    assert!(needs.contains("needs you 1"), "{needs}");
+    assert_eq!(roads.record(&tree, &pending)["acked"], false);
+    screen.close();
+    env.fails(&["msg", "--team", &tree, "integrity-check"]);
+}
+
+#[test]
 fn a_later_timestamp_outside_the_sequence_window_stays_out_of_activity() {
     let roads = Roads::new();
     let env = &roads.env;
