@@ -153,6 +153,10 @@ impl Fixture {
     }
 
     fn command(&self, who: &As, args: &[&str]) -> Command {
+        self.command_for_team(TEAM, who, args)
+    }
+
+    fn command_for_team(&self, team: &str, who: &As, args: &[&str]) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_brg"));
         cmd.env_clear()
             .env("HOME", self.dir.path())
@@ -161,7 +165,7 @@ impl Fixture {
             .env("BORGCHART_CONFIG", self.dir.path().join("config.yaml"))
             .args(args);
         if !args.starts_with(&["msg", "send"]) {
-            cmd.args(["--team", TEAM]);
+            cmd.args(["--team", team]);
         }
         let (m, inc) = match who {
             As::Operator => {
@@ -172,12 +176,38 @@ impl Fixture {
             As::Member(m) => (m.to_string(), format!("{m}-1")),
             As::MemberWith(m, i) => (m.to_string(), i.to_string()),
         };
-        cmd.env("BORGCHART_TEAM", TEAM)
+        cmd.env("BORGCHART_TEAM", team)
             .env("BORGCHART_MEMBER", m)
             .env("BORGCHART_INCARNATION", inc);
         cmd.env("BORGCHART_WAIT_MIN_MS", "20")
             .env("BORGCHART_WAIT_TIMEOUT_MS", "1000");
         cmd
+    }
+
+    fn add_child(&self) -> String {
+        let name = "support-3b4c";
+        let child = format!("{TEAM}/{name}");
+        let parent_dir = self.root().join(TEAM);
+        let child_dir = parent_dir.join(name);
+        let registry_path = self.root().join("registry.json");
+        let mut registry: Value =
+            serde_json::from_slice(&fs::read(&registry_path).unwrap()).unwrap();
+        registry["teams"][&child] = registry["teams"][TEAM].clone();
+        self.write_private(&registry_path, &registry);
+
+        let parent_path = parent_dir.join("team.json");
+        let mut parent: Value = serde_json::from_slice(&fs::read(&parent_path).unwrap()).unwrap();
+        let mut record = parent.clone();
+        record["id"] = json!(child);
+        record["parent"] = json!(format!("{TEAM}/lead"));
+        self.write_private(&child_dir.join("team.json"), &record);
+        parent["child_teams"] = json!({name: {"role": "support"}});
+        self.write_private(&parent_path, &parent);
+        fs::copy(parent_dir.join("start.json"), child_dir.join("start.json")).unwrap();
+        let incarnation = child_dir.join("members/lead/incarnation.json");
+        fs::create_dir_all(incarnation.parent().unwrap()).unwrap();
+        fs::copy(self.incarnation_file("lead"), incarnation).unwrap();
+        child
     }
 
     fn brg(&self, who: &As, args: &[&str], stdin: Option<&[u8]>) -> Out {
@@ -729,22 +759,9 @@ fn pack_previews_without_writes_and_packs_an_exactly_full_tail() {
     let actual = checked_history(&f);
     assert_eq!(actual.records, original.records);
     assert_eq!(actual.acks, original.acks);
-    let third = f.brg(
-        &As::Member("lead"),
-        &["msg", "ack", "m1000", "--json"],
-        None,
-    );
-    assert_eq!(third.code, 0, "{:?}", third.json);
-    assert_eq!(third.json["acked"][0]["outcome"], "already");
-    let sent = f.publish(
-        &As::Operator,
-        &json!({"to": "lead", "body": "After packing", "reply_to": ["m1", "m1000"]}),
-    );
-    assert_eq!(sent.json["id"], "m1001", "{:?}", sent.json);
     let before = f.tree();
     assert_eq!(pack_cli(&f, false).code, 0);
     assert_eq!(f.tree(), before);
-    assert_eq!(ids(&f.inbox(&As::Member("lead"), &[])), ["m1001"]);
 }
 
 #[test]
@@ -949,6 +966,17 @@ fn a_pack_retry_survives_interruption_uncertain_sync_and_partial_cleanup() {
     child.wait().unwrap();
     // m1 has only a loose ack and m2 has only a loose record.
     fs::remove_file(store.join("acks/m2.json")).unwrap();
+    let check = f.brg(&As::Operator, &["msg", "integrity-check", "--json"], None);
+    assert_eq!(check.code, 0, "{:?}", check.json);
+    let warnings = check.json["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 2, "one range and one stray temporary");
+    check_pack_warning(warnings[0].as_str().unwrap(), "m1..m1000", 999, 998);
+    assert!(
+        warnings[1]
+            .as_str()
+            .unwrap()
+            .contains(&strays[0].display().to_string())
+    );
     let before = f.tree();
     let forecast = pack_cli(&f, true);
     assert_eq!(forecast.code, 0, "{}", forecast.stderr);
@@ -1143,20 +1171,44 @@ fn a_full_packed_tail_keeps_history_and_allocates_the_next_id() {
 fn packed_leftovers_are_counted_once_and_conflicts_do_not_block_open_work() {
     let f = Fixture::new();
     packed_history(&f);
+    write_settled(&f, 1001..=2000);
+    assert_eq!(pack_cli(&f, false).code, 0);
     let records = f.store_dir().join("records/000000");
     let leftover_record = records.join("0000000001.json");
     let leftover_ack = f.store_dir().join("acks/m2.json");
+    let same_id_ack = f.store_dir().join("acks/m1.json");
     f.write_private(&leftover_record, &packed_entry(1)["record"]);
     f.write_private(&leftover_ack, &packed_entry(2)["ack"]);
+    f.write_private(&same_id_ack, &packed_entry(1)["ack"]);
+    f.write_private(
+        &f.store_dir().join("acks/m1001.json"),
+        &packed_entry(1001)["ack"],
+    );
     let audit = || f.brg(&As::Operator, &["msg", "integrity-check", "--json"], None);
     let read = |id| f.brg(&As::Operator, &["msg", "read", id, "--json"], None);
     let checked = audit();
     assert_eq!(checked.code, 0, "{:?}", checked.json);
-    assert_eq!(checked.json["records"], 1_000);
-    assert_eq!(checked.json["warnings"].as_array().unwrap().len(), 2);
+    assert_eq!(checked.json["records"], 2_000);
+    let warnings = checked.json["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 2, "one warning per affected range");
+    check_pack_warning(warnings[0].as_str().unwrap(), "m1..m1000", 1, 2);
+    check_pack_warning(warnings[1].as_str().unwrap(), "m1001..m2000", 0, 1);
+
+    let child = f.add_child();
+    let child_audit = output(
+        f.command_for_team(&child, &As::Member("lead"), &["msg", "integrity-check"])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(child_audit.code, 0, "{}", child_audit.stderr);
+    let mut warnings = child_audit.stderr.lines();
+    check_pack_warning(warnings.next().unwrap(), "m1..m1000", 1, 2);
+    check_pack_warning(warnings.next().unwrap(), "m1001..m2000", 0, 1);
+    assert_eq!(warnings.next(), None);
     assert_eq!(read("m1").code, 0);
     assert_eq!(read("m2").code, 0);
 
+    fs::remove_file(same_id_ack).unwrap();
     let mut different_record = packed_entry(1)["record"].clone();
     different_record["body"] = json!("Conflicting loose copy");
     f.write_private(&leftover_record, &different_record);
@@ -1169,12 +1221,40 @@ fn packed_leftovers_are_counted_once_and_conflicts_do_not_block_open_work() {
     let check = audit();
     assert_eq!(check.code, 7, "{:?}", check.json);
     assert_eq!(check.json["errors"].as_array().unwrap().len(), 2);
+    let warnings = check.json["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1);
+    let warning = warnings[0].as_str().unwrap();
+    check_pack_warning(warning, "m1001..m2000", 0, 1);
+    assert!(warning.to_lowercase().contains("repair"), "{warning}");
+    assert_ne!(pack_cli(&f, false).code, 0);
     let sent = f.publish(&As::Operator, &note("lead", "Unrelated open work"));
-    assert_eq!(sent.json["id"], "m1001", "{:?}", sent.json);
-    assert_eq!(ids(&f.inbox(&As::Member("lead"), &[])), ["m1001"]);
+    assert_eq!(sent.json["id"], "m2001", "{:?}", sent.json);
+    assert_eq!(ids(&f.inbox(&As::Member("lead"), &[])), ["m2001"]);
     assert_eq!(
         fs::read(&leftover_record).unwrap(),
         serde_json::to_vec_pretty(&different_record).unwrap()
+    );
+}
+
+fn check_pack_warning(warning: &str, range: &str, records: usize, acks: usize) {
+    assert!(warning.contains(range), "{warning}");
+    let words: Vec<_> = warning.split_whitespace().collect();
+    for (count, kind) in [(records, "record"), (acks, "acknowledgement")] {
+        let count = count.to_string();
+        assert!(
+            words.windows(2).any(|pair| {
+                pair[0].trim_start_matches('(') == count && pair[1].starts_with(kind)
+            }),
+            "{warning}"
+        );
+    }
+    assert!(
+        warning.contains(&format!("brg msg pack --team {TEAM}")),
+        "{warning}"
+    );
+    assert!(
+        !warning.contains('/') && !warning.contains(".json"),
+        "{warning}"
     );
 }
 

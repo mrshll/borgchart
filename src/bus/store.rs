@@ -620,8 +620,13 @@ pub struct Snapshot {
     pub problems: Vec<String>,
     /// Stray temporary files left by a crash (harmless).
     pub strays: Vec<PathBuf>,
-    pub(crate) warnings: Vec<String>,
-    packed_leftovers: BTreeSet<u64>,
+    packed_leftovers: BTreeMap<u64, PackedLeftovers>,
+}
+
+#[derive(Debug, Default)]
+struct PackedLeftovers {
+    records: usize,
+    acks: usize,
 }
 
 impl Snapshot {
@@ -1041,11 +1046,29 @@ pub struct CheckReport {
 
 pub fn check(bus: &Bus) -> Result<CheckReport, Failure> {
     let snap = snapshot(bus)?;
+    let root = owning_store(bus);
+    let corrupt = !snap.healthy();
+    let repair = if corrupt {
+        "Repair the reported damage first. "
+    } else {
+        ""
+    };
     let mut report = CheckReport {
         records: snap.records.len(),
-        corrupt: !snap.healthy(),
-        errors: snap.problems.clone(),
-        warnings: snap.warnings,
+        corrupt,
+        errors: snap.problems,
+        warnings: snap
+            .packed_leftovers
+            .into_iter()
+            .map(|(bucket, leftovers)| {
+                format!(
+                    "Packed range {} has matching loose copies ({} record(s), {} acknowledgement(s)). {repair}Run `brg msg pack --team {root}` from outside the team to finish cleanup.",
+                    packing::range_label(bucket),
+                    leftovers.records,
+                    leftovers.acks
+                )
+            })
+            .collect(),
     };
     for stray in &snap.strays {
         report.warnings.push(format!(

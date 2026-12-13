@@ -28,7 +28,7 @@ impl Action {
     }
 }
 
-fn range_label(bucket: u64) -> String {
+pub(super) fn range_label(bucket: u64) -> String {
     let first = bucket * StorePaths::BUCKET_SIZE + 1;
     let last = StorePaths::packed_end(bucket).unwrap_or(u64::MAX);
     format!("m{first}..m{last}")
@@ -94,7 +94,7 @@ impl Plan {
         let mut ranges = Vec::new();
         for bucket in buckets {
             let action = if pack::present(paths, bucket).map_err(|e| damage(paths, e))? {
-                if snapshot.packed_leftovers.contains(&bucket) || empty_bucket(paths, bucket)? {
+                if snapshot.packed_leftovers.contains_key(&bucket) || empty_bucket(paths, bucket)? {
                     Action::Recover
                 } else {
                     Action::AlreadyPacked

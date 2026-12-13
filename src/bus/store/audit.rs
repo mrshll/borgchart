@@ -62,10 +62,7 @@ pub(super) fn audit(paths: &StorePaths) -> Snapshot {
                     Ok(Some(record))
                         if settled.contains(&seq) && result.records.get(&seq) == Some(&record) =>
                     {
-                        result.warnings.push(format!(
-                            "matching loose record: records/{bucket:06}/{seq:010}.json"
-                        ));
-                        result.packed_leftovers.insert(bucket);
+                        result.packed_leftovers.entry(bucket).or_default().records += 1;
                     }
                     Ok(Some(_)) => names.problems.push(format!(
                         "loose record conflicts with packed {}",
@@ -170,14 +167,11 @@ pub(super) fn load_acks(
         }
         let record = result.records.get(&seq);
         let to = record.map(|r| (r.to.as_str(), r.ack_required));
-        let packed = names.packs.contains(&StorePaths::bucket(seq));
+        let bucket = StorePaths::bucket(seq);
         match read_ack(&paths.acks_dir().join(&name), &record_id(seq), to) {
-            Ok(Some(ack)) if packed => {
+            Ok(Some(ack)) if names.packs.contains(&bucket) => {
                 if result.acks.get(&seq) == Some(&ack) {
-                    result
-                        .warnings
-                        .push(format!("matching loose acknowledgement: acks/{name}"));
-                    result.packed_leftovers.insert(StorePaths::bucket(seq));
+                    result.packed_leftovers.entry(bucket).or_default().acks += 1;
                 } else {
                     names.problems.push(format!(
                         "acks/{name}: loose acknowledgement conflicts with packed {}",

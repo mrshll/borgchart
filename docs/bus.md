@@ -150,11 +150,15 @@ The preview shows which ranges can be packed, which are deferred, and which have
 
 Packing preserves IDs, messages and acknowledgements. The command checks the store before writing and verifies the durable pack before removing loose copies. If packing is interrupted, run the same command again to finish verified cleanup. When the command reports damage, use `brg msg integrity-check --team ROOT` to inspect it before retrying.
 
+A point read of packed history can decode and retain a full range at once. At the 64 KiB body limit, 1,000 bodies can occupy 62.5 MiB, plus other data and allocations. Total process memory can be higher.
+
 ### Automatic packing
 
-Make sure every client using a store supports packed reads before packing it or enabling automatic packing. Set `auto_pack_messages: true` in [global configuration](format.md#configyaml) to opt in. Manual packing works with the setting off.
+Before the first pack or before enabling automatic packing, upgrade every client that uses the store. Reopen running status consoles (`brg status -i`) and watches (`brg status -w`) with the new build. Let old `brg msg wait` processes finish or restart them with the new build, including background waits in running members. Installing the new binary or running `make up` leaves those waits running on their original build. If needed, stop the tree and restart it with `brg up ROOT --resume` to replace them. Once a range is packed, older clients can report incomplete storage, refuse sends and acknowledgements, and exit 7 from `msg wait`. After this one-time upgrade, pack normally while the tree is running.
 
-A command that observes a full range of 1,000 settled messages can try to pack one range after finishing its work and flushing its output. This includes reads such as `msg list` and `msg integrity-check`. It tries the publication lock once and skips a busy or stale range. Verifying and syncing the pack adds time to the observing command. A failure warns on stderr and preserves the command's output and exit status. Explicit packing handles its own work, and its dry run leaves the store untouched.
+Set `auto_pack_messages: true` in [global configuration](format.md#configyaml) to opt in. Manual packing works with the setting off.
+
+A command that observes a full range of 1,000 settled messages can try to pack one range after finishing its work and flushing its output. This includes reads such as `msg list` and `msg integrity-check`. It tries the publication lock once and skips a busy or stale range. Verifying and syncing the pack adds time to the observing command. A failure warns on stderr and preserves the command's output and exit status. Automatic attempts skip existing packs. To finish interrupted cleanup, run `brg msg pack --team ROOT` from outside the team. Explicit packing handles its own work, and its dry run leaves the store untouched.
 
 ## Damage and status
 
