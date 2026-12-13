@@ -483,19 +483,16 @@ pub(super) fn point(
     Points::new(paths).point(seq, head, || Ok(()))
 }
 
-/// Point reads made under one publication lock. A pack is decoded once for
-/// that observation and is dropped before another observation begins.
+/// Point reads made under one publication lock. Nearby reads share one decoded
+/// pack, and switching packs releases the previous range.
 pub(crate) struct Points<'a> {
     paths: &'a StorePaths,
-    packs: BTreeMap<u64, Result<Vec<super::pack::Entry>, Failure>>,
+    pack: Option<(u64, Result<Vec<super::pack::Entry>, Failure>)>,
 }
 
 impl<'a> Points<'a> {
     pub(super) fn new(paths: &'a StorePaths) -> Self {
-        Self {
-            paths,
-            packs: BTreeMap::new(),
-        }
+        Self { paths, pack: None }
     }
 
     fn packed(
@@ -503,17 +500,19 @@ impl<'a> Points<'a> {
         seq: u64,
         check: impl Fn() -> Result<(), Failure>,
     ) -> Result<Option<&super::pack::Entry>, Failure> {
-        use std::collections::btree_map::Entry;
         let bucket = StorePaths::bucket(seq);
-        let entries = match self.packs.entry(bucket) {
-            Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => {
-                if !super::pack::present(self.paths, bucket).map_err(|e| damage(self.paths, e))? {
-                    return Ok(None);
-                }
-                entry.insert(super::pack::load(self.paths, bucket, check))
+        if self
+            .pack
+            .as_ref()
+            .is_none_or(|(current, _)| *current != bucket)
+        {
+            if !super::pack::present(self.paths, bucket).map_err(|e| damage(self.paths, e))? {
+                return Ok(None);
             }
-        };
+            drop(self.pack.take());
+            self.pack = Some((bucket, super::pack::load(self.paths, bucket, check)));
+        }
+        let (_, entries) = self.pack.as_ref().expect("requested pack");
         let entries = entries.as_ref().map_err(Clone::clone)?;
         Ok(Some(
             &entries[((seq - 1) % StorePaths::BUCKET_SIZE) as usize],
