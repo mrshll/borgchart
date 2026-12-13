@@ -210,8 +210,20 @@ impl Fixture {
     }
 
     fn console(&self) -> Duration {
+        let (socket, elapsed) = self.open_console(false);
+        self.env.tmux.kill_server(&socket);
+        elapsed
+    }
+
+    fn open_console(&self, measure_refresh: bool) -> (String, Duration) {
         let socket = self.env.tmux.socket("timing-console");
-        let cmd = self.env.cmd(&["status", "-i"]);
+        let mut cmd = self.env.cmd(&["status", "-i"]);
+        if measure_refresh {
+            cmd.env(
+                "BORGCHART_TEST_CONSOLE_REFRESH_READY",
+                self.env.path("refresh-ready"),
+            );
+        }
         let mut launch = self.env.tmux.tmux(&socket);
         // tmux starts with exactly the fixture's environment. Restore the
         // private socket directory used by the tmux client itself.
@@ -236,23 +248,63 @@ impl Fixture {
         let out = launch.output().unwrap();
         assert!(out.status.success(), "{}", both(&out));
         let elapsed = loop {
-            let out = self
-                .env
-                .tmux
-                .tmux(&socket)
-                .args(["capture-pane", "-p"])
-                .output()
-                .unwrap();
+            let frame = self.console_frame(&socket);
             let elapsed = start.elapsed();
-            assert!(out.status.success(), "{}", both(&out));
-            let frame = team_env::stdout(&out);
             if frame.contains("needs you 0") && frame.contains(&expected) && frame.contains(BODY) {
                 break elapsed;
             }
             assert!(elapsed < Duration::from_secs(30), "{frame}");
             std::thread::sleep(Duration::from_millis(10));
         };
-        self.env.tmux.kill_server(&socket);
+        (socket, elapsed)
+    }
+
+    fn console_frame(&self, socket: &str) -> String {
+        let out = self
+            .env
+            .tmux
+            .tmux(socket)
+            .args(["capture-pane", "-p"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", both(&out));
+        team_env::stdout(&out)
+    }
+
+    fn refresh(&self, socket: &str, publish: bool) -> Duration {
+        if publish {
+            let (_, sent) = run(self.env.cmd(&[
+                "msg",
+                "send",
+                &self.to,
+                SENT_BODY,
+                "--external",
+                "sample",
+                "--json",
+            ]));
+            assert_eq!(sent["id"], record_id(self.total + 1), "{sent}");
+        }
+        let ready = self.env.path("refresh-ready");
+        let out = self
+            .env
+            .tmux
+            .tmux(socket)
+            .args(["send-keys", "r"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", both(&out));
+        self.env
+            .wait_for("completed console collection", || ready.is_file());
+        let elapsed = Duration::from_nanos(fs::read_to_string(&ready).unwrap().parse().unwrap());
+        fs::remove_file(ready).unwrap();
+        let expected = format!("{} unacked", self.pending.len() + usize::from(publish));
+        self.env.wait_for("displayed console refresh", || {
+            let frame = self.console_frame(socket);
+            frame.contains(&expected) && frame.contains(SENT_BODY) == publish
+        });
+        if publish {
+            fs::remove_file(self.paths.open_record(self.total + 1)).unwrap();
+        }
         elapsed
     }
 }
@@ -310,5 +362,37 @@ fn measure_message_store_paths() {
             }
             fixture.check_history(total);
         }
+    }
+}
+
+#[test]
+#[ignore = "manual release timings, with no timing assertions"]
+fn measure_console_refresh_paths() {
+    let smoke = std::env::var_os("BRG_STORE_TIMING_SMOKE").is_some();
+    let (totals, samples): (&[u64], usize) = if smoke {
+        (&[1_000], 2)
+    } else {
+        (&[1_000, 10_000, 100_000], 20)
+    };
+    let open = 50;
+    println!("records\topen\toperation\tsamples\tmedian_ms\tp95_ms");
+    for &total in totals {
+        let fixture = Fixture::new(total, open);
+        fixture.console();
+        let mut first: Vec<_> = (0..samples).map(|_| fixture.console()).collect();
+        let (socket, _) = fixture.open_console(true);
+        fixture.refresh(&socket, false);
+        fixture.refresh(&socket, true);
+        let mut unchanged = Vec::with_capacity(samples);
+        let mut traffic = Vec::with_capacity(samples);
+        for _ in 0..samples {
+            unchanged.push(fixture.refresh(&socket, false));
+            traffic.push(fixture.refresh(&socket, true));
+        }
+        fixture.env.tmux.kill_server(&socket);
+        report(total, open, "console_first_frame", &mut first);
+        report(total, open, "console_collect_unchanged", &mut unchanged);
+        report(total, open, "console_collect_with_traffic", &mut traffic);
+        fixture.check_history(total);
     }
 }

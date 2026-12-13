@@ -1,11 +1,14 @@
 //! Validate whole acknowledgement requests before committing and settling.
 
+use super::console::ConsoleRecords;
 #[cfg(feature = "test-support")]
 use super::mutation_pause;
 use super::{
-    Ack, Bus, Caller, Code, Failure, Publication, actor_for, fsx, is_recipient, lock_for_write,
-    owning_store, parse_record_id, read, recheck_authority, scan_open, settle, time, uncertain,
+    Ack, Actor, Bus, Caller, Code, Failure, OpenView, Publication, actor_for, check_read, fsx,
+    is_recipient, lock_for_write, owning_store, parse_record_id, read, recheck_authority,
+    record_id, scan_open, settle, time, uncertain,
 };
+use crate::bus::context::OWNER;
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,23 +42,15 @@ pub struct AckResult {
 /// Acknowledge records as their recipient. All IDs are checked before any
 /// is written.
 pub fn ack(bus: &Bus, caller: &Caller, ids: &[String]) -> Result<AckResult, Failure> {
-    acknowledge(bus, caller, ids, true)
+    acknowledge_ids(bus, caller, ids, true)
 }
 
 /// Acknowledge via the same path, leaving a busy store for the next refresh.
 pub(crate) fn try_ack(bus: &Bus, caller: &Caller, ids: &[String]) -> Result<(), Failure> {
-    let result = acknowledge(bus, caller, ids, false)?;
-    if let Some(message) = result
-        .incomplete
-        .map(|(_, message)| message)
-        .or(result.warning)
-    {
-        return Err(Failure::new(Code::Error, message));
-    }
-    Ok(())
+    complete(acknowledge_ids(bus, caller, ids, false)?)
 }
 
-fn acknowledge(
+fn acknowledge_ids(
     bus: &Bus,
     caller: &Caller,
     ids: &[String],
@@ -74,14 +69,62 @@ fn acknowledge(
     let actor = actor_for(bus, caller)?;
     let (bus, _lock) = lock_for_write(bus, wait)?;
     recheck_authority(&bus, caller)?;
-    let mut view = scan_open(&bus.paths);
+    let view = scan_open(&bus.paths);
     view.require_healthy()?;
+    acknowledge(&bus, &actor, view, seqs, || true)
+}
+
+/// Recompute owner resolutions under the write lock before acknowledging
+/// anything. A busy store can be retried on the next console refresh.
+pub(crate) fn try_resolve_owner(bus: &Bus, active: impl Fn() -> bool) -> Result<(), Failure> {
+    check_read(active())?;
+    let (bus, _lock) = lock_for_write(bus, false)?;
+    check_read(active())?;
+    let open = read::load_open(&bus.paths, &active)?;
+    let Some(resolutions) =
+        ConsoleRecords::new(&bus.paths, &open, &active).owner_resolutions(&bus)?
+    else {
+        return Err(Failure::new(Code::Corrupt, "incomplete messages"));
+    };
+    // Every settled owner record was already acknowledged. The fresh read
+    // validated it, and only the still pending IDs need writes.
+    let seqs: Vec<_> = resolutions
+        .into_iter()
+        .filter(|seq| open.records.contains_key(seq) && !open.acks.contains_key(seq))
+        .collect();
+    if seqs.is_empty() {
+        return Ok(());
+    }
+    let actor = Actor::External { name: OWNER.into() };
+    complete(acknowledge(&bus, &actor, open, seqs, active)?)
+}
+
+fn complete(result: AckResult) -> Result<(), Failure> {
+    if let Some(message) = result
+        .incomplete
+        .map(|(_, message)| message)
+        .or(result.warning)
+    {
+        return Err(Failure::new(Code::Error, message));
+    }
+    Ok(())
+}
+
+fn acknowledge(
+    bus: &Bus,
+    actor: &Actor,
+    mut view: OpenView,
+    seqs: Vec<u64>,
+    active: impl Fn() -> bool,
+) -> Result<AckResult, Failure> {
     let mut requested = BTreeMap::new();
-    for (id, seq) in ids.iter().zip(seqs.iter().copied()) {
+    for &seq in &seqs {
+        check_read(active())?;
+        let id = record_id(seq);
         let point = view
             .point(&bus.paths, seq)?
             .ok_or_else(|| Failure::new(Code::NotFound, format!("no record {id}")))?;
-        if !is_recipient(&actor, &point.record) {
+        if !is_recipient(actor, &point.record) {
             return Err(Failure::new(
                 Code::Refused,
                 format!(
@@ -96,7 +139,9 @@ fn acknowledge(
     let mut result = AckResult::default();
     let mut committed = false;
     let acks_dir = bus.paths.acks_dir();
-    for (id, seq) in ids.iter().zip(seqs) {
+    for seq in seqs {
+        check_read(active())?;
+        let id = record_id(seq);
         let point = requested.get_mut(&seq).expect("validated record");
         let outcome = if !point.record.ack_required {
             AckOutcome::NotRequired
@@ -121,7 +166,8 @@ fn acknowledge(
                         ),
                     )
                 })?;
-                let publication = fsx::publish_new(&bus.paths.ack(id), &bytes)
+                check_read(active())?;
+                let publication = fsx::publish_new(&bus.paths.ack(&id), &bytes)
                     .map_err(|e| Failure::io("cannot write the ack", e))?;
                 match publication {
                     Publication::Created => Ok((ack, None)),
@@ -144,7 +190,7 @@ fn acknowledge(
                 Ok((_, Some(e))) => {
                     result.outcomes.push((id.clone(), AckOutcome::Uncertain));
                     result.warning =
-                        Some(uncertain("acknowledgement of", id, owning_store(&bus), &e));
+                        Some(uncertain("acknowledgement of", &id, owning_store(bus), &e));
                     return Ok(result);
                 }
                 Err(failure) if committed => {
@@ -171,7 +217,7 @@ fn acknowledge(
     if let Err(error) = settle::settle(&bus.paths, &view, false) {
         result.warning = Some(format!(
             "acknowledgements recorded; cannot move settled messages in {} ({}); run brg msg integrity-check",
-            owning_store(&bus),
+            owning_store(bus),
             bus.hide_paths(&error.to_string())
         ));
     }

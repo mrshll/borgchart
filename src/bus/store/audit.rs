@@ -1,4 +1,4 @@
-//! A full inventory for integrity-check, root start and the owner console.
+//! A full inventory for integrity-check and root start.
 
 use super::read::{Names, read_ack, read_record};
 use super::settle::{deleted_recipient, same_recipient_originals};

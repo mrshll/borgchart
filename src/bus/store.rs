@@ -3,13 +3,15 @@
 
 mod acknowledge;
 mod audit;
+mod console;
 mod convert;
 mod read;
 mod settle;
 mod wait;
 
-pub(crate) use acknowledge::try_ack;
 pub use acknowledge::{AckOutcome, AckResult, ack};
+pub(crate) use acknowledge::{try_ack, try_resolve_owner};
+pub(crate) use console::{ACTIVITY_LIMIT, ConsoleView, TO_OWNER};
 pub(super) use convert::convert;
 pub use read::{Located, OpenView};
 pub use wait::wait;
@@ -440,35 +442,64 @@ fn existing_lock(paths: &StorePaths) -> Result<Option<fs::File>, Failure> {
 }
 
 /// A consistent open-set observation for bounded readers.
-pub enum WaitOpen {
-    Ready(OpenView),
+pub enum WaitRead<T> {
+    Ready(T),
     TimedOut,
 }
 
-pub fn wait_open(bus: &Bus, deadline: Instant) -> Result<WaitOpen, Failure> {
-    wait_observation(bus, deadline, false, || true).map(|(open, _)| open)
+pub type WaitOpen = WaitRead<OpenView>;
+
+impl<T> WaitRead<T> {
+    pub(crate) fn ready(self) -> Result<T, Failure> {
+        match self {
+            Self::Ready(view) => Ok(view),
+            Self::TimedOut => Err(Failure::new(Code::Timeout, "messages are busy")),
+        }
+    }
 }
 
-/// Observe counts and optionally console history under the same shared lock.
-pub(crate) fn wait_observation(
+pub fn wait_open(bus: &Bus, deadline: Instant) -> Result<WaitOpen, Failure> {
+    wait_open_with(bus, deadline, || true)
+}
+
+pub(crate) fn wait_open_with(
     bus: &Bus,
     deadline: Instant,
-    retain_history: bool,
     active: impl Fn() -> bool,
-) -> Result<(WaitOpen, Option<Snapshot>), Failure> {
+) -> Result<WaitOpen, Failure> {
+    wait_observation(bus, deadline, active, Ok)
+}
+
+pub(crate) fn wait_console(
+    bus: &Bus,
+    deadline: Instant,
+    active: impl Fn() -> bool,
+) -> Result<ConsoleView, Failure> {
+    wait_observation(bus, deadline, &active, |open| {
+        ConsoleView::read(bus, open, &active)
+    })?
+    .ready()
+}
+
+/// Observe the open set and any additional data under the same shared lock.
+fn wait_observation<T>(
+    bus: &Bus,
+    deadline: Instant,
+    active: impl Fn() -> bool,
+    collect: impl FnOnce(OpenView) -> Result<T, Failure>,
+) -> Result<WaitRead<T>, Failure> {
     check_read(active())?;
     let _lock = match read_lock_until(&bus.paths, Some(deadline), &active)? {
-        ReadLock::TimedOut => return Ok((WaitOpen::TimedOut, None)),
+        ReadLock::TimedOut => return Ok(WaitRead::TimedOut),
         ReadLock::NoStore => None,
         ReadLock::Held(f) => Some(f),
     };
     check_read(active())?;
-    let open = scan_open(&bus.paths);
+    let open = read::load_open(&bus.paths, &active)?;
     check_read(active())?;
-    let history = (retain_history && open.healthy())
-        .then(|| audit::audit(&bus.paths))
-        .filter(Snapshot::healthy);
-    Ok((WaitOpen::Ready(open), history))
+    let view = collect(open)?;
+    check_read(active())?;
+    Ok(WaitRead::Ready(view))
 }
 
 pub fn open_view(bus: &Bus) -> Result<OpenView, Failure> {
@@ -482,32 +513,7 @@ pub(crate) fn open_view_of(paths: &StorePaths) -> Result<OpenView, Failure> {
 
 /// Caller holds the publication lock.
 pub(crate) fn scan_open(paths: &StorePaths) -> OpenView {
-    read::load_open(paths)
-}
-
-pub enum WaitSnapshot {
-    Ready(Snapshot),
-    TimedOut,
-}
-
-/// The owner console still observes the whole store.
-pub fn wait_snapshot(bus: &Bus, deadline: Instant) -> Result<WaitSnapshot, Failure> {
-    wait_snapshot_with(bus, deadline, || true)
-}
-
-pub(crate) fn wait_snapshot_with(
-    bus: &Bus,
-    deadline: Instant,
-    active: impl Fn() -> bool,
-) -> Result<WaitSnapshot, Failure> {
-    check_read(active())?;
-    let _lock = match read_lock_until(&bus.paths, Some(deadline), &active)? {
-        ReadLock::TimedOut => return Ok(WaitSnapshot::TimedOut),
-        ReadLock::NoStore => None,
-        ReadLock::Held(f) => Some(f),
-    };
-    check_read(active())?;
-    Ok(WaitSnapshot::Ready(audit::audit(&bus.paths)))
+    read::load_open(paths, || true).expect("an unconditional read cannot be cancelled")
 }
 
 /// A consistent read of the whole store under the shared publication lock.

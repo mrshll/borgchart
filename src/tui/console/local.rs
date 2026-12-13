@@ -20,10 +20,14 @@ pub(in crate::tui) struct Local {
     pub(super) needs: Needs,
     pub(super) activity: Activity,
     pub(super) empty_note: Option<String>,
+    #[cfg(feature = "test-support")]
+    elapsed: Duration,
 }
 
 impl Local {
     pub(super) fn collect(one: Option<&Instance>, read: &StatusRead<'_>) -> Result<Self, String> {
+        #[cfg(feature = "test-support")]
+        let started = Instant::now();
         read.check()?;
         let instances = address::every()?;
         let empty_note = (one.is_none() && instances.is_empty()).then(address::known);
@@ -65,6 +69,8 @@ impl Local {
             needs,
             activity,
             empty_note,
+            #[cfg(feature = "test-support")]
+            elapsed: started.elapsed(),
         })
     }
 }
@@ -120,7 +126,15 @@ impl Refresh {
         // A failed pass leaves the displayed data and age in place while the
         // scheduler retries. Voluntary cancellation is handled by stop(),
         // which joins and discards the result before the caller continues.
-        result.ok()?.ok()
+        let local = result.ok()?.ok()?;
+        #[cfg(feature = "test-support")]
+        if let Some(path) = std::env::var_os("BORGCHART_TEST_CONSOLE_REFRESH_READY") {
+            let path = std::path::PathBuf::from(path);
+            let temp = path.with_extension("tmp");
+            let _ = std::fs::write(&temp, local.elapsed.as_nanos().to_string())
+                .and_then(|()| std::fs::rename(temp, path));
+        }
+        Some(local)
     }
 
     pub(in crate::tui) fn start_due(&mut self, one: Option<&Instance>) {

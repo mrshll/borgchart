@@ -842,6 +842,160 @@ fn owner_inbox_clears_a_deleted_roots_resolution_but_keeps_its_other_request() {
 }
 
 #[test]
+fn old_owner_work_still_resolves_through_unrelated_settled_damage() {
+    let roads = Roads::new();
+    let env = &roads.env;
+    let tree = roads.create("east");
+    let send = |body, refs: &[&str]| roads.send(&tree, "lead-owl", "external:owner", body, refs);
+    let old = send("Inspect the north pier?", &[]);
+    let damaged = send("Old ramp schedule", &[]);
+    let held_original = send("Approve the detour?", &[]);
+    let held_reply = send("Detour approved", &[&held_original]);
+    let ancestor = send("Check the crossing?", &[]);
+    let settled_original = send("Crossing checked", &[&ancestor]);
+    env.ok(&[
+        "msg",
+        "ack",
+        "--team",
+        &tree,
+        &damaged,
+        &held_reply,
+        &ancestor,
+        &settled_original,
+    ]);
+    let open_reply = send("Crossing sign installed", &[&settled_original]);
+    roads.set_message_time(&tree, &settled_original, "2026-12-31T12:00:00Z");
+    roads.set_message_time(&tree, &ancestor, "2026-12-31T12:00:00Z");
+    for _ in 0..64 {
+        roads.send(&tree, "lead-owl", "external:traffic", "Routine survey", &[]);
+    }
+    let paths =
+        borgchart::bus::layout::StorePaths::from_root(&env.path(&format!("state/{tree}/messages")));
+    let seq = borgchart::bus::record::parse_record_id(&damaged).unwrap();
+    fs::write(paths.settled_record(seq), "unreadable").unwrap();
+
+    let screen = Screen::open(env, &env.cmd(&["status", "-i"]), "120", "36");
+    let first = screen.wait("Routine survey");
+    assert!(!first.contains("Inbox unavailable"), "{first}");
+    assert!(
+        !first.contains("Crossing checked") && !first.contains("Check the crossing?"),
+        "{first}"
+    );
+    screen.show_needs();
+    let needs = screen.wait("Inspect the north pier?");
+    assert!(needs.contains("needs you 1"), "{needs}");
+    for id in [&held_original, &held_reply, &open_reply] {
+        assert_eq!(roads.record(&tree, id)["acked"], true, "{id}");
+    }
+    assert_eq!(roads.record(&tree, &old)["acked"], false);
+
+    let resolved = send("North pier inspected", &[&old]);
+    screen.keys(&["r"]);
+    screen.wait("needs you 0");
+    assert_eq!(roads.record(&tree, &old)["acked"], true);
+    assert_eq!(roads.record(&tree, &resolved)["acked"], true);
+    screen.keys(&["Tab"]);
+    let refreshed = screen.wait("North pier inspected");
+    assert!(!refreshed.contains("Inbox unavailable"), "{refreshed}");
+    screen.close();
+    env.fails(&["msg", "--team", &tree, "integrity-check"]);
+}
+
+#[test]
+fn only_required_settled_damage_in_the_activity_window_blocks_owner_resolution() {
+    let roads = Roads::new();
+    let env = &roads.env;
+    let tree = roads.create("east");
+    let send = |body, refs: &[&str]| roads.send(&tree, "lead-owl", "external:owner", body, refs);
+    let settled = send("Check the crossing?", &[]);
+    env.ok(&["msg", "ack", "--team", &tree, &settled]);
+    let traffic = roads.send(
+        &tree,
+        "lead-owl",
+        "external:traffic",
+        "Old ramp schedule",
+        &[],
+    );
+    env.ok(&[
+        "msg",
+        "ack",
+        "--team",
+        &tree,
+        "--external",
+        "traffic",
+        &traffic,
+    ]);
+    let original = send("Approve the detour?", &[]);
+    let reply = send("Detour approved", &[&settled, &original]);
+    let pending = send("Inspect the north pier?", &[]);
+
+    let paths =
+        borgchart::bus::layout::StorePaths::from_root(&env.path(&format!("state/{tree}/messages")));
+    let settled_path =
+        |id| paths.settled_record(borgchart::bus::record::parse_record_id(id).unwrap());
+    let required = settled_path(&settled);
+    let saved = fs::read(&required).unwrap();
+    fs::write(&required, "unreadable").unwrap();
+    fs::write(settled_path(&traffic), "unreadable").unwrap();
+
+    let screen = Screen::open(env, &env.cmd(&["status", "-i"]), "120", "36");
+    let first = screen.wait("Detour approved");
+    assert!(first.contains("Inbox unavailable"), "{first}");
+    for id in [&original, &reply] {
+        assert_eq!(roads.record(&tree, id)["acked"], false, "{id}");
+    }
+
+    // The required record is readable again, but the same Activity window
+    // still contains the unreadable, unrelated traffic.
+    fs::write(&required, saved).unwrap();
+    screen.keys(&["r"]);
+    let refreshed = screen.wait("Check the crossing?");
+    assert!(!refreshed.contains("Inbox unavailable"), "{refreshed}");
+    assert!(refreshed.contains("Detour approved"), "{refreshed}");
+    for id in [&original, &reply] {
+        assert_eq!(roads.record(&tree, id)["acked"], true, "{id}");
+    }
+    screen.show_needs();
+    let needs = screen.wait("Inspect the north pier?");
+    assert!(needs.contains("needs you 1"), "{needs}");
+    assert_eq!(roads.record(&tree, &pending)["acked"], false);
+    screen.close();
+    env.fails(&["msg", "--team", &tree, "integrity-check"]);
+}
+
+#[test]
+fn a_later_timestamp_outside_the_sequence_window_stays_out_of_activity() {
+    let roads = Roads::new();
+    let env = &roads.env;
+    let tree = roads.create("east");
+    let older = roads.send(&tree, "lead-owl", "external:owner", "Outlier request", &[]);
+    let cutoff = roads.send(&tree, "lead-owl", "external:owner", "Window boundary", &[]);
+    env.ok(&["msg", "ack", "--team", &tree, &cutoff]);
+    for _ in 0..63 {
+        let id = roads.send(&tree, "lead-owl", "external:traffic", "Routine survey", &[]);
+        roads.set_message_time(&tree, &id, "2026-01-01T12:00:00Z");
+    }
+    // Place the two sentinels ahead of the other traffic in timestamp order.
+    roads.set_message_time(&tree, &older, "2026-12-31T12:00:00Z");
+    roads.set_message_time(&tree, &cutoff, "2026-12-31T11:00:00Z");
+
+    let screen = Screen::open(env, &env.cmd(&["status", "-i"]), "120", "36");
+    let first = screen.wait("Window boundary");
+    assert!(!first.contains("Outlier request"), "{first}");
+    screen.show_needs();
+    screen.wait("Outlier request");
+
+    let arrival = roads.send(&tree, "lead-owl", "external:owner", "New arrival", &[]);
+    env.ok(&["msg", "ack", "--team", &tree, &arrival]);
+    screen.keys(&["Tab", "r"]);
+    let refreshed = screen.wait("New arrival");
+    for expired in ["Outlier request", "Window boundary"] {
+        assert!(!refreshed.contains(expired), "{refreshed}");
+    }
+    screen.close();
+}
+
+#[test]
 fn named_child_tree_keeps_its_descendants_and_attaches_with_the_cross_tree_inbox() {
     let roads = Roads::new();
     roads.env.write(
