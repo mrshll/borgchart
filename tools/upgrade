@@ -29,10 +29,13 @@ def say(message: str) -> None:
 
 
 def run(
-    *args: str, timeout: float | None = None, capture_stderr: bool = True
+    *args: str,
+    timeout: float | None = None,
+    capture_stderr: bool = True,
+    binary: str = BRG,
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [BRG, *args],
+        [binary, *args],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE if capture_stderr else None,
         text=True,
@@ -195,8 +198,23 @@ def reconcile(tree: str, *, verify: bool) -> bool:
     return True
 
 
-def rollout(dry_run: bool) -> int:
-    if not dry_run and not make("install"):
+def rollout(dry_run: bool, member: bool) -> int:
+    install = ("install",)
+    if member:
+        if not dry_run and not make("build"):
+            say("summary: build failed; nothing was installed or upped")
+            return 1
+        # The installed brg may predate this permission. Check with the
+        # build being installed, or use the installed binary for a preview.
+        checked = run("up", "--check-caller", binary=BRG if dry_run else BRG_BUILT)
+        if checked.returncode:
+            raise RuntimeError(
+                checked.stderr.strip()
+                or checked.stdout.strip()
+                or "caller check failed"
+            )
+        install = ("-o", "build", "install")
+    if not dry_run and not make(*install):
         say("summary: install failed; no trees were upped")
         return 1
     members, _ = running_members(data(run("status", "--json")))
@@ -332,9 +350,16 @@ def upgrade(dry_run: bool) -> int:
 
 
 def main(command: str) -> int:
-    if any(
+    member = any(
         os.environ.get(f"BORGCHART_{key}")
         for key in ("TEAM", "MEMBER", "INCARNATION", "ROLE", "NOTES", "PARENT")
+    )
+    if member and (
+        command != "up"
+        or not all(
+            os.environ.get(f"BORGCHART_{key}")
+            for key in ("TEAM", "MEMBER", "INCARNATION")
+        )
     ):
         raise RuntimeError(
             f"run make {command} from your own shell, outside any member"
@@ -343,7 +368,7 @@ def main(command: str) -> int:
     dry_run = os.environ.get("DRY_RUN") == "1" or bool(
         flags and not flags[0].startswith("--") and any(c in flags[0] for c in "ntq")
     )
-    return rollout(dry_run) if command == "up" else upgrade(dry_run)
+    return rollout(dry_run, member) if command == "up" else upgrade(dry_run)
 
 
 if __name__ == "__main__":

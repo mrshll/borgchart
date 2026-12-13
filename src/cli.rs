@@ -155,12 +155,19 @@ enum Command {
     /// fill a role to max. A full start leaves stopped scheduled run members
     /// for the timer to clean up. A worktree it adds for a new member is
     /// named after the tree. With a bus, a member caller may manage only
-    /// its subtree, using its latest running start. Members that start use
-    /// current files and configuration.
+    /// its subtree, using its latest running start. A current root lead can
+    /// also use plain `up <team>` on a running top-level team. That applies
+    /// changes to its running child teams and skips saved stop snapshots.
+    /// If a plugin change would close a team's last live window, ask the
+    /// owner to run `brg up <team>`.
+    /// Members that start use current files and configuration.
     Up {
-        /// `<team>` or `<team>/<child-team>`.
-        #[arg(add = crate::complete::instances())]
-        target: String,
+        /// `<team>` or `<team>/<child-team>`. Required unless using `--check-caller`.
+        #[arg(add = crate::complete::instances(), required_unless_present = "check_caller")]
+        target: Option<String>,
+        /// Check a member's root lead permission for make up without changing state.
+        #[arg(long, conflicts_with_all = ["target", "template", "resume"])]
+        check_caller: bool,
         /// Point a stopped team at its template folder's new place.
         #[arg(long)]
         template: Option<PathBuf>,
@@ -574,9 +581,15 @@ fn run(cli: Cli, started: std::time::Instant) -> ExitCode {
         }
         Command::Up {
             target,
+            check_caller,
             template,
             resume,
         } => {
+            if check_caller {
+                or_fail!(runtime::check_rollout_caller());
+                return ExitCode::SUCCESS;
+            }
+            let target = target.expect("clap requires a target for up");
             let result = match or_fail!(address::resolve(&target)) {
                 (inst, Target::Instance) => runtime::up(inst, template.as_deref(), resume),
                 (inst, Target::Member(m) | Target::Role(m)) => Err(format!(

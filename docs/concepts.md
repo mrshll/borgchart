@@ -76,7 +76,7 @@ under its parent team, independently of where its team template is stored.
 
 To restart a member, run `stop` then `start`. To restart a team, run `stop` then `up`. Members that start use current files and configuration.
 
-**Members.** With a bus, member lifecycle commands require a person or the declared parent's latest running start. A replaced start, a sibling, the member itself or another team's member is refused. Creating a child requires a kept parent member. No-bus teams and whole-team commands keep their existing caller rules.
+**Members.** With a bus, member lifecycle commands require a person or the declared parent's latest running start. A replaced start, a sibling, the member itself or another team's member is refused. Creating a child requires a kept parent member. A current root lead may use plain `brg up <team>` to reconcile any running top-level team and its running children. See [lifecycle permissions](cli.md#runtime).
 
 **A template, a path or a role.** A path starts with `/`, `./`, `../` or `~/`. Any other argument to `create` is a template's name when it has no `/`, and `<team>/<role>` when it has one. So `brg create ./dev-team ~/work/x` runs the folder `./dev-team`, and `brg create templates/dev-team` is refused ("no team `templates`; for a folder, write `./templates/dev-team`").
 

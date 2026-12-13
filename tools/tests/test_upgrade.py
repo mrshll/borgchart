@@ -37,6 +37,10 @@ elif args[:2] == ["secret", "list"]:
     tree = args[2]
     passes = s.get("secret_lists", {}).get(tree, [])
     out = {"registered": [], "missing": passes.pop(0) if passes else []}
+elif args == ["up", "--check-caller"]:
+    for key, value in s["caller"].items():
+        assert os.environ[key] == value
+    code = s.get(f"{name}_caller_code", 0)
 elif args[:2] == ["msg", "send"]:
     s["sent"] = s.get("sent", 0) + 1
     out = {"id": "m" + str(s["sent"])}
@@ -199,6 +203,62 @@ def fake(tmp_path: Path) -> FakeUpgrade:
 
 def test_up_from_inside_a_team_runs_nothing(fake: FakeUpgrade) -> None:
     result = fake.run_up({}, BORGCHART_TEAM="sample-1111")
+    assert result.returncode != 0
+    assert fake.calls() == []
+
+
+ROOT_CALLER = {
+    "BORGCHART_TEAM": "sample-1111",
+    "BORGCHART_MEMBER": "lead-aaaa",
+    "BORGCHART_INCARNATION": "lead-aaaa.0.0",
+}
+
+
+def test_member_rollout_checks_built_binary_before_installing_and_applies_with_installed_binary(
+    fake: FakeUpgrade,
+) -> None:
+    result = fake.run_up({"caller": ROOT_CALLER, "brg_caller_code": 2}, **ROOT_CALLER)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert fake.calls() == [
+        ["make", "-C", str(ROOT), "build"],
+        ["brg-built", "up", "--check-caller"],
+        ["make", "-C", str(ROOT), "-o", "build", "install"],
+        ["brg", "status", "--json"],
+        ["brg", "up", "sample-1111"],
+        ["brg", "up", "sample-1111"],
+    ]
+
+
+def test_refused_member_never_installs_or_ups_a_tree(fake: FakeUpgrade) -> None:
+    result = fake.run_up(
+        {"caller": ROOT_CALLER, "brg-built_caller_code": 1}, **ROOT_CALLER
+    )
+    assert result.returncode != 0
+    assert fake.calls() == [
+        ["make", "-C", str(ROOT), "build"],
+        ["brg-built", "up", "--check-caller"],
+    ]
+
+
+@pytest.mark.parametrize("flags", [(), ("-n",)], ids=["dry-run", "make-n"])
+def test_member_preview_checks_installed_caller_without_building(
+    fake: FakeUpgrade, flags: tuple[str, ...]
+) -> None:
+    result = fake.run_up(
+        {"caller": ROOT_CALLER},
+        *flags,
+        **ROOT_CALLER,
+        **({} if flags else {"DRY_RUN": "1"}),
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert fake.calls() == [
+        ["brg", "up", "--check-caller"],
+        ["brg", "status", "--json"],
+    ]
+
+
+def test_upgrade_from_a_root_lead_refuses_even_when_forced(fake: FakeUpgrade) -> None:
+    result = fake.run({}, **ROOT_CALLER, FORCE="1")
     assert result.returncode != 0
     assert fake.calls() == []
 
