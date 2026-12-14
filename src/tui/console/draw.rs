@@ -621,6 +621,57 @@ mod tests {
     }
 
     #[test]
+    fn incomplete_count_qualifiers_shorten_before_displacing_member_alerts() {
+        let (mut console, mut section) = example();
+        let mut blocked = row(TEAM, "crew-ash", None);
+        blocked.state = "blocked".into();
+        section.rows.push(blocked);
+        console.needs.unavailable.push("roads-west".into());
+        let reviews = console.reviews.items.clone();
+        let mut terminal = Terminal::new(TestBackend::new(60, 24)).unwrap();
+
+        for (limited, cases) in [
+            (
+                true,
+                &[
+                    (60, "  ", "  reviews, inbox partial   ! 2 alerts"),
+                    (64, "  ", "  reviews partial  inbox partial   ! 2 alerts"),
+                    (63, " ", "  reviews partial  inbox partial   ! 2 alerts"),
+                    (62, "  ", "  reviews, inbox partial   ! 2 alerts"),
+                ][..],
+            ),
+            (
+                false,
+                &[
+                    (47, "  ", "  inbox partial   ! 2 alerts"),
+                    (46, " ", "  inbox partial   ! 2 alerts"),
+                    (45, "  ", " partial   ! 2 alerts"),
+                    (40, "  ", " partial   ! 2 alerts"),
+                    (39, " ", " partial   ! 2 alerts"),
+                    (38, "  ", "  inbox partial"),
+                ][..],
+            ),
+        ] {
+            complete_read(&mut console.reviews, reviews.clone(), limited);
+            console.refresh_reviews();
+            for (focus, tree, needs) in [
+                (Pane::Tree, "[Tree]", "Needs you 3"),
+                (Pane::Needs, "Tree", "[Needs you 3]"),
+            ] {
+                console.focus = focus;
+                for &(width, gap, rest) in cases {
+                    terminal.backend_mut().resize(width, 24);
+                    let screen = paint(&mut terminal, |frame| {
+                        console.draw(frame, &section.rows, false, "", false, |_, _, _| {});
+                    });
+                    let header = screen.lines().next().unwrap().trim_end();
+                    assert_eq!(header, format!("{tree}{gap}{needs}{rest}"), "{width} cells");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn owner_views_use_the_full_width_and_keep_the_tree_usable_at_short_height() {
         let (mut console, section) = example();
         let sections = [section];
@@ -690,6 +741,14 @@ mod tests {
         assert_eq!(
             short,
             include_str!("../../../tests/fixtures/status/tree-60x10.txt").trim_end()
+        );
+
+        terminal.backend_mut().resize(60, 5);
+        let minimal = render(&mut terminal, &mut console);
+        let cue = minimal.lines().nth(2).unwrap();
+        assert!(
+            cue.starts_with("── Activity hidden ") && cue.contains("row 1/3"),
+            "{minimal}"
         );
     }
 

@@ -446,7 +446,7 @@ fn a_resize_after_drawing_blocks_y_until_confirmation_is_drawn_again() {
 }
 
 #[test]
-fn a_warning_disarms_a_confirmation_that_no_longer_fits_at_the_same_size() {
+fn a_new_warning_blocks_y_before_repaint_and_disarms_the_clipped_confirmation() {
     let mut console = Console {
         focus: Pane::Needs,
         ..Console::default()
@@ -458,12 +458,24 @@ fn a_warning_disarms_a_confirmation_that_no_longer_fits_at_the_same_size() {
         .map(|height| (60, height))
         .find(|&size| render(&mut console, size, "").contains("y:merge"))
         .expect("the complete confirmation fits at 60×24");
+    let try_y_before_repaint = |console: &mut Console| {
+        let mut requested = false;
+        let input = console.confirm(
+            KeyCode::Char('y').into(),
+            &mut String::new(),
+            || Some(size),
+            |_, _| {
+                requested = true;
+                Err("test merge")
+            },
+        );
+        assert!(!requested, "y requested a merge after the warning changed");
+        assert!(matches!(input, Input::Handled));
+        assert!(matches!(console.modal, Some(Modal::Merge(_))));
+    };
 
     console.displayed -= Duration::from_secs(12);
-    let Some(Modal::Merge(confirmation)) = &console.modal else {
-        panic!("expected merge confirmation");
-    };
-    assert!(!confirmation.accepts_at(Some(size), true));
+    try_y_before_repaint(&mut console);
     let stale = render(&mut console, size, "");
     assert!(
         stale.contains("s old")
@@ -478,6 +490,7 @@ fn a_warning_disarms_a_confirmation_that_no_longer_fits_at_the_same_size() {
     let mut unavailable = local::Local::default();
     unavailable.needs.unavailable.push("roads-west".into());
     console.apply(unavailable);
+    try_y_before_repaint(&mut console);
     let partial = render(&mut console, size, "");
     assert!(
         partial.contains("! inbox unavailable: roads-west"),

@@ -28,19 +28,36 @@ impl Console {
         let warnings = self.count_qualifiers();
         let mut number = format!(" {count}");
         let close = if self.focus == Pane::Needs { "]" } else { "" };
+        let groups =
+            summary_band_parts_with_label(
+                rows,
+                |count| if count == 1 { "alert" } else { "alerts" },
+            );
+        let leading_gap = "   ";
+        let alert_width = groups
+            .first()
+            .filter(|(_, tone)| !warnings[0].is_empty() && *tone == Tone::Alert)
+            .map_or(0, |(text, _)| {
+                Span::raw(leading_gap).width() + Span::raw(text).width()
+            });
+        let views_width = Span::raw("[Tree]Needs you").width();
+        let number_width = Span::raw(&number).width();
         let fit_space = |suffix_width| {
-            let views_width = "[Tree]Needs you".len();
             ["  ", " "]
                 .into_iter()
-                .find(|gap| views_width + gap.len() + suffix_width <= width)
+                .find(|gap| views_width + Span::raw(*gap).width() + suffix_width <= width)
         };
-        let fitted = warnings
-            .iter()
-            .find_map(|&warning| fit_space(number.len() + warning.len()).map(|gap| (gap, warning)));
+        let fit_qualifier = |reserve| {
+            warnings.iter().find_map(|&warning| {
+                fit_space(number_width + Span::raw(warning).width() + reserve)
+                    .map(|gap| (gap, warning))
+            })
+        };
+        let fitted = fit_qualifier(alert_width).or_else(|| fit_qualifier(0));
         let (gap, warning) = if let Some(fitted) = fitted {
             fitted
         } else if !warnings[0].is_empty()
-            && let Some(gap) = fit_space(number.len() + 1)
+            && let Some(gap) = fit_space(number_width + 1)
         {
             number.push('?');
             (gap, "")
@@ -93,13 +110,9 @@ impl Console {
             Span::styled(close, needs_style),
             Span::styled(warning, bold),
         ]);
-        for (index, (text, tone)) in
-            summary_band_parts_with_label(rows, |count| if count == 1 { "alert" } else { "alerts" })
-                .into_iter()
-                .enumerate()
-        {
-            let gap = if index == 0 { "   " } else { "  " };
-            if line.width() + gap.len() + Span::raw(&text).width() > width {
+        for (index, (text, tone)) in groups.into_iter().enumerate() {
+            let gap = if index == 0 { leading_gap } else { "  " };
+            if line.width() + Span::raw(gap).width() + Span::raw(&text).width() > width {
                 break;
             }
             line.push_span(Span::raw(gap));

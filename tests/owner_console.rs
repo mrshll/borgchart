@@ -1264,10 +1264,35 @@ fn named_child_tree_keeps_its_descendants_and_attaches_with_the_cross_tree_inbox
         "120",
         "36",
     );
-    let initial = screen.wait("Survey the west pier?");
-    assert!(initial.starts_with("[Tree]"), "{initial}");
+    let request = "Survey the west pier?";
+    let initial = screen.wait_for("Tree with the west request in Activity", |text| {
+        text.starts_with("[Tree]")
+            && text
+                .lines()
+                .rev()
+                .nth(1)
+                .is_some_and(|line| line.starts_with("enter:attach/expand"))
+            && text
+                .split_once("\n── Activity · UTC ")
+                .is_some_and(|(_, activity)| activity.contains(request))
+    });
+    let west_needs_ready = |text: &str| {
+        needs_list_bottom(text, 120, 36).is_some()
+            && text
+                .lines()
+                .rev()
+                .nth(1)
+                .is_some_and(|row| row.contains("e:done"))
+            && refresh::needs_rows(text).any(|row| row.starts_with('>') && row.contains(request))
+    };
+    // A capture can see the new header before the old Activity is overwritten.
+    let (_, old_body) = initial.split_once('\n').unwrap();
+    let header_only = format!("Tree  [Needs you 1]\n{old_body}");
+    assert!(header_only.contains(request));
+    assert!(!west_needs_ready(&header_only), "{header_only}");
+
     screen.keys(&["Tab"]);
-    assert!(screen.wait("[Needs you ").contains("Survey the west pier?"));
+    screen.wait_for("complete Needs with the west request", west_needs_ready);
     screen.keys(&["BTab"]);
     let visible = screen.wait_for("complete Tree scoped to the child", |text| {
         text.starts_with("[Tree]")

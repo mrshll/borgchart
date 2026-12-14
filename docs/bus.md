@@ -191,8 +191,8 @@ Every item takes two lines and the selected item has a `>` marker. Message
 previews join lines with spaces and omit an initial `NEED:`. A pull request
 shows its repository and number above its title, and a blocked member shows
 its address above the prompt kind. `…+N` marks omitted wrapped lines. When
-some items are off screen, the list pane's bottom border shows the visible range
-and total.
+some items are off screen, the rule below the list shows the visible range and
+total.
 Items use plain text. Section headings are bold, and the Blocked heading
 uses the alert colour when colour is enabled.
 A named team limits only Tree. The selected need's full detail appears to

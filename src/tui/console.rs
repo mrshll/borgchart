@@ -323,7 +323,12 @@ impl Console {
             return Input::Handled;
         }
         if matches!(self.modal, Some(Modal::Merge(..))) {
-            return self.confirm(key, notice);
+            return self.confirm(
+                key,
+                notice,
+                || crossterm::terminal::size().ok(),
+                Review::merge,
+            );
         }
         if let Some(movement) = Movement::from_key(key) {
             if self.focus == Pane::Tree {
@@ -378,7 +383,13 @@ impl Console {
         Input::Handled
     }
 
-    fn confirm(&mut self, key: KeyEvent, notice: &mut String) -> Input {
+    fn confirm(
+        &mut self,
+        key: KeyEvent,
+        notice: &mut String,
+        terminal_size: impl FnOnce() -> Option<(u16, u16)>,
+        merge: impl FnOnce(&Review, ReviewMergeMethod) -> Result<String, &'static str>,
+    ) -> Input {
         if !key.modifiers.is_empty() {
             return Input::Handled;
         }
@@ -393,11 +404,11 @@ impl Console {
                 };
                 let warning =
                     self.stale_age(Instant::now()).is_some() || !self.needs.unavailable.is_empty();
-                if !confirmation.accepts_at(crossterm::terminal::size().ok(), warning) {
+                if !confirmation.accepts_at(terminal_size(), warning) {
                     self.modal = Some(Modal::Merge(confirmation));
                     return Input::Handled;
                 }
-                match confirmation.review.merge(confirmation.method) {
+                match merge(&confirmation.review, confirmation.method) {
                     Ok(outcome) => {
                         *notice = outcome;
                         self.reviews.merged(&confirmation.review.target);
