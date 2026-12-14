@@ -200,8 +200,10 @@ the right of the list at 120 columns or more and below it at narrower widths.
 Press J or K to scroll long details down or up one line. Esc returns from
 Tree to the selected need and clears feedback. Esc in Needs you selects the
 first need. Press e to acknowledge the selected message and remove it from
-Needs you. Press R to compose a reply to its author or t to attach to a
-blocked member. Enter sends a reply and Esc cancels it. Detach with the tmux
+Needs you. Press R to compose a reply to its author. The original message
+replaces the list and the draft replaces the detail. Use Page Up and Page
+Down to scroll the original while typing. Enter sends a nonblank reply and
+Esc cancels it. Press t to attach to a blocked member. Detach with the tmux
 prefix, then d. Press r to reread local status in the background. GitHub keeps
 its own refresh interval.
 

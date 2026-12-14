@@ -242,12 +242,12 @@ fn publish(console: &mut Console, items: Vec<Review>, limited: bool) {
 }
 
 fn show_confirmation(console: &mut Console, review: &Review) {
-    console.modal = Some(Modal::Merge(Confirmation {
+    console.confirmation = Some(Confirmation {
         review: Box::new(review.clone()),
         method: ReviewMergeMethod::default(),
         drawn_at: None,
         stale: false,
-    }));
+    });
 }
 
 fn first_detail_line<'a>(frame: &'a str, title: &str) -> &'a str {
@@ -320,6 +320,130 @@ fn detail_scroll_survives_a_local_reorder_and_resets_for_a_replacement_at_the_sa
         "roads-east m2 · 2026-01-01T12:00:20Z",
         "{replacement}"
     );
+}
+
+#[test]
+fn reply_keeps_the_captured_body_and_recovers_the_original_selection_after_a_partial_read() {
+    let mut console = Console::default();
+    let mut notice = String::new();
+    let size = (60, 24);
+    let original = message(
+        "roads-east",
+        1,
+        20,
+        &format!("Inspect the deck\n{}", "Check each panel\n".repeat(20)),
+    );
+    let newer = message("roads-west", 1, 25, "Survey the ramp");
+    apply_messages(&mut console, [original.clone()]);
+    console.key(KeyCode::Tab.into(), &mut notice, || {});
+    render(&mut console, size, "");
+    console.key(KeyCode::Char('J').into(), &mut notice, || {});
+    console.key(KeyCode::Char('R').into(), &mut notice, || {});
+    console.paste("Check the deck first", &mut notice);
+
+    apply_messages(&mut console, [newer.clone()]);
+    let missing = render(&mut console, size, "");
+    assert!(
+        missing
+            .lines()
+            .any(|line| line.starts_with("Inspect the deck"))
+            && missing.contains("Check the deck first▏"),
+        "{missing}"
+    );
+    assert!(!missing.contains("Survey the ramp"), "{missing}");
+    apply_messages(&mut console, [newer, original]);
+    console.key(KeyCode::Esc.into(), &mut notice, || {});
+    let restored = render(&mut console, size, "");
+    assert!(
+        selected_row(&restored).contains("Inspect the deck"),
+        "{restored}"
+    );
+    assert_eq!(
+        first_detail_line(&restored, "── Message"),
+        "From roads-east/lead-owl"
+    );
+}
+
+#[test]
+fn reply_paging_advances_with_one_body_row_and_clamps_after_a_warning_and_resize() {
+    let mut console = Console::default();
+    let mut notice = String::new();
+    let body = (0..12)
+        .map(|i| format!("Panel {i:02}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    apply_messages(&mut console, [message("roads-east", 1, 20, &body)]);
+    let start = (60, 24);
+    console.key(KeyCode::Tab.into(), &mut notice, || {});
+    render(&mut console, start, "");
+    console.key(KeyCode::Char('R').into(), &mut notice, || {});
+    console.paste("Draft\r\n\r\nFinish here", &mut notice);
+
+    let tiny = render(&mut console, (60, 3), "");
+    assert!(tiny.contains("Finish here▏"), "{tiny}");
+    let tiny_split = render(&mut console, (60, 4), "");
+    assert!(
+        tiny_split.lines().nth(1).unwrap().starts_with("Panel 00"),
+        "{tiny_split}"
+    );
+    assert!(tiny_split.contains("Finish here▏"), "{tiny_split}");
+    console.key(
+        KeyEvent::new(KeyCode::PageDown, KeyModifiers::SHIFT),
+        &mut notice,
+        || {},
+    );
+    assert_eq!(render(&mut console, (60, 4), ""), tiny_split);
+    console.key(KeyCode::PageDown.into(), &mut notice, || {});
+    let next = render(&mut console, (60, 4), "");
+    assert!(
+        next.lines().nth(1).unwrap().starts_with("Panel 01"),
+        "{next}"
+    );
+    assert!(next.contains("Finish here▏"), "{next}");
+
+    console.displayed = Instant::now() - STALE_AFTER;
+    let warned = render(&mut console, (120, 5), "");
+    assert!(warned.lines().nth(1).unwrap().starts_with('!'), "{warned}");
+    assert!(
+        warned.lines().nth(2).unwrap().starts_with("Panel 01"),
+        "{warned}"
+    );
+    for _ in 0..14 {
+        console.key(KeyCode::PageDown.into(), &mut notice, || {});
+    }
+    let bottom = render(&mut console, (120, 5), "");
+    assert!(
+        bottom.lines().nth(2).unwrap().starts_with("Panel 11"),
+        "{bottom}"
+    );
+    console.displayed = Instant::now();
+    let unwarned = render(&mut console, (120, 5), "");
+    assert!(
+        unwarned.lines().nth(1).unwrap().starts_with("Panel 10"),
+        "{unwarned}"
+    );
+    let enlarged = render(&mut console, (200, 30), "");
+    assert!(
+        enlarged.lines().nth(1).unwrap().starts_with("Panel 00"),
+        "{enlarged}"
+    );
+    assert!(
+        enlarged.contains("Panel 11") && enlarged.contains("Finish here▏"),
+        "{enlarged}"
+    );
+    let shrunk = render(&mut console, (60, 4), "");
+    assert!(
+        shrunk.lines().nth(1).unwrap().starts_with("Panel 00"),
+        "{shrunk}"
+    );
+    assert!(matches!(
+        console.key(
+            KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+            &mut notice,
+            || {}
+        ),
+        Input::Quit
+    ));
 }
 
 #[test]
@@ -397,6 +521,8 @@ fn tiny_needs_panes_keep_an_unrenderable_selection_inert() {
         console.key(KeyCode::Char('e').into(), &mut notice, || {
             panic!("hidden message acknowledged")
         });
+        console.key(KeyCode::Char('R').into(), &mut notice, || {});
+        assert_eq!(render(&mut console, size, ""), frame);
     }
     let visible_again = render(&mut console, (60, 24), "");
     assert!(
@@ -427,7 +553,7 @@ fn a_resize_after_drawing_blocks_y_until_confirmation_is_drawn_again() {
     let narrow = (60, 24);
     show_confirmation(&mut console, &review);
     render(&mut console, wide, "");
-    let Some(Modal::Merge(confirmation)) = &console.modal else {
+    let Some(confirmation) = &console.confirmation else {
         panic!("expected merge confirmation");
     };
     assert!(confirmation.accepts_at(Some(wide), false));
@@ -435,7 +561,7 @@ fn a_resize_after_drawing_blocks_y_until_confirmation_is_drawn_again() {
     assert!(!confirmation.accepts_at(None, false));
 
     render(&mut console, narrow, "");
-    let Some(Modal::Merge(confirmation)) = &console.modal else {
+    let Some(confirmation) = &console.confirmation else {
         panic!("expected merge confirmation after resize");
     };
     assert!(confirmation.accepts_at(Some(narrow), false));
@@ -474,7 +600,7 @@ fn a_new_warning_blocks_y_before_repaint_and_disarms_the_clipped_confirmation() 
         );
         assert!(!requested, "y requested a merge after the warning changed");
         assert!(matches!(input, Input::Handled));
-        assert!(matches!(console.modal, Some(Modal::Merge(_))));
+        assert!(console.confirmation.is_some());
     };
 
     console.displayed -= Duration::from_secs(12);

@@ -37,7 +37,8 @@ pub(super) struct Console {
     needs_view: Viewport,
     detail_scroll: usize,
     detail_limit: usize,
-    modal: Option<Modal>,
+    reply: Option<Reply>,
+    confirmation: Option<Confirmation>,
     pub(super) refreshed: SystemTime,
     displayed: Instant,
     pub(super) empty_note: Option<String>,
@@ -49,9 +50,13 @@ enum Pane {
     Tree,
 }
 
-enum Modal {
-    Reply(Message, String),
-    Merge(Confirmation),
+struct Reply {
+    message: Message,
+    draft: String,
+    detail_scroll: usize,
+    body_scroll: usize,
+    body_limit: usize,
+    body_height: usize,
 }
 
 struct Confirmation {
@@ -147,7 +152,8 @@ impl Default for Console {
             needs_view: Viewport::default(),
             detail_scroll: 0,
             detail_limit: 0,
-            modal: None,
+            reply: None,
+            confirmation: None,
             refreshed: SystemTime::now(),
             displayed: Instant::now(),
             empty_note: None,
@@ -201,7 +207,7 @@ impl Console {
             .and_then(|selected| self.needs.position(selected));
         self.select_need(index.unwrap_or(self.selected), index.is_some());
 
-        if let Some(Modal::Merge(confirmation)) = &mut self.modal
+        if let Some(confirmation) = &mut self.confirmation
             && !self
                 .reviews
                 .items
@@ -260,7 +266,7 @@ impl Console {
     }
 
     pub(super) fn paste(&mut self, text: &str, notice: &mut String) {
-        if let Some(Modal::Reply(_, draft)) = &mut self.modal {
+        if let Some(Reply { draft, .. }) = &mut self.reply {
             let text = text.replace("\r\n", "\n").replace('\r', "\n");
             if draft.len() + text.len() <= runtime::MAX_SEND_BYTES {
                 draft.push_str(&text);
@@ -281,26 +287,35 @@ impl Console {
         if code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
             return Input::Quit;
         }
-        if let Some(Modal::Reply(message, draft)) = &mut self.modal {
+        if let Some(reply) = &mut self.reply {
             match code {
                 KeyCode::Esc if key.modifiers.is_empty() => {
-                    self.modal = None;
+                    self.finish_reply();
                     notice.clear();
                 }
                 KeyCode::Backspace if key.modifiers.is_empty() => {
-                    draft.pop();
+                    reply.draft.pop();
                     notice.clear();
                 }
-                KeyCode::Enter if key.modifiers.is_empty() && !draft.trim().is_empty() => {
+                KeyCode::PageUp | KeyCode::PageDown if key.modifiers.is_empty() => {
+                    let page = reply.body_height.saturating_sub(1).max(1);
+                    reply.body_scroll = if code == KeyCode::PageUp {
+                        reply.body_scroll.saturating_sub(page)
+                    } else {
+                        (reply.body_scroll + page).min(reply.body_limit)
+                    };
+                    notice.clear();
+                }
+                KeyCode::Enter if key.modifiers.is_empty() && !reply.draft.trim().is_empty() => {
                     before_write();
-                    match message.reply(draft) {
+                    match reply.message.reply(&reply.draft) {
                         Ok(out) => {
                             *notice = out.message;
-                            self.modal = None;
+                            self.finish_reply();
                         }
                         Err(err @ (SendError::Committed { .. } | SendError::Uncertain(_))) => {
                             *notice = err.message().into();
-                            self.modal = None;
+                            self.finish_reply();
                         }
                         Err(err) => *notice = err.message().into(),
                     }
@@ -314,7 +329,7 @@ impl Console {
             return Input::Handled;
         }
         if matches!(code, KeyCode::Tab | KeyCode::BackTab) && unmodified_or_shift(key.modifiers) {
-            self.modal = None;
+            self.confirmation = None;
             match self.focus {
                 Pane::Tree => self.show_needs(),
                 Pane::Needs => self.focus = Pane::Tree,
@@ -322,7 +337,7 @@ impl Console {
             notice.clear();
             return Input::Handled;
         }
-        if matches!(self.modal, Some(Modal::Merge(..))) {
+        if self.confirmation.is_some() {
             return self.confirm(
                 key,
                 notice,
@@ -383,6 +398,15 @@ impl Console {
         Input::Handled
     }
 
+    fn finish_reply(&mut self) {
+        if let Some(reply) = self.reply.take()
+            && let Some(index) = self.needs.position(&Need::Message(reply.message))
+        {
+            self.select_need(index, true);
+            self.detail_scroll = reply.detail_scroll;
+        }
+    }
+
     fn confirm(
         &mut self,
         key: KeyEvent,
@@ -395,17 +419,17 @@ impl Console {
         }
         match key.code {
             KeyCode::Esc | KeyCode::Char('n' | 'q') => {
-                self.modal = None;
+                self.confirmation = None;
                 *notice = "Merge cancelled".into();
             }
             KeyCode::Char('y') => {
-                let Some(Modal::Merge(confirmation)) = self.modal.take() else {
+                let Some(confirmation) = self.confirmation.take() else {
                     return Input::Handled;
                 };
                 let warning =
                     self.stale_age(Instant::now()).is_some() || !self.needs.unavailable.is_empty();
                 if !confirmation.accepts_at(terminal_size(), warning) {
-                    self.modal = Some(Modal::Merge(confirmation));
+                    self.confirmation = Some(confirmation);
                     return Input::Handled;
                 }
                 match merge(&confirmation.review, confirmation.method) {
@@ -450,7 +474,14 @@ impl Console {
                 return Input::Refresh;
             }
             (Some(Need::Message(m)), KeyCode::Char('R')) => {
-                self.modal = Some(Modal::Reply(m.clone(), String::new()));
+                self.reply = Some(Reply {
+                    message: m.clone(),
+                    draft: String::new(),
+                    detail_scroll: self.detail_scroll,
+                    body_scroll: 0,
+                    body_limit: 0,
+                    body_height: 0,
+                });
                 notice.clear();
             }
             (Some(Need::Blocked(b)), KeyCode::Char('t')) => {
@@ -470,12 +501,12 @@ impl Console {
                         *notice = "PR changed. Reopen it from Needs you".into();
                         return Input::Handled;
                     }
-                    self.modal = Some(Modal::Merge(Confirmation {
+                    self.confirmation = Some(Confirmation {
                         review: review.clone(),
                         method,
                         drawn_at: None,
                         stale: false,
-                    }));
+                    });
                     notice.clear();
                 }
                 Err(error) => *notice = error.into(),

@@ -11,11 +11,13 @@ use ratatui::widgets::{Clear, Paragraph};
 use crate::runtime;
 use crate::tree::Tone;
 
-use super::{Confirmation, Console, Modal, Need, Pane};
+use super::{Confirmation, Console, Need, Pane, Reply};
 use crate::tui::{TreePane, activity::label, draw_footer, fold_action, safe_chars, tone_style};
 
 const MIN_TREE_HEIGHT: u16 = 8;
 const MIN_ACTIVITY_HEIGHT: u16 = 5;
+const NEEDS_SPLIT_WIDTH: u16 = 120;
+const DETAIL_MEASURE: usize = 90;
 
 impl Console {
     pub(in crate::tui) fn draw(
@@ -43,10 +45,13 @@ impl Console {
             band,
         );
         let mut enter = None;
-        match (&mut self.modal, self.focus) {
-            (Some(modal), _) => draw_modal(frame, body, modal, has_warning, colour),
-            (None, Pane::Needs) => self.draw_needs_panes(frame, body, colour, stale_age.is_some()),
-            (None, Pane::Tree) => {
+        match (&mut self.reply, &mut self.confirmation, self.focus) {
+            (Some(reply), _, _) => draw_reply(frame, body, reply, colour),
+            (_, Some(confirmation), _) => {
+                draw_confirmation(frame, body, confirmation, has_warning, colour);
+            }
+            (_, _, Pane::Needs) => self.draw_needs_panes(frame, body, colour, stale_age.is_some()),
+            (_, _, Pane::Tree) => {
                 let show_activity = body.height >= MIN_TREE_HEIGHT + MIN_ACTIVITY_HEIGHT;
                 let activity_height = if show_activity {
                     (body.height / 3).max(MIN_ACTIVITY_HEIGHT)
@@ -74,9 +79,9 @@ impl Console {
             draw_footer(frame, footer, notice, [], colour);
             return;
         }
-        match &self.modal {
-            Some(Modal::Reply(_, draft)) => {
-                let send = (!draft.trim().is_empty()).then_some(("enter", "send"));
+        match (&self.reply, &self.confirmation, self.focus) {
+            (Some(reply), _, _) => {
+                let send = (!reply.draft.trim().is_empty()).then_some(("enter", "send"));
                 draw_footer(
                     frame,
                     footer,
@@ -85,7 +90,7 @@ impl Console {
                     colour,
                 );
             }
-            Some(Modal::Merge(confirmation)) => {
+            (_, Some(confirmation), _) => {
                 let status = if confirmation.stale {
                     "PR changed"
                 } else if confirmation.drawn_at.is_none() {
@@ -114,7 +119,7 @@ impl Console {
                     colour,
                 );
             }
-            None if self.focus == Pane::Tree => draw_footer(
+            (_, _, Pane::Tree) => draw_footer(
                 frame,
                 footer,
                 "",
@@ -126,7 +131,7 @@ impl Console {
                 ]),
                 colour,
             ),
-            None => draw_footer(
+            (_, _, Pane::Needs) => draw_footer(
                 frame,
                 footer,
                 "",
@@ -148,7 +153,7 @@ impl Console {
     }
 
     fn draw_needs_panes(&mut self, frame: &mut Frame, area: Rect, colour: bool, stale: bool) {
-        let side_by_side = area.width >= 120;
+        let side_by_side = area.width >= NEEDS_SPLIT_WIDTH;
         let [list, detail] = needs_panes(area);
         let [list_rule, list] = split_bottom(list);
         self.draw_needs(frame, list, colour, stale);
@@ -165,18 +170,7 @@ impl Console {
         let detail = if side_by_side {
             let [detail_rule, detail] = split_bottom(detail);
             draw_rule(frame, detail_rule, title, None, colour);
-            let separator = Rect::new(list.right(), list.y, 1, list.height);
-            let rule_style = tone_style(Tone::Faded, colour);
-            for y in separator.y..separator.bottom() {
-                frame
-                    .buffer_mut()
-                    .set_string(separator.x, y, "│", rule_style);
-            }
-            if !list_rule.is_empty() {
-                frame
-                    .buffer_mut()
-                    .set_string(separator.x, list_rule.y, "┴", rule_style);
-            }
+            draw_separator(frame, list, list_rule, colour);
             detail
         } else {
             detail
@@ -193,7 +187,7 @@ impl Console {
             return;
         }
         let text = detail(need);
-        let lines = wrap(&text, usize::from(area.width).min(90));
+        let lines = wrap(&text, usize::from(area.width).min(DETAIL_MEASURE));
         self.detail_limit = lines.len().saturating_sub(usize::from(area.height));
         self.detail_scroll = self.detail_scroll.min(self.detail_limit);
         draw_lines(frame, area, lines, self.detail_scroll);
@@ -201,7 +195,7 @@ impl Console {
 }
 
 fn needs_panes(area: Rect) -> [Rect; 2] {
-    if area.width >= 120 {
+    if area.width >= NEEDS_SPLIT_WIDTH {
         let list = Rect {
             width: area.width.div_ceil(2) - 1,
             ..area
@@ -244,6 +238,17 @@ fn split_bottom(area: Rect) -> [Rect; 2] {
         Rect::new(area.x, area.y + height, area.width, area.height - height),
         Rect { height, ..area },
     ]
+}
+
+fn draw_separator(frame: &mut Frame, left: Rect, rule: Rect, colour: bool) {
+    let style = tone_style(Tone::Faded, colour);
+    let x = left.right();
+    for y in left.y..left.bottom() {
+        frame.buffer_mut().set_string(x, y, "│", style);
+    }
+    if !rule.is_empty() {
+        frame.buffer_mut().set_string(x, rule.y, "┴", style);
+    }
 }
 
 pub(in crate::tui) fn rule_position_width(width: u16, title: &str) -> usize {
@@ -339,28 +344,62 @@ fn detail(need: &Need) -> String {
     }
 }
 
-fn draw_modal(frame: &mut Frame, area: Rect, modal: &mut Modal, warning: bool, colour: bool) {
-    frame.render_widget(Clear, area);
-    let (m, draft) = match modal {
-        Modal::Reply(m, draft) => (m, draft),
-        Modal::Merge(confirmation) => {
-            return draw_confirmation(frame, area, confirmation, warning, colour);
-        }
+fn draw_reply(frame: &mut Frame, area: Rect, reply: &mut Reply, colour: bool) {
+    let side_by_side = area.width >= NEEDS_SPLIT_WIDTH;
+    let [original, draft] = if !side_by_side && area.height == 1 {
+        // The only content row must hold the draft's insertion point.
+        [Rect { height: 0, ..area }, area]
+    } else {
+        needs_panes(area)
     };
-    let [rule, inner] = split_rule(area);
-    draw_rule(frame, rule, "Reply", None, colour);
-    if inner.is_empty() {
-        return;
+    let [message_rule, original] = reply_pane(original);
+    let [draft_rule, draft] = reply_pane(draft);
+    if side_by_side {
+        draw_separator(frame, original, message_rule, colour);
     }
-    let text = format!(
-        "To {} · reply to {}\n\n{}▏",
-        safe(&m.record.from),
-        m.record.id,
-        safe(draft)
+
+    let body = safe(&reply.message.record.body);
+    let lines = wrap(&body, usize::from(original.width).min(DETAIL_MEASURE));
+    reply.body_height = usize::from(original.height);
+    reply.body_limit = lines.len().saturating_sub(reply.body_height.max(1));
+    reply.body_scroll = reply.body_scroll.min(reply.body_limit);
+    let position = (reply.body_limit > 0 && reply.body_height > 0).then(|| {
+        format!(
+            "{}–{} of {}",
+            reply.body_scroll + 1,
+            reply.body_scroll + reply.body_height,
+            lines.len()
+        )
+    });
+    draw_rule(
+        frame,
+        message_rule,
+        "Message",
+        position.as_deref().filter(|position| {
+            Span::raw(*position).width() <= rule_position_width(message_rule.width, "Message")
+        }),
+        colour,
     );
-    let lines = wrap(&text, usize::from(inner.width));
-    let offset = lines.len().saturating_sub(usize::from(inner.height));
-    draw_lines(frame, inner, lines, offset);
+    draw_lines(frame, original, lines, reply.body_scroll);
+
+    let title = format!(
+        "Reply to {} · To {}",
+        reply.message.record.id,
+        safe(&reply.message.record.from),
+    );
+    draw_rule(frame, draft_rule, &title, None, colour);
+    let text = format!("{}▏", safe(&reply.draft));
+    let lines = wrap(&text, usize::from(draft.width));
+    let offset = lines.len().saturating_sub(usize::from(draft.height));
+    draw_lines(frame, draft, lines, offset);
+}
+
+fn reply_pane(area: Rect) -> [Rect; 2] {
+    if area.height > 1 {
+        split_bottom(area)
+    } else {
+        [Rect { height: 0, ..area }, area]
+    }
 }
 
 fn draw_lines(frame: &mut Frame, inner: Rect, lines: Vec<&str>, offset: usize) {
@@ -380,6 +419,7 @@ fn draw_confirmation(
     warning: bool,
     colour: bool,
 ) {
+    frame.render_widget(Clear, area);
     let [rule, inner] = split_rule(area);
     draw_rule(frame, rule, "Merge pull request?", None, colour);
     let review = &confirmation.review;

@@ -436,7 +436,17 @@ fn explicit_writes_attach_and_quit_cancel_the_pass_before_resolutions() {
     screen.keys(&["R"]);
     screen.wait("To roads-east/lead-owl");
     screen.paste("Keep the pier open");
-    screen.wait("Keep the pier open▏");
+    screen.wait_for(
+        "complete original and draft while the status read is held",
+        |text| {
+            text.lines().any(|row| row.starts_with("Survey the pier?"))
+                && text.contains("Keep the pier open▏")
+                && text
+                    .lines()
+                    .last()
+                    .is_some_and(|row| row.ends_with("enter send  esc cancel"))
+        },
+    );
     gate.arm("before-attach", "capture-pane");
     let send = Instant::now();
     screen.keys(&["Enter"]);

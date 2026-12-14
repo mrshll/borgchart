@@ -71,6 +71,10 @@ The selected item's details appear to the right at 120 columns or more and
 below the list at narrower widths. The rule below the list shows the range
 when some items are off screen.
 Press J and K to scroll long details down and up one line.
+Press R on a message to compose a reply. The original replaces the list and
+the draft replaces the detail. Use Page Up and Page Down to page through the
+original with one line of overlap when space permits. Enter sends a nonblank
+reply and Esc cancels it.
 In Tree, press a to show all rows and a again to fold quiet rows. Enter
 expands a fold or attaches to a member. Detach with the tmux prefix, then d.
 When the Tree exceeds its pane, the Activity rule shows the selected row's

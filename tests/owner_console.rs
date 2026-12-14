@@ -1531,14 +1531,48 @@ fn owner_console_preserves_action_target_over_resize_and_refresh() {
     screen.keys(&["R"]);
     screen.wait("To roads-west/lead-owl");
     roads.env.ok(&["msg", "ack", "--team", &west, &original]);
-    screen.wait("Needs you 2");
+    screen.wait_for(
+        "the captured original stays visible after acknowledgement",
+        |text| {
+            text.contains("Needs you 2")
+                && text.contains("NEED: Close north tunnel?")
+                && text.contains("To roads-west/lead-owl")
+                && text
+                    .lines()
+                    .last()
+                    .is_some_and(|row| row.trim_end() == "esc cancel")
+        },
+    );
     screen.call(&["resize-window", "-x", "120", "-y", "36"]);
-    screen.wait("To roads-west/lead-owl");
     screen.paste("Close after inspection\ny R q o");
-    screen.wait("y R q o▏");
+    screen.wait_for(
+        "wide reply split still bound to the acknowledged message",
+        |text| {
+            text.lines().count() == 36
+                && text
+                    .lines()
+                    .any(|row| row.contains("── Message") && row.contains("┴── Reply"))
+                && text
+                    .lines()
+                    .any(|row| row.starts_with("NEED: Close north tunnel?"))
+                && text.contains("y R q o▏")
+                && text
+                    .lines()
+                    .last()
+                    .is_some_and(|row| row.trim_end() == "enter send  esc cancel")
+        },
+    );
     assert_eq!(roads.env.row(&west, "lead")["unacked"], 0);
     screen.keys(&["Enter"]);
-    screen.wait("m2");
+    screen.wait_for(
+        "reply commits and selection falls back to the remaining message",
+        |text| {
+            needs_ready(text, 120, 36, "committed: m2")
+                && refresh::needs_rows(text)
+                    .any(|row| row.starts_with('>') && row.contains("Survey the east pier?"))
+                && detail_rows(text, "Message").any(|row| row == "Survey the east pier?")
+        },
+    );
     let reply = roads.record(&west, "m2");
     assert_eq!(reply["to"], "roads-west/lead-owl", "{reply}");
     assert_eq!(reply["from"], "external:owner", "{reply}");

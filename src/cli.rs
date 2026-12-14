@@ -312,6 +312,9 @@ enum Command {
         /// to the right at 120 columns or more and below the list at narrower
         /// widths. J/K scrolls the details one line. For the selected item,
         /// y copies via OSC 52, R replies, and t attaches to a blocked member.
+        /// While replying, the original replaces the list and the draft
+        /// replaces the detail. Page Up/Down scrolls the original.
+        /// Enter sends a nonblank reply and Esc cancels it.
         /// The e key marks a message done by acknowledging it
         /// and removes it from Needs you. On a GitHub review, o opens it in
         /// a browser and m opens the merge confirmation when available. There y requests a
