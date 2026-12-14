@@ -10,46 +10,55 @@ fn selected(text: &str) -> &str {
 }
 
 #[test]
-fn selected_message_stays_alongside_the_list_when_the_terminal_crosses_120_columns() {
+fn selected_message_wraps_to_90_cells_or_the_pane_width_across_resizes() {
     let roads = Roads::new();
     let tree = roads.create("east");
     roads.send(
         &tree,
         "lead-owl",
         "external:owner",
-        &format!("NEED: Inspect the pier\n{}", "A".repeat(112)),
+        &format!("NEED: {}\n\nInspect the pier", "橋".repeat(56)),
         &[],
     );
-    let screen = Screen::open(&roads.env, &roads.env.cmd(&["status", "-i"]), "120", "25");
+    let screen = Screen::open(&roads.env, &roads.env.cmd(&["status", "-i"]), "120", "36");
     screen.show_needs();
-    let body_lines = |text: &str| {
-        detail_rows(text, "Message")
-            .filter(|row| row.starts_with('A'))
-            .map(str::len)
-            .collect::<Vec<_>>()
+    let on_message = |text: &str| {
+        selected(text).contains('橋')
+            && detail_rows(text, "Message").any(|row| row == "Inspect the pier")
     };
-    for (width, list_width, measure) in [
-        (120, 60, 58),
-        (119, 119, 110),
-        (121, 61, 58),
-        (240, 120, 110),
+    // Each 橋 occupies two cells in the terminal.
+    for (width, height, list_width, preview_cells, detail_cells) in [
+        (120, "36", 60, 50, 58),
+        (119, "36", 119, 108, 90),
+        (121, "36", 61, 50, 58),
+        (200, "60", 100, 90, 90),
+        (240, "36", 120, 110, 90),
     ] {
-        screen.call(&["resize-window", "-x", &width.to_string(), "-y", "25"]);
+        screen.call(&["resize-window", "-x", &width.to_string(), "-y", height]);
         let frame = screen.wait_for("split with the current message", |text| {
             text.lines().nth(2).is_some_and(|row| {
                 row.chars().count() == width && row.chars().nth(list_width - 1) == Some('╮')
-            }) && text.contains("NEED: Inspect the pier")
-                && body_lines(text).len() == 2
+            }) && on_message(text)
         });
         let message_border = frame
             .lines()
             .position(|line| line.contains("╭ Message"))
             .unwrap();
-        assert_eq!(message_border, if width < 120 { 13 } else { 2 }, "{frame}");
-        assert_eq!(body_lines(&frame), [measure, 112 - measure], "{frame}");
-        let on_message = |text: &str| {
-            selected(text).contains("Inspect the pier") && text.contains("NEED: Inspect the pier")
-        };
+        assert_eq!(message_border, if width < 120 { 18 } else { 2 }, "{frame}");
+        let preview = selected(&frame).matches('橋').count() * 2;
+        assert_eq!(preview, preview_cells, "{width} columns\n{frame}");
+        let rows: Vec<_> = detail_rows(&frame, "Message").collect();
+        let first = rows.iter().position(|row| row.starts_with('橋')).unwrap();
+        assert_eq!(
+            rows[first..first + 4],
+            [
+                &"橋".repeat(detail_cells / 2),
+                &"橋".repeat(56 - detail_cells / 2),
+                "",
+                "Inspect the pier",
+            ],
+            "{width} columns\n{frame}"
+        );
         screen.keys(&["Enter", "Space", "R"]);
         screen.wait("╭ > Reply");
         screen.keys(&["Escape"]);

@@ -187,7 +187,7 @@ impl Console {
         if inner.is_empty() {
             return;
         }
-        let lines = wrap(&text, usize::from(inner.width).min(110));
+        let lines = wrap(&text, usize::from(inner.width).min(90));
         self.detail_limit = lines.len().saturating_sub(usize::from(inner.height));
         self.detail_scroll = self.detail_scroll.min(self.detail_limit);
         draw_lines(frame, inner, lines, self.detail_scroll);
