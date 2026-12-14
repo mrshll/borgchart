@@ -4,7 +4,7 @@ use ratatui::{Terminal, backend::TestBackend};
 
 use super::*;
 use crate::bus::{SCHEMA, record::Record};
-use crate::tui::reviews::tests::{complete_read, disconnect_read, hold_empty_read, review};
+use crate::tui::reviews::tests::{complete_read, disconnect_read, hold_empty_read, queued, review};
 
 fn render(console: &mut Console, (width, height): (u16, u16), notice: &str) -> String {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
@@ -24,20 +24,23 @@ fn render(console: &mut Console, (width, height): (u16, u16), notice: &str) -> S
 }
 
 fn message(tree: &str, seq: u64, second: u64, body: &str) -> Need {
-    Need::Message(Message {
-        tree: tree.into(),
-        record: Record {
-            ack_required: true,
-            schema: SCHEMA,
-            id: format!("m{seq}"),
-            seq,
-            at: format!("2026-01-01T12:00:{second:02}Z"),
-            from: format!("{tree}/lead-owl"),
-            to: "external:owner".into(),
-            reply_to: Vec::new(),
-            body: body.into(),
+    Need::Message(
+        Message {
+            tree: tree.into(),
+            record: Record {
+                ack_required: true,
+                schema: SCHEMA,
+                id: format!("m{seq}"),
+                seq,
+                at: format!("2026-01-01T12:00:{second:02}Z"),
+                from: format!("{tree}/lead-owl"),
+                to: "external:owner".into(),
+                reply_to: Vec::new(),
+                body: body.into(),
+            },
         },
-    })
+        None,
+    )
 }
 
 fn apply_messages(console: &mut Console, items: impl IntoIterator<Item = Need>) {
@@ -257,6 +260,205 @@ fn first_detail_line<'a>(frame: &'a str, title: &str) -> &'a str {
         .nth(1)
         .unwrap()
         .trim_end()
+}
+
+#[test]
+fn tied_requests_pair_once_and_refreshes_keep_the_selected_tree_and_message() {
+    let size = (60, 36);
+    let mut console = Console::default();
+    let mut notice = String::new();
+    let bridge = review("roads/bridges", "Repair west pier");
+    let url = bridge.target.url();
+    let west = message("roads-west", 1, 20, &format!("West drawing {url}"));
+    let east = message("roads-east", 1, 20, &format!("East drawing {url}"));
+    let second_east = message("roads-east", 2, 20, &format!("Second east drawing {url}"));
+    let newer = message(
+        "roads-west",
+        2,
+        30,
+        "Count deck bolts https://git.example.test/roads/bridges/pull/42",
+    );
+    let original = [west.clone(), east, second_east, newer.clone()];
+    apply_messages(&mut console, original.clone());
+    publish(&mut console, vec![bridge.clone()], true);
+    console.key(KeyCode::Tab.into(), &mut notice, || {});
+    render(&mut console, size, "");
+    console.key(KeyCode::Down.into(), &mut notice, || {});
+    let frame = render(&mut console, size, "");
+    assert!(selected_row(&frame).contains("West drawing"), "{frame}");
+    assert!(
+        frame.contains("[Needs you 4]") && frame.contains("Second east drawing"),
+        "{frame}"
+    );
+    assert!(!frame.contains("East drawing"), "{frame}");
+    assert_eq!(
+        frame
+            .lines()
+            .filter(|row| row.contains("\u{f407} roads/bridges #42"))
+            .count(),
+        1,
+        "{frame}"
+    );
+
+    // The readable part of an incomplete local snapshot can still pair, and
+    // m1 in this tree keeps its selection even though the other tree used m1 too.
+    let mut snapshot = local::Local::default();
+    snapshot.needs.items.extend([west.clone(), newer]);
+    snapshot.needs.unavailable.push("roads-east".into());
+    snapshot.needs.sort_local();
+    console.apply(snapshot);
+    let partial = render(&mut console, size, "");
+    assert!(selected_row(&partial).contains("\u{f407}"), "{partial}");
+    assert!(
+        partial.contains("roads-west m1") && partial.contains("inbox unavailable: roads-east"),
+        "{partial}"
+    );
+    assert!(partial.contains("reviews may be missing"), "{partial}");
+
+    disconnect_read(&mut console.reviews);
+    assert!(console.refresh_reviews());
+    let failed = render(&mut console, size, "");
+    assert!(selected_row(&failed).contains("West drawing"), "{failed}");
+    assert!(
+        !failed.contains("m merge") && failed.contains("Retrying"),
+        "{failed}"
+    );
+
+    publish(&mut console, vec![bridge], false);
+    apply_messages(&mut console, original);
+    let recovered = render(&mut console, size, "");
+    assert!(
+        selected_row(&recovered).contains("West drawing"),
+        "{recovered}"
+    );
+    assert!(
+        recovered.contains("[Needs you 4]") && !recovered.contains("partial"),
+        "{recovered}"
+    );
+}
+
+#[test]
+fn a_paired_reply_keeps_its_original_and_draft_when_the_review_disappears() {
+    let size = (60, 24);
+    let mut console = Console::default();
+    let mut notice = String::new();
+    let bridge = review("roads/bridges", "Repair west pier");
+    let panels = (0..20)
+        .map(|i| format!("Deck panel {i:02}\n"))
+        .collect::<String>();
+    let body = format!("Inspect the drawings\n{}\n{panels}", bridge.target.url());
+    let east = message("roads-east", 1, 20, &body);
+    let west = message("roads-west", 1, 30, "Check the footing");
+    apply_messages(&mut console, [east.clone()]);
+    publish(&mut console, vec![bridge.clone()], false);
+    console.key(KeyCode::Tab.into(), &mut notice, || {});
+    let paired = render(&mut console, size, "");
+    assert!(selected_row(&paired).contains("\u{f407}"), "{paired}");
+    console.key(KeyCode::Char('R').into(), &mut notice, || {});
+    console.paste("Proceed with the drawings", &mut notice);
+    render(&mut console, size, "");
+    console.key(KeyCode::PageDown.into(), &mut notice, || {});
+    let draft = render(&mut console, size, "");
+    assert!(
+        draft.contains("Deck panel 09") && !draft.contains("Deck panel 00"),
+        "{draft}"
+    );
+
+    publish(&mut console, vec![], false);
+    apply_messages(&mut console, [west.clone()]);
+    apply_messages(&mut console, [west, east]);
+    let still_editing = render(&mut console, size, "");
+    assert!(
+        still_editing.contains("Reply to m1 · To roads-east/lead-owl"),
+        "{still_editing}"
+    );
+    assert!(
+        still_editing.contains("Deck panel 09") && !still_editing.contains("Deck panel 00"),
+        "{still_editing}"
+    );
+    assert!(
+        still_editing.contains("Proceed with the drawings▏"),
+        "{still_editing}"
+    );
+    console.key(KeyCode::Esc.into(), &mut notice, || {});
+    let original = render(&mut console, size, "");
+    assert!(
+        selected_row(&original).contains("Inspect the drawings"),
+        "{original}"
+    );
+    assert!(
+        original.contains("roads-east m1") && !original.contains("m merge"),
+        "{original}"
+    );
+}
+
+#[test]
+fn a_paired_confirmation_cannot_switch_to_a_new_head_or_a_merge_queue() {
+    let size = (60, 24);
+    let mut console = Console::default();
+    let mut notice = String::new();
+    let original = review("roads/bridges", "Repair west pier");
+    let message = message("roads-east", 1, 20, &original.target.url());
+    apply_messages(&mut console, [message]);
+    publish(&mut console, vec![original.clone()], false);
+    console.key(KeyCode::Tab.into(), &mut notice, || {});
+    let pair = render(&mut console, size, "");
+    assert!(
+        pair.lines()
+            .last()
+            .unwrap()
+            .contains("R reply  o open  y copy  m merge"),
+        "{pair}"
+    );
+    console.key(KeyCode::Char('m').into(), &mut notice, || {});
+    let confirming = render(&mut console, size, "");
+    assert!(
+        confirming.contains(&original.head) && confirming.contains("y merge"),
+        "{confirming}"
+    );
+
+    let mut changed = original.clone();
+    changed.head = "99cd413a699767f1e37719fea9150e31788b8afe".into();
+    publish(&mut console, vec![queued(changed)], false);
+    console.confirm(
+        KeyCode::Char('y').into(),
+        &mut notice,
+        || Some(size),
+        |_, _| panic!("queued key attempted a merge after the paired review changed"),
+    );
+    let stale = render(&mut console, size, "");
+    assert!(
+        stale.contains("PR changed") && !stale.contains("y merge"),
+        "{stale}"
+    );
+    console.key(KeyCode::Char('n').into(), &mut notice, || {});
+    let queued = render(&mut console, size, "");
+    assert!(
+        queued
+            .lines()
+            .last()
+            .unwrap()
+            .contains("R reply  o open  y copy"),
+        "{queued}"
+    );
+    assert!(!queued.contains("m merge"), "{queued}");
+    console.key(KeyCode::Char('m').into(), &mut notice, || {});
+    let refusal = render(&mut console, size, &notice);
+    assert!(
+        refusal.contains("Use GitHub for this PR's merge queue"),
+        "{refusal}"
+    );
+
+    let hidden = render(&mut console, (11, 24), "");
+    assert!(!hidden.contains("e done"), "{hidden}");
+    for key in ['e', 'R'] {
+        notice.clear();
+        console.key(KeyCode::Char(key).into(), &mut notice, || {
+            panic!("hidden message acknowledged")
+        });
+        assert!(notice.is_empty(), "{key}: {notice}");
+        assert_eq!(render(&mut console, (11, 24), ""), hidden, "{key}");
+    }
 }
 
 #[test]

@@ -112,9 +112,13 @@ loading. “Nothing needs you” means all sources are fresh and complete.
 ## Owner console reviews
 
 Needs you includes open, non-draft pull requests directly requesting the
-caller's review, with passing checks or no checks on the current head. Age
-starts at the caller's latest review request. The header's Needs you total
-includes these reviews, and the alerts count tracks member alerts separately.
+caller's review, with passing checks or no checks on the current head.
+A message with one distinct complete pull request URL matching a review
+shares one item with that review in the sending tree. If several messages
+match, the review goes with the newest one. A paired item keeps the
+message's age and counts once in the Needs you total. Standalone reviews
+appear under Reviews and take their age from the latest review request.
+The alerts count tracks member alerts separately.
 
 The console uses `gh` from the caller's PATH and its current login on
 `github.com` or the host specified by `GH_HOST`. It loads reviews in the
@@ -125,12 +129,15 @@ eligibility appear. If the search or any of those pages are truncated,
 the Reviews heading shows a notice that reviews may be missing. A transient
 read failure clears review rows until the next successful read. If `gh` is
 missing or signed out, the heading shows how to restore reviews. The heading
-with its notice stays visible when review rows are off screen or unavailable.
+with its notice stays visible when review rows are off screen, paired or unavailable.
 That standalone heading has no item count.
 Reopen the console after installing or signing in to `gh`.
 
 In Needs you, the selected review's details show its description and check
 state. Press o to open the pull request in a browser or y to copy its link.
+A paired item's details also show the original message and sender. Press
+R to reply to that message or e to mark it done. When a review goes away,
+its message stays in Needs you until it is acknowledged.
 Press m to see the repository, number, title, full head SHA,
 checks and merge method. Once these fields fit on the screen, unmodified y
 rechecks the pull request and submits a merge for that exact head. Press n,

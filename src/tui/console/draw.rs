@@ -330,7 +330,17 @@ type Hint = (&'static str, &'static str);
 
 fn action_hints(need: Option<&Need>) -> &'static [Hint] {
     match need {
-        Some(Need::Message(_)) => &[("e", "done"), ("R", "reply"), ("y", "copy")],
+        Some(Need::Message(_, None)) => &[("e", "done"), ("R", "reply"), ("y", "copy")],
+        Some(Need::Message(_, Some(review))) if review.allows_direct_merge() => &[
+            ("e", "done"),
+            ("R", "reply"),
+            ("o", "open"),
+            ("y", "copy"),
+            ("m", "merge"),
+        ],
+        Some(Need::Message(_, Some(_))) => {
+            &[("e", "done"), ("R", "reply"), ("o", "open"), ("y", "copy")]
+        }
         Some(Need::Blocked(_)) => &[("t", "attach"), ("y", "copy")],
         Some(Need::Review(review)) if review.allows_direct_merge() => {
             &[("o", "open"), ("y", "copy"), ("m", "merge")]
@@ -342,21 +352,23 @@ fn action_hints(need: Option<&Need>) -> &'static [Hint] {
 
 fn detail_title(need: &Need) -> &'static str {
     match need {
-        Need::Message(_) => "Message",
+        Need::Message(_, None) => "Message",
         Need::Blocked(_) => "Blocked member",
-        Need::Review(_) => "Pull request",
+        Need::Message(_, Some(_)) | Need::Review(_) => "Pull request",
     }
 }
 
 fn detail(need: &Need) -> String {
     match need {
-        Need::Message(m) => format!(
-            "{} {} · {}\nFrom {}\n\n{}",
-            m.tree,
-            m.record.id,
-            safe(&m.record.at),
-            safe(&m.record.from),
-            safe(&m.record.body)
+        Need::Message(m, None) => message_detail(m),
+        Need::Message(m, Some(review)) => format!(
+            "{}\n{}\n{}\n\n{}\n\n{}\n\n{}",
+            review.label(),
+            review.title,
+            review.checks(),
+            message_detail(m),
+            review.target.url(),
+            review.body,
         ),
         Need::Blocked(b) => format!(
             "{}/{}\nWaiting at {}\nBlocked since {}\n\n{}",
@@ -374,6 +386,17 @@ fn detail(need: &Need) -> String {
             review.body,
         ),
     }
+}
+
+fn message_detail(message: &super::Message) -> String {
+    format!(
+        "{} {} · {}\nFrom {}\n\n{}",
+        message.tree,
+        message.record.id,
+        safe(&message.record.at),
+        safe(&message.record.from),
+        safe(&message.record.body)
+    )
 }
 
 fn draw_reply(frame: &mut Frame, area: Rect, reply: &mut Reply, colour: bool) {
@@ -612,10 +635,13 @@ mod tests {
             },
         );
         console.needs.items.extend([
-            Need::Message(Message {
-                tree: TEAM.into(),
-                record: owner_request,
-            }),
+            Need::Message(
+                Message {
+                    tree: TEAM.into(),
+                    record: owner_request,
+                },
+                None,
+            ),
             trust,
         ]);
         let mut bridge = review(
@@ -856,7 +882,7 @@ mod tests {
             let at = format_utc(now - Duration::from_secs(hours * 3600));
             let mut record = request((i + 1) as u64, &at, body);
             record.from = format!("{tree}/lead-owl");
-            console.needs.items.push(Need::Message(Message { tree: tree.into(), record }));
+            console.needs.items.push(Need::Message(Message { tree: tree.into(), record }, None));
         }
         console
             .needs
@@ -1082,6 +1108,50 @@ mod tests {
             detail.contains("── Pull request") && detail.contains(&format!("{REPO} #1234")),
             "{detail}"
         );
+    }
+
+    #[test]
+    fn paired_and_standalone_pull_glyphs_use_plain_ink_at_the_same_column() {
+        use ratatui::style::Color;
+
+        let (mut console, _) = example();
+        let bridge = review("roads/bridges", "Repair the pier");
+        let ramp = review("roads/ramps", "Resurface the ramp");
+        let mut record = request(3, "2026-01-01T11:59:00Z", &bridge.target.url());
+        record.from = format!("{TEAM}/lead-owl");
+        console.needs.items.push(Need::Message(
+            Message {
+                tree: TEAM.into(),
+                record,
+            },
+            None,
+        ));
+        console.needs.sort_local();
+        complete_read(&mut console.reviews, vec![bridge, ramp], false);
+        console.refresh_reviews();
+        let mut terminal = Terminal::new(TestBackend::new(120, 36)).unwrap();
+        console.key(KeyCode::Tab.into(), &mut String::new(), || {});
+        paint(&mut terminal, |frame| {
+            console.draw(frame, &[], false, "", false, |_, _, _| None);
+        });
+        console.key(KeyCode::Down.into(), &mut String::new(), || {});
+        for colour in [true, false] {
+            let text = paint(&mut terminal, |frame| {
+                console.draw(frame, &[], false, "", colour, |_, _, _| None);
+            });
+            let buffer = terminal.backend().buffer();
+            for (repo, selected) in [("roads/bridges", true), ("roads/ramps", false)] {
+                let (y, row) = text
+                    .lines()
+                    .enumerate()
+                    .find(|(_, row)| row.contains(&format!("\u{f407} {repo} #42")))
+                    .unwrap_or_else(|| panic!("missing glyph for {repo}: {text}"));
+                assert_eq!(row.starts_with('>'), selected, "{text}");
+                let cell = &buffer[(7, y as u16)];
+                assert_eq!(cell.symbol(), "\u{f407}", "{text}");
+                assert_eq!((cell.fg, cell.bg), (Color::Reset, Color::Reset), "{text}");
+            }
+        }
     }
 
     #[test]

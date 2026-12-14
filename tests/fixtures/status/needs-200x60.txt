@@ -20,9 +20,9 @@ Tree  [Needs you 8]   nothing running
        stop roads-engineering-general/lead-ab12 && brg start roads-engineering-general/lead-ab12   │
                                                                                                    │
  Reviews · 2                                                                                       │
-   2d  example-org/example.org #354                                                                │
+   2d   example-org/example.org #354                                                              │
        December update: new subsets and the extended archive                                       │
-  43d  example-org/example.org #305                                                                │
+  43d   example-org/example.org #305                                                              │
        Draft lab note: latency-adjusted skill for virtual datasets and upstream sources            │
                                                                                                    │
                                                                                                    │

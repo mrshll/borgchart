@@ -298,7 +298,7 @@ fn heading(
 
 fn preview(need: &Need, width: usize) -> [String; 2] {
     match need {
-        Need::Message(m) => {
+        Need::Message(m, None) => {
             let labelled = m.record.body.strip_prefix("NEED:");
             let text = safe(labelled.unwrap_or(&m.record.body))
                 .replace(['\n', '\u{2028}', '\u{2029}'], " ");
@@ -319,7 +319,7 @@ fn preview(need: &Need, width: usize) -> [String; 2] {
             address_label(&format!("{}/{}", b.team, b.member), width),
             capped_line(&wrap(&safe(&b.kind), width), width),
         ],
-        Need::Review(review) => [
+        Need::Message(_, Some(review)) | Need::Review(review) => [
             review_label(&review.target.repo, review.target.number, width),
             capped_line(&wrap(&review.title, width), width),
         ],
@@ -327,12 +327,13 @@ fn preview(need: &Need, width: usize) -> [String; 2] {
 }
 
 fn review_label(repo: &str, number: u64, width: usize) -> String {
+    const MARK: &str = "\u{f407} ";
     let number = format!("#{number}");
-    let repo_width = width.saturating_sub(number.len() + 1);
+    let repo_width = width.saturating_sub(Span::raw(MARK).width() + number.len() + 1);
     if repo_width == 0 {
-        label(&number, width)
+        label(&format!("{MARK}{number}"), width)
     } else {
-        format!("{} {number}", address_label(repo, repo_width))
+        format!("{MARK}{} {number}", address_label(repo, repo_width))
     }
 }
 

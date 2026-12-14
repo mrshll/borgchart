@@ -299,7 +299,9 @@ enum Command {
         /// Interactive status. The outside console opens on Tree with live
         /// Activity below it. Tab and Shift-Tab switch between Tree and
         /// Needs you. The list shows blocked members, owner messages grouped
-        /// by tree, then reviews. Items are newest first within each section.
+        /// by tree, then standalone reviews. A message linking to one
+        /// matching pull request shares its row with the review. Items are
+        /// newest first within each section.
         ///
         /// In the outside console's Needs you and Tree, j/k or arrows
         /// move and g/G go to the ends. Needs you moves by whole items.
@@ -312,12 +314,13 @@ enum Command {
         /// to the right at 120 columns or more and below the list at narrower
         /// widths. J/K scrolls the details one line. For the selected item,
         /// y copies via OSC 52, R replies, and t attaches to a blocked member.
+        /// On a paired item, y copies the review link and R uses the message.
         /// While replying, the original replaces the list and the draft
         /// replaces the detail. Page Up/Down scrolls the original.
         /// Enter sends a nonblank reply and Esc cancels it.
-        /// The e key marks a message done by acknowledging it
-        /// and removes it from Needs you. On a GitHub review, o opens it in
-        /// a browser and m opens the merge confirmation when available. There y requests a
+        /// The e key marks only the message done by acknowledging it.
+        /// On a GitHub review, o opens it in a browser and m opens the merge
+        /// confirmation when available. There y requests a
         /// merge of the shown head, and n, Esc or q cancels. In Needs you and
         /// Tree, r rereads local status in the background. A warning below
         /// the header shows the data's age after four seconds without a

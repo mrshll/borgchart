@@ -200,12 +200,7 @@ impl Console {
         if !self.reviews.refresh() {
             return false;
         }
-        let selected = self.selected().cloned();
-        self.needs.replace_reviews(&self.reviews.items);
-        let index = selected
-            .as_ref()
-            .and_then(|selected| self.needs.position(selected));
-        self.select_need(index.unwrap_or(self.selected), index.is_some());
+        self.rebuild_reviews();
 
         if let Some(confirmation) = &mut self.confirmation
             && !self
@@ -219,6 +214,15 @@ impl Console {
             confirmation.stale = true;
         }
         true
+    }
+
+    fn rebuild_reviews(&mut self) {
+        let selected = self.selected().cloned();
+        self.needs.replace_reviews(&self.reviews.items);
+        let index = selected
+            .as_ref()
+            .and_then(|selected| self.needs.position(selected));
+        self.select_need(index.unwrap_or(self.selected), index.is_some());
     }
 
     fn stale_age(&self, now: Instant) -> Option<u64> {
@@ -255,13 +259,6 @@ impl Console {
         self.needs_view.offset = self.needs_view.offset.min(self.selected);
         if !same_target {
             self.detail_scroll = 0;
-        }
-    }
-
-    fn remove_need(&mut self, index: Option<usize>) {
-        if let Some(index) = index {
-            let next = self.needs.remove(index, self.selected);
-            self.select_need(next, index != self.selected);
         }
     }
 
@@ -402,7 +399,7 @@ impl Console {
 
     fn finish_reply(&mut self) {
         if let Some(reply) = self.reply.take()
-            && let Some(index) = self.needs.position(&Need::Message(reply.message))
+            && let Some(index) = self.needs.message_position(&reply.message)
         {
             self.select_need(index, true);
             self.detail_scroll = reply.detail_scroll;
@@ -438,8 +435,7 @@ impl Console {
                     Ok(outcome) => {
                         *notice = outcome;
                         self.reviews.merged(&confirmation.review.target);
-                        let index = self.needs.position(&Need::Review(confirmation.review));
-                        self.remove_need(index);
+                        self.rebuild_reviews();
                         return Input::Refresh;
                     }
                     Err(error) => *notice = error.into(),
@@ -454,28 +450,32 @@ impl Console {
         match (self.visible_need(), code) {
             (Some(need), KeyCode::Char('y')) => {
                 let result = match need {
-                    Need::Message(m) => copy(&m.record.body),
+                    Need::Message(m, None) => copy(&m.record.body),
                     Need::Blocked(b) => copy(&b.command()),
-                    Need::Review(review) => copy(&review.target.url()),
+                    Need::Message(_, Some(review)) | Need::Review(review) => {
+                        copy(&review.target.url())
+                    }
                 };
                 *notice = match result {
                     Ok(()) => "clipboard copy requested".into(),
                     Err(e) => format!("cannot write clipboard request: {e}"),
                 };
             }
-            (Some(need @ Need::Message(m)), KeyCode::Char('e')) => {
+            (Some(Need::Message(m, _)), KeyCode::Char('e')) => {
                 before_write();
                 match m.ack() {
                     Ok(()) => {
                         *notice = format!("acknowledged {} {}", m.tree, m.record.id);
-                        let index = self.needs.position(need);
-                        self.remove_need(index);
+                        let next = self
+                            .needs
+                            .remove_message(self.selected, &self.reviews.items);
+                        self.select_need(next, false);
                     }
                     Err(e) => *notice = e,
                 }
                 return Input::Refresh;
             }
-            (Some(Need::Message(m)), KeyCode::Char('R')) => {
+            (Some(Need::Message(m, _)), KeyCode::Char('R')) => {
                 self.reply = Some(Reply {
                     message: m.clone(),
                     draft: String::new(),
@@ -489,30 +489,32 @@ impl Console {
             (Some(Need::Blocked(b)), KeyCode::Char('t')) => {
                 return Input::Attach(b.clone());
             }
-            (Some(Need::Review(review)), KeyCode::Char('o')) => {
+            (Some(Need::Review(review) | Need::Message(_, Some(review))), KeyCode::Char('o')) => {
                 *notice = review.open_browser();
             }
-            (Some(Need::Review(review)), KeyCode::Char('m')) => match review.merge_method() {
-                Ok(method) => {
-                    let current = self
-                        .reviews
-                        .items
-                        .iter()
-                        .any(|candidate| review.same_confirmation(candidate));
-                    if !current {
-                        *notice = "PR changed. Reopen it from Needs you".into();
-                        return Input::Handled;
+            (Some(Need::Review(review) | Need::Message(_, Some(review))), KeyCode::Char('m')) => {
+                match review.merge_method() {
+                    Ok(method) => {
+                        let current = self
+                            .reviews
+                            .items
+                            .iter()
+                            .any(|candidate| review.same_confirmation(candidate));
+                        if !current {
+                            *notice = "PR changed. Reopen it from Needs you".into();
+                            return Input::Handled;
+                        }
+                        self.confirmation = Some(Confirmation {
+                            review: review.clone(),
+                            method,
+                            drawn_at: None,
+                            stale: false,
+                        });
+                        notice.clear();
                     }
-                    self.confirmation = Some(Confirmation {
-                        review: review.clone(),
-                        method,
-                        drawn_at: None,
-                        stale: false,
-                    });
-                    notice.clear();
+                    Err(error) => *notice = error.into(),
                 }
-                Err(error) => *notice = error.into(),
-            },
+            }
             _ => {}
         }
         Input::Handled

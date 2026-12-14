@@ -181,7 +181,9 @@ Damage to open work or the records needed to validate it can leave Needs you
 incomplete and delay automatic acknowledgements. A full audit can find damage
 throughout settled history.
 Blocked members come first, followed by one section per tree with owner
-messages and then Reviews. Each item section heading shows its count.
+messages and then standalone Reviews. A message linked to one matching
+pull request can share an item with its review in the message's tree.
+Each item section heading shows its count.
 A standalone Reviews warning has no count when review rows are off screen or
 unavailable. A tree's newest message sets its section's position. Items are
 newest first within a section, with unknown times last. Age starts at message
@@ -189,7 +191,7 @@ publication, the blocked observation, or the latest review request.
 One blank line separates visible item sections.
 Every item takes two lines and the selected item has a `>` marker. Message
 previews join lines with spaces and omit an initial `NEED:`. A pull request
-shows its repository and number above its title, and a blocked member shows
+shows its glyph, repository and number above its title, and a blocked member shows
 its address above the prompt kind. `…+N` marks omitted wrapped lines. When
 some items are off screen, the rule below the list shows the visible range and
 total.
@@ -199,16 +201,18 @@ A named team limits only Tree. The selected need's full detail appears to
 the right of the list at 120 columns or more and below it at narrower widths.
 Press J or K to scroll long details down or up one line. Esc returns from
 Tree to the selected need and clears feedback. Esc in Needs you selects the
-first need. Press e to acknowledge the selected message and remove it from
-Needs you. Press R to compose a reply to its author. The original message
+first need. Press e to acknowledge the selected message. A paired review
+can remain in Needs you after the message is done. Press R to compose a
+reply to the message's author. The original message
 replaces the list and the draft replaces the detail. Use Page Up and Page
 Down to scroll the original while typing. Enter sends a nonblank reply and
 Esc cancels it. Press t to attach to a blocked member. Detach with the tmux
 prefix, then d. Press r to reread local status in the background. GitHub keeps
 its own refresh interval.
 
-Use y to copy the selected need's full message text, attach command or pull
-request link. The terminal must allow OSC 52 clipboard writes.
+Use y to copy a plain message's full text, a blocked member's attach
+command or a review's pull request link. A paired item copies the review
+link. The terminal must allow OSC 52 clipboard writes.
 This works over SSH. If running inside tmux, enable
 `set -s set-clipboard on` and use a terminal with OSC 52 support.
 

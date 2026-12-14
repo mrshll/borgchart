@@ -23,6 +23,11 @@ pub(in crate::tui) fn review(repo: &str, title: &str) -> Review {
     }
 }
 
+pub(in crate::tui) fn queued(mut review: Review) -> Review {
+    review.merge_queue = true;
+    review
+}
+
 fn begin_read(inbox: &mut Inbox) -> SyncSender<Result<github::Page, github::Unavailable>> {
     let (sender, result) = mpsc::sync_channel(1);
     inbox.next = Some(Instant::now() + REFRESH);
