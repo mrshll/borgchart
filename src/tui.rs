@@ -984,7 +984,8 @@ fn draw_tree(
                 .iter()
                 .map(|s| Line::raw(s.as_str()))
                 .collect();
-            let mut style = tone_style(tree::Tone::Alert, colour);
+            // The table has already applied its cell styles across the full row height.
+            let mut style = Style::reset();
             if selected {
                 style = style.add_modifier(Modifier::REVERSED);
             }
@@ -2216,7 +2217,7 @@ mod fold_tests {
     }
 
     #[test]
-    fn a_blocked_dialog_keeps_its_time_and_attach_command_on_wide_and_narrow_screens() {
+    fn blocked_tree_details_stay_plain_while_the_state_and_selection_stand_out() {
         let mut blocked = status("demo", "reviewer", Some("lead"), "member", "blocked");
         blocked.vendor = Some("codex".into());
         blocked.model = Some("example-model".into());
@@ -2234,39 +2235,95 @@ mod fold_tests {
             vec![row("demo", "lead", None), blocked, worker, plugin],
             false,
         );
-        let renders = [(120, 36), (60, 24)].map(|(width, height)| {
-            let rendered = paint(
-                &mut Terminal::new(TestBackend::new(width, height)).unwrap(),
-                |frame| {
-                    draw(
-                        frame,
-                        &section.header,
-                        std::slice::from_ref(&section),
-                        false,
-                        &mut TableState::default().with_selected(Some(1)),
-                        "",
-                        None,
-                        true,
-                        None,
-                        false,
+        for (width, height, expected) in [
+            (
+                120,
+                36,
+                include_str!("../tests/fixtures/status/blocked-120x36.txt"),
+            ),
+            (
+                60,
+                24,
+                include_str!("../tests/fixtures/status/blocked-60x24.txt"),
+            ),
+        ] {
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            for colour in [true, false] {
+                for selected in [true, false] {
+                    let rendered = paint(&mut terminal, |frame| {
+                        draw(
+                            frame,
+                            &section.header,
+                            std::slice::from_ref(&section),
+                            false,
+                            &mut TableState::default().with_selected(selected.then_some(1)),
+                            "",
+                            None,
+                            colour,
+                            None,
+                            false,
+                        );
+                    });
+                    let buffer = terminal.backend().buffer();
+                    let selection = if selected {
+                        Modifier::REVERSED
+                    } else {
+                        Modifier::empty()
+                    };
+                    let alert = tone_style(tree::Tone::Alert, colour)
+                        .fg
+                        .unwrap_or(Color::Reset);
+                    let (y, prefix) = rendered
+                        .lines()
+                        .enumerate()
+                        .find_map(|(y, line)| {
+                            line.split_once("blocked (folder trust)")
+                                .map(|(prefix, _)| (y as u16, prefix))
+                        })
+                        .unwrap();
+                    let mark = prefix.split_once("? reviewer").unwrap().0;
+                    assert_eq!(prefix.starts_with("│>"), selected, "{prefix}");
+                    assert_eq!(buffer[(Span::raw(mark).width() as u16, y)].fg, alert);
+                    let chip = &buffer[(Span::raw(prefix).width() as u16, y)];
+                    assert_eq!(chip.fg, alert, "{prefix}");
+                    assert_eq!(
+                        chip.modifier,
+                        if colour {
+                            Modifier::BOLD | Modifier::REVERSED
+                        } else {
+                            selection
+                        },
+                        "{prefix}"
                     );
-                },
-            );
-            let stripped = rendered
-                .lines()
-                .map(str::trim_end)
-                .collect::<Vec<_>>()
-                .join("\n");
-            println!("{width}x{height}\n{stripped}");
-            stripped
-        });
-        assert_eq!(
-            renders.each_ref().map(String::as_str),
-            [
-                include_str!("../tests/fixtures/status/blocked-120x36.txt").trim_end(),
-                include_str!("../tests/fixtures/status/blocked-60x24.txt").trim_end(),
-            ]
-        );
+                    for detail in [
+                        "waiting at folder trust",
+                        "brg attach",
+                        "blocked since 2026",
+                        "delivery blocked since",
+                    ] {
+                        let (y, prefix) = rendered
+                            .lines()
+                            .enumerate()
+                            .find_map(|(y, line)| {
+                                line.split_once(detail).map(|(prefix, _)| (y, prefix))
+                            })
+                            .unwrap_or_else(|| panic!("missing {detail}: {rendered}"));
+                        let cell = &buffer[(Span::raw(prefix).width() as u16, y as u16)];
+                        assert_eq!(cell.fg, Color::Reset, "{detail}");
+                        assert_eq!(cell.bg, Color::Reset, "{detail}");
+                        assert_eq!(cell.modifier, selection, "{detail}");
+                    }
+                    if colour && selected {
+                        let stripped = rendered
+                            .lines()
+                            .map(str::trim_end)
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        assert_eq!(stripped, expected.trim_end());
+                    }
+                }
+            }
+        }
     }
 
     fn watch_frame(section: &Section, messages: bool, all: bool) -> String {

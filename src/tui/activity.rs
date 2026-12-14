@@ -4,11 +4,11 @@ use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::time::SystemTime;
 
-use ratatui::style::Style;
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::bus::record::{EXTERNAL_PREFIX, Record};
-use crate::bus::store::ACTIVITY_LIMIT;
+use crate::bus::store::{ACTIVITY_LIMIT, TO_OWNER};
 use crate::bus::time::parse_utc;
 use crate::tree::Tone;
 
@@ -31,6 +31,7 @@ struct Traffic {
     from: String,
     to_team: Option<String>,
     to: String,
+    to_owner: bool,
     preview: String,
 }
 
@@ -59,6 +60,7 @@ impl Activity {
             .collect();
         let (from_team, from) = endpoint(&record.from);
         let (to_team, to) = endpoint(&record.to);
+        let to_owner = record.to == TO_OWNER;
         // Peer messages live in the recipient's store. Only outside senders
         // or unqualified addresses need the store's tree as their context.
         // Both the decoded addresses and the registered tree ID are ASCII.
@@ -71,6 +73,7 @@ impl Activity {
                 from: from.into(),
                 to_team: to_team.filter(|other| *other != team).map(str::to_owned),
                 to: to.strip_prefix(EXTERNAL_PREFIX).unwrap_or(to).into(),
+                to_owner,
                 preview,
             },
         );
@@ -99,8 +102,7 @@ impl Activity {
             column_widths(longest, budget, qualified)
         });
         visible
-            .enumerate()
-            .map(|(i, traffic)| traffic.line(width, columns, i == 0, colour))
+            .map(|traffic| traffic.line(width, columns, colour))
             .collect()
     }
 }
@@ -125,15 +127,8 @@ fn column_widths(longest: [usize; 3], budget: usize, qualified: bool) -> [usize;
 }
 
 impl Traffic {
-    fn line(
-        &self,
-        width: usize,
-        columns: Option<[usize; 3]>,
-        newest: bool,
-        colour: bool,
-    ) -> Line<'_> {
+    fn line(&self, width: usize, columns: Option<[usize; 3]>, colour: bool) -> Line<'_> {
         let faded = tone_style(Tone::Faded, colour);
-        let route_style = tone_style(if newest { Tone::Team } else { Tone::Busy }, colour);
         let mut line = Line::default();
         let mut remaining = width;
         if width >= MIN_CLOCK_WIDTH {
@@ -153,20 +148,19 @@ impl Traffic {
             };
             let from = padded(sender, from);
             let to = self.recipient(to);
+            let route_style = if self.to_owner {
+                Style::default().add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+            };
             line.push_span(Span::styled(format!("{team}  {from} → {to}"), route_style));
             line.push_span(Span::raw("  "));
         } else if remaining >= 4 {
             // Keep the team and some text when the complete route won't fit.
-            line.push_span(Span::styled(
-                clipped(&self.team, (remaining - 1) / 2, 0),
-                route_style,
-            ));
+            line.push_span(Span::raw(clipped(&self.team, (remaining - 1) / 2, 0)));
             line.push_span(Span::raw(" "));
         }
-        line.push_span(Span::styled(
-            &self.preview,
-            if newest { Style::default() } else { faded },
-        ));
+        line.push_span(Span::raw(&self.preview));
         // The unwrapped Paragraph clips the preview to the remaining cells.
         line
     }

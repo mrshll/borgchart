@@ -11,7 +11,7 @@ use ratatui::widgets::Paragraph;
 use super::draw::{age, panel, safe, wrap};
 use super::{Console, Movement, Need};
 use crate::tree::Tone;
-use crate::tui::{activity::label, tone_style};
+use crate::tui::{activity::label, needs::Group, tone_style};
 
 const GUTTER: u16 = 7;
 const ITEM_HEIGHT: u16 = 2;
@@ -202,10 +202,11 @@ impl Console {
                     let review_notice = notice.filter(|_| matches!(group[0], Need::Review(_)));
                     frame.render_widget(
                         Paragraph::new(heading(
-                            group[0].group().name(),
+                            group[0].group(),
                             Some(group.len()),
                             review_notice,
                             panel_width,
+                            colour,
                         )),
                         Rect {
                             y,
@@ -217,13 +218,11 @@ impl Console {
                 }
                 for i in first..last {
                     let need = &self.needs.items[i];
-                    let (lines, tone) = preview(need, measure);
-                    let mut style = tone_style(tone, colour);
-                    let mark = if i == self.selected {
-                        style = style.add_modifier(Modifier::REVERSED);
-                        '>'
+                    let lines = preview(need, measure);
+                    let (mark, style) = if i == self.selected {
+                        ('>', Style::default().add_modifier(Modifier::REVERSED))
                     } else {
-                        ' '
+                        (' ', Style::default())
                     };
                     let buffer = frame.buffer_mut();
                     buffer.set_string(
@@ -249,7 +248,7 @@ impl Console {
             start = end;
         }
         if let Some(notice) = notice_only {
-            let mut line = heading("Reviews", None, Some(notice), panel_width);
+            let mut line = heading(Group::Reviews, None, Some(notice), panel_width, colour);
             let cue = Span::raw(" · Enlarge terminal");
             if hidden_items && inner.height == 1 && line.width() + cue.width() <= panel_width {
                 line.spans.push(cue);
@@ -278,14 +277,24 @@ impl Console {
 }
 
 fn heading(
-    name: &str,
+    group: Group<'_>,
     count: Option<usize>,
     notice: Option<&'static str>,
     width: usize,
+    colour: bool,
 ) -> Line<'static> {
     let count = count.map_or_else(String::new, |count| format!(" · {count}"));
-    let name = address_label(name, width.saturating_sub(Span::raw(&count).width() + 1));
-    let title = Span::styled(format!(" {name}{count}"), Modifier::BOLD);
+    let name = address_label(
+        group.name(),
+        width.saturating_sub(Span::raw(&count).width() + 1),
+    );
+    let tone = if group == Group::Blocked {
+        Tone::Alert
+    } else {
+        Tone::Plain
+    };
+    let style = tone_style(tone, colour).add_modifier(Modifier::BOLD);
+    let title = Span::styled(format!(" {name}{count}"), style);
     let Some(notice) = notice else {
         return Line::from(title);
     };
@@ -298,7 +307,7 @@ fn heading(
     Line::from(vec![title, Span::raw(format!(" · {notice}"))])
 }
 
-fn preview(need: &Need, width: usize) -> ([String; 2], Tone) {
+fn preview(need: &Need, width: usize) -> [String; 2] {
     match need {
         Need::Message(m) => {
             let labelled = m.record.body.strip_prefix("NEED:");
@@ -315,22 +324,16 @@ fn preview(need: &Need, width: usize) -> ([String; 2], Tone) {
             } else {
                 String::new()
             };
-            ([lines[0].to_owned(), second], Tone::Plain)
+            [lines[0].to_owned(), second]
         }
-        Need::Blocked(b) => (
-            [
-                address_label(&format!("{}/{}", b.team, b.member), width),
-                capped_line(&wrap(&safe(&b.kind), width), width),
-            ],
-            Tone::Alert,
-        ),
-        Need::Review(review) => (
-            [
-                review_label(&review.target.repo, review.target.number, width),
-                capped_line(&wrap(&review.title, width), width),
-            ],
-            Tone::Team,
-        ),
+        Need::Blocked(b) => [
+            address_label(&format!("{}/{}", b.team, b.member), width),
+            capped_line(&wrap(&safe(&b.kind), width), width),
+        ],
+        Need::Review(review) => [
+            review_label(&review.target.repo, review.target.number, width),
+            capped_line(&wrap(&review.title, width), width),
+        ],
     }
 }
 
