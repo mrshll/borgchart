@@ -1954,35 +1954,64 @@ fn quitting_waits_for_the_confirmed_merge_and_reaps_its_process() {
     gh.search(std::slice::from_ref(&pr));
     gh.exact(&pr);
     env.write("home/reviews/merge-mode", "hold\n");
-    let screen = Screen::open(&env, &gh.command(&["status", "-i"]), "120", "36");
-    screen.call(&["set-option", "remain-on-exit", "on"]);
+    env.write("home/reviews/merge-result", "success\n");
+    let status = gh.command(&["status", "-i"]);
+    // A dead tmux pane can miss final PTY output. Keep the shell alive
+    // after it reports brg's exit status, until the test reads both lines.
+    let mut harness = Command::new("/bin/sh");
+    harness
+        .envs(
+            status
+                .get_envs()
+                .filter_map(|(key, value)| value.map(|value| (key, value))),
+        )
+        .args([
+            "-c",
+            r#"
+/bin/sh -c '
+    printf "%s\n" "$$" > "$HOME/reviews/status-child"
+    exec "$@"
+' status "$@"
+printf 'status exited with %s\n' "$?"
+read -r release
+"#,
+            "status-harness",
+        ])
+        .arg(status.get_program())
+        .args(status.get_args());
+    let screen = Screen::open(&env, &harness, "120", "36");
     screen.show_needs();
     screen.wait("m merge");
     screen.keys(&["m"]);
     screen.wait("y merge");
     screen.keys(&["y"]);
     let writer = gh.pid("merge");
+    let console = gh.pid("status");
     screen.wait("Merging…");
-    screen.keys(&["q"]);
-    screen.wait_for(
-        "terminal restored while waiting for the confirmed operation",
-        |text| !text.contains("Needs you") && !text.contains("Pane is dead"),
-    );
     assert_eq!(
-        screen.call(&["display-message", "-p", "#{pane_dead}"]),
-        "0\n"
+        screen.call(&["display-message", "-p", "#{alternate_on}"]),
+        "1\n"
     );
-    assert!(rustix::process::test_kill_process(writer).is_ok());
-    env.write("home/reviews/merge-release", "success\n");
-    screen.wait("Merged roads/bridges #42");
-    env.wait_for("status process to exit", || {
-        screen.call(&["display-message", "-p", "#{pane_dead}"]) == "1\n"
+    screen.keys(&["q"]);
+    env.wait_for("terminal restored while waiting for the merge", || {
+        screen.call(&["display-message", "-p", "#{alternate_on}"]) == "0\n"
     });
+    assert!(rustix::process::test_kill_process(console).is_ok());
+    assert!(rustix::process::test_kill_process(writer).is_ok());
+    fs::rename(
+        env.path("home/reviews/merge-result"),
+        env.path("home/reviews/merge-release"),
+    )
+    .unwrap();
+    let outcome = screen.wait("status exited with ");
+    assert!(outcome.contains("status exited with 0\n"), "{outcome}");
+    assert!(outcome.contains("Merged roads/bridges #42"), "{outcome}");
     assert_eq!(
         rustix::process::test_kill_process(writer),
         Err(rustix::io::Errno::SRCH)
     );
     assert_eq!(gh.calls("actions").lines().count(), 1);
+    screen.exit_with("Enter");
 }
 
 #[test]
