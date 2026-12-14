@@ -777,6 +777,8 @@ fn draw_tree(
             .get(&runtime::status_key(row))
             .map_or("", String::as_str)
     };
+    // Reserve a separating space and four cells for the longest age, 999+.
+    let state_with_age = |state: &str| Span::raw(state.trim_end()).width() as u16 + 1 + 4;
     let mut blocked_state_width = 0;
     let mut has_inline_detail = false;
     let cells: Vec<[String; 4]> = lines
@@ -808,16 +810,11 @@ fn draw_tree(
                 cols.push(String::new());
             }
             let [vendor, state, detail] = <[String; 3]>::try_from(cols).unwrap_or_default();
+            let state = format!(" {state} ");
             let blocked = r.state == "blocked";
-            let state = if blocked {
-                let age = relative_age(r.blocked_since.as_deref().and_then(parse_utc), refreshed);
-                let label = format!(" {state} {age} ");
-                blocked_state_width =
-                    blocked_state_width.max(Span::raw(label.trim_end()).width() as u16);
-                label
-            } else {
-                format!(" {state} ")
-            };
+            if blocked {
+                blocked_state_width = blocked_state_width.max(state_with_age(&state));
+            }
             has_inline_detail |= !r.plugins.is_empty() || (!blocked && !detail.is_empty());
             [name, state, vendor, detail]
         })
@@ -838,6 +835,9 @@ fn draw_tree(
     let (name_text, vendor_text) = (width(0), width(2));
     let (mut name_width, mut state_width, mut vendor_width) =
         (name_text + 2, width(1) + 2, vendor_text + 2);
+    if blocked_state_width > 0 {
+        state_width = state_width.max(blocked_state_width + 3);
+    }
     let mut detail_min = 10;
     if blocked_state_width > 0 && name_width + state_width + vendor_width + detail_min > budget {
         state_width = state_width.min(budget / 2);
@@ -875,21 +875,33 @@ fn draw_tree(
         .zip(lines)
         .zip(&mut continuations)
         .map(
-            |(([name, state, vendor, mut detail], &(s, r)), continuation)| {
+            |(([name, mut state, vendor, mut detail], &(s, r)), continuation)| {
                 let r = r.map(|r| &sections[s].tree[r]);
                 if let Some(r) = r.filter(|r| r.state == "blocked") {
+                    if state_with_age(&state) <= state_width {
+                        let age =
+                            relative_age(r.blocked_since.as_deref().and_then(parse_utc), refreshed);
+                        state.push_str(&age);
+                        state.push(' ');
+                    }
                     let (prompt, attach) = runtime::block_prompt(r);
-                    let hint = format!("waiting at {prompt}: `{attach}`");
-                    let (before, after) = detail.split_once(&hint).map_or(
-                        (detail.as_str(), ""),
+                    let waiting = format!("waiting at {prompt}");
+                    let hint = format!("{waiting}: `{attach}`");
+                    let (before, waiting, after) = detail.split_once(&hint).map_or(
+                        (detail.as_str(), "", ""),
                         |(before, after)| {
+                            let waiting = match r.rule.as_deref() {
+                                Some("trust-dialog" | "add-dir-dialog") => "",
+                                _ => waiting.as_str(),
+                            };
                             (
                                 before.strip_suffix("; ").unwrap_or(before),
+                                waiting,
                                 after.strip_prefix("; ").unwrap_or(after),
                             )
                         },
                     );
-                    let extra = [before, if selecting { "" } else { &attach }, after];
+                    let extra = [before, waiting, if selecting { "" } else { &attach }, after];
                     let indent = continuation_indent(s, r);
                     let continuation_width = usize::from(inner.width.saturating_sub(indent));
                     for line in extra.into_iter().flat_map(str::lines) {
@@ -2314,14 +2326,18 @@ mod fold_tests {
                     let alert = tone_style(tree::Tone::Alert, colour)
                         .fg
                         .unwrap_or(Color::Reset);
+                    let label = if width == 60 {
+                        "blocked (folder trust)"
+                    } else {
+                        "blocked (folder trust) 20m"
+                    };
                     let (y, prefix) = rendered
                         .lines()
                         .enumerate()
                         .find_map(|(y, line)| {
-                            line.split_once("blocked (folder trust) 20m")
-                                .map(|(prefix, _)| (y as u16, prefix))
+                            line.split_once(label).map(|(prefix, _)| (y as u16, prefix))
                         })
-                        .unwrap_or_else(|| panic!("missing complete state with age: {rendered}"));
+                        .unwrap_or_else(|| panic!("missing {label}: {rendered}"));
                     let mark = prefix.split_once("? reviewer").unwrap().0;
                     assert_eq!(prefix.starts_with("│>"), selected, "{prefix}");
                     assert_eq!(buffer[(Span::raw(mark).width() as u16, y)].fg, alert);
@@ -2359,6 +2375,10 @@ mod fold_tests {
                         assert_eq!(cell.modifier, selection, "{detail}");
                     }
                     let row = rendered.lines().nth(y as usize).unwrap();
+                    if width == 60 {
+                        let (_, after_label) = row.split_once(label).unwrap();
+                        assert!(after_label.trim_start().starts_with('Λ'), "{row}");
+                    }
                     let (before_plugin, plugin_text) = row.split_once("calendar:").unwrap();
                     let plugin_x = Span::raw(before_plugin).width() as u16;
                     assert_eq!(buffer[(plugin_x, y)].fg, alert, "{row}");
@@ -2459,6 +2479,198 @@ mod fold_tests {
                 .collect::<Vec<_>>();
             assert_eq!(continuation.concat(), command, "{rendered}");
             assert_eq!(continuation.len(), if width == 60 { 2 } else { 1 });
+        }
+    }
+
+    fn blocked_frame(
+        section: &Section,
+        width: u16,
+        selected: Option<usize>,
+        now: SystemTime,
+    ) -> String {
+        paint(
+            &mut Terminal::new(TestBackend::new(width, 16)).unwrap(),
+            |frame| {
+                let sections = std::slice::from_ref(section);
+                if let Some(selected) = selected {
+                    draw(
+                        frame,
+                        &section.header,
+                        sections,
+                        false,
+                        &mut TableState::default().with_selected(Some(selected)),
+                        "",
+                        None,
+                        true,
+                        None,
+                        false,
+                        now,
+                    );
+                } else {
+                    watch_draw(
+                        frame,
+                        sections,
+                        false,
+                        false,
+                        None,
+                        None,
+                        &mut crate::graph::layout::Motion::default(),
+                        Duration::ZERO,
+                        ["", ""],
+                        now,
+                        false,
+                    );
+                }
+            },
+        )
+    }
+
+    #[test]
+    fn blocked_tree_and_watch_keep_prompt_information_missing_from_the_state() {
+        let now = parse_utc("2026-01-01T12:00:00Z").unwrap();
+        for (rule, expected) in [
+            ("permission-dialog", "waiting at permission-dialog"),
+            (
+                "repository-trust-dialog",
+                "waiting at folder trust for the whole repository",
+            ),
+        ] {
+            let mut blocked = status("demo", "oak", None, "member", "blocked");
+            blocked.rule = Some(rule.into());
+            blocked.blocked_since = Some("2026-01-01T11:40:00Z".into());
+            blocked.restricted_access = true;
+            blocked.unacked = Some(2);
+            let (prompt, command) = runtime::block_prompt(&blocked);
+            blocked.detail = Some(format!("waiting at {prompt}: `{command}`"));
+            let section = section(vec![blocked], false);
+            for selected in [Some(0), None] {
+                let rendered = blocked_frame(&section, 60, selected, now);
+                let mut lines = rendered.lines();
+                let member = lines.find(|line| line.contains("? oak")).unwrap();
+                assert_eq!(member.starts_with("│>"), selected.is_some());
+                let name_x = Span::raw(member.split_once("oak").unwrap().0).width();
+                let details = lines
+                    .take_while(|line| line.starts_with('│'))
+                    .map(|line| line.trim_matches('│').trim())
+                    .filter(|line| !line.is_empty())
+                    .collect::<Vec<_>>();
+                let mut wanted = vec!["restricted", expected];
+                if selected.is_none() {
+                    wanted.push(&command);
+                }
+                wanted.push("2 unacked");
+                assert_eq!(details, wanted, "{rendered}");
+                let aligned = rendered
+                    .lines()
+                    .find_map(|line| line.split_once(expected))
+                    .unwrap()
+                    .0;
+                assert_eq!(Span::raw(aligned).width(), name_x, "{rendered}");
+            }
+        }
+    }
+
+    #[test]
+    fn blocked_tree_wraps_wide_diagnostics_without_losing_text_at_the_border() {
+        let mut blocked = status("demo", "crew-oak", None, "member", "blocked");
+        blocked.rule = Some("trust-dialog".into());
+        let reason =
+            "入力欄が使用中です。前の依頼がまだ待機中です。入力欄が使用中です。確認してください。";
+        let diagnostic = format!("delivery blocked since 03:00Z: {reason}");
+        blocked.detail = Some(format!(
+            "waiting at folder trust: `brg attach demo/crew-oak`; {diagnostic}"
+        ));
+        let rendered = blocked_frame(&section(vec![blocked], false), 40, Some(0), UNIX_EPOCH);
+        let lines = rendered
+            .lines()
+            .skip_while(|line| !line.contains("delivery blocked since"))
+            .take_while(|line| line.starts_with('│') && !line.trim_matches('│').trim().is_empty())
+            .collect::<Vec<_>>();
+        assert!(lines.len() > 1, "{rendered}");
+        assert!(lines.iter().all(|line| line.ends_with('│')), "{rendered}");
+        // TestBackend represents each trailing cell of a wide glyph as a space.
+        let visible = lines.concat().replace(['│', ' '], "");
+        assert_eq!(visible, diagnostic.replace(' ', ""), "{rendered}");
+    }
+
+    #[test]
+    fn blocked_tree_omits_partial_ages_to_keep_long_member_names_and_inline_details() {
+        let now = parse_utc("2026-01-01T12:00:00Z").unwrap();
+        for elapsed in [20 * 60, 1000 * 86400] {
+            let mut lead = status("demo", "lead", None, "member", "idle");
+            lead.unacked = Some(2);
+            let mut blocked = status(
+                "demo",
+                "crossing-inspection-crew",
+                Some("lead"),
+                "member",
+                "blocked",
+            );
+            blocked.rule = Some("trust-dialog".into());
+            blocked.blocked_since = Some(crate::bus::time::format_utc(
+                now - Duration::from_secs(elapsed),
+            ));
+            let rendered = blocked_frame(&section(vec![lead, blocked], false), 60, Some(1), now);
+            assert!(
+                rendered.lines().any(|line| {
+                    line.starts_with("│>")
+                        && line.contains("? crossing-")
+                        && line
+                            .trim_end_matches('│')
+                            .trim_end()
+                            .ends_with("blocked (folder trust)")
+                }),
+                "{rendered}"
+            );
+            assert!(rendered.contains("2 unacked"), "{rendered}");
+        }
+    }
+
+    #[test]
+    fn blocked_tree_keeps_following_columns_still_as_the_age_grows() {
+        let now = parse_utc("2026-01-01T12:00:00Z").unwrap();
+        for width in [120, 60, 57] {
+            let mut positions = None;
+            for (elapsed, age) in [(9, "9s"), (10, "10s"), (100 * 86400, "100d")] {
+                let mut blocked = status("demo", "crew-oak", None, "member", "blocked");
+                blocked.rule = Some("trust-dialog".into());
+                blocked.blocked_since = Some(crate::bus::time::format_utc(
+                    now - Duration::from_secs(elapsed),
+                ));
+                let mut worker = status("demo", "crew-ash", None, "member", "gate-inactive");
+                worker.detail = Some("gate not active: gets no input".into());
+                let rendered =
+                    blocked_frame(&section(vec![blocked, worker], false), width, Some(0), now);
+                let member = rendered
+                    .lines()
+                    .find(|line| line.contains("? crew-oak"))
+                    .unwrap();
+                let worker = rendered
+                    .lines()
+                    .find(|line| line.contains("! crew-ash"))
+                    .unwrap();
+                let (state, _) = member
+                    .split_once(" -")
+                    .unwrap_or_else(|| panic!("{rendered}"));
+                if width == 57 {
+                    assert!(
+                        state.trim_end().ends_with("blocked (folder trust)"),
+                        "{rendered}"
+                    );
+                } else {
+                    assert!(
+                        state
+                            .trim_end()
+                            .ends_with(&format!("blocked (folder trust) {age}")),
+                        "{rendered}"
+                    );
+                }
+                let (before_detail, _) = worker
+                    .split_once("gate not a")
+                    .unwrap_or_else(|| panic!("{rendered}"));
+                let columns = (Span::raw(state).width(), Span::raw(before_detail).width());
+                assert_eq!(*positions.get_or_insert(columns), columns, "{rendered}");
+            }
         }
     }
 

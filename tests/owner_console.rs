@@ -1250,6 +1250,11 @@ fn named_child_tree_keeps_its_descendants_and_attaches_with_the_cross_tree_inbox
 #[test]
 fn owner_console_preserves_action_target_over_resize_and_refresh() {
     let roads = Roads::new();
+    // Keep room for the full age at 60 columns by verifying the fake lead.
+    roads.env.write(
+        "home/.config/borgchart/rules/wake.yaml",
+        "wake:\n  - vendor: claude\n    version: \"fake-agent 0.0.0 (claude)\"\n    methods: [typed]\n",
+    );
     let east = roads.create("east");
     let west = roads.create("west");
     let original = roads.send(
@@ -1295,11 +1300,21 @@ fn owner_console_preserves_action_target_over_resize_and_refresh() {
 
     let (gate, screen) =
         refresh::ReadGate::with_command(&roads.env, roads.env.cmd(&["status", "-i"]));
+    let has_sustained_trust_block = |text: &str| {
+        text.lines().any(|row| {
+            row.trim_end_matches('│')
+                .split_once("blocked (folder trust) ")
+                .and_then(|(_, suffix)| suffix.split_whitespace().next())
+                .and_then(|age| age.strip_suffix('m'))
+                .and_then(|minutes| minutes.parse::<u8>().ok())
+                .is_some_and(|minutes| (2..60).contains(&minutes))
+        })
+    };
     let wide_tree = screen.wait_for("wide Tree with the blocked members", |text| {
         text.contains("needs you 3")
             && text.contains("! 2 alerts")
             && text.contains("╭ > Tree ")
-            && text.contains("blocked (folder trust) 2m")
+            && has_sustained_trust_block(text)
             && text.contains("enter:attach/expand")
     });
     assert!(!wide_tree.contains("brg attach"), "{wide_tree}");
@@ -1365,7 +1380,7 @@ fn owner_console_preserves_action_target_over_resize_and_refresh() {
             && text.contains("[Tree] │ Needs you")
             && text.contains("needs you 3")
             && text.contains("╭ > Tree ")
-            && text.contains("blocked (folder trust) 2m")
+            && has_sustained_trust_block(text)
             && text
                 .lines()
                 .nth(22)

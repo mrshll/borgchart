@@ -1,11 +1,11 @@
 borgchart     ! 3 need you   · 1 idle
 
 ╭ demo  folder /example/work ──────────────────────────────────────────────────────────────────────────────────────────╮
-│  └─ · lead           idle                          - default                                                         │
-│>    ├─ ? reviewer    blocked (folder trust) 20m    Λ example-model   [calendar: exited]                              │
+│  └─ · lead           idle                           - default                                                        │
+│>    ├─ ? reviewer    blocked (folder trust) 20m     Λ example-model   [calendar: exited]                             │
 │          restricted                                                                                                  │
 │          delivery blocked since 03:00Z: input box busy                                                               │
-│     └─ ! worker      gate-inactive                 - default         gate not active: gets no input                  │
+│     └─ ! worker      gate-inactive                  - default         gate not active: gets no input                 │
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
