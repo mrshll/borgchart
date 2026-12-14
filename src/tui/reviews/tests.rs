@@ -74,15 +74,83 @@ fn a_read_started_before_merge_cannot_restore_the_merged_review() {
     inbox.refresh();
 
     let pending = begin_read(&mut inbox);
-    inbox.merged(&original.target);
+    inbox.merge = Some(Merge {
+        review: original.clone(),
+        worker: Some(std::thread::spawn(|| MergeOutcome::Merged(String::new()))),
+    });
+    inbox.finish_merge();
     let _ = pending.send(Ok(github::Page {
-        items: vec![original, other],
+        items: vec![original.clone(), other.clone()],
         limited: false,
     }));
     inbox.refresh();
     assert_eq!(
         inbox.items.iter().map(Review::label).collect::<Vec<_>>(),
         ["roads/tunnels #42"]
+    );
+    complete_read(&mut inbox, vec![original, other], false);
+    inbox.refresh();
+    assert_eq!(
+        inbox
+            .visible()
+            .iter()
+            .map(Review::label)
+            .collect::<Vec<_>>(),
+        ["roads/tunnels #42"]
+    );
+    let mut moved = review("roads/spans", "Repair west pier");
+    moved.target.id = "roads/bridges/42".into();
+    let mut replacement = review("roads/bridges", "Survey the east pier");
+    replacement.target.id = "replacement/42".into();
+    complete_read(&mut inbox, vec![moved, replacement], false);
+    inbox.refresh();
+    assert_eq!(
+        inbox
+            .visible()
+            .iter()
+            .map(Review::label)
+            .collect::<Vec<_>>(),
+        ["roads/bridges #42"]
+    );
+}
+
+#[test]
+fn a_pending_review_survives_search_omission_and_failure_keeps_a_fresher_head() {
+    let original = review("roads/bridges", "Repair west pier");
+    let mut newer = original.clone();
+    newer.head = "99cd413a699767f1e37719fea9150e31788b8afe".into();
+    let mut inbox = Inbox::default();
+    complete_read(&mut inbox, vec![original.clone()], false);
+    inbox.refresh();
+    inbox.merge = Some(Merge {
+        review: original.clone(),
+        worker: Some(std::thread::spawn(|| MergeOutcome::Failed(String::new()))),
+    });
+
+    complete_read(&mut inbox, Vec::new(), false);
+    inbox.refresh();
+    assert!(
+        inbox
+            .visible()
+            .iter()
+            .any(|review| review.head == original.head)
+    );
+    complete_read(&mut inbox, vec![newer.clone()], false);
+    inbox.refresh();
+    assert!(
+        inbox
+            .visible()
+            .iter()
+            .any(|review| review.head == original.head)
+    );
+    inbox.finish_merge();
+    assert_eq!(
+        inbox
+            .visible()
+            .iter()
+            .map(|review| &review.head)
+            .collect::<Vec<_>>(),
+        [&newer.head]
     );
 }
 

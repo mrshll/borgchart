@@ -1,5 +1,6 @@
 //! Pull requests requested from the outside caller, read through their own gh.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -7,6 +8,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
 mod github;
+mod refusal;
 #[cfg(test)]
 pub(super) mod tests;
 
@@ -29,6 +31,16 @@ impl Target {
 
     fn gh_repo(&self) -> String {
         format!("{}/{}", self.host, self.repo)
+    }
+
+    fn same_node(&self, other: &Self) -> bool {
+        self.host == other.host && self.id == other.id
+    }
+
+    fn conflicts(&self, other: &Self) -> bool {
+        self.host == other.host
+            && (self.id == other.id
+                || (self.number == other.number && self.repo.eq_ignore_ascii_case(&other.repo)))
     }
 
     pub(super) fn url(&self) -> String {
@@ -92,14 +104,6 @@ impl Review {
         }
         configured_method()
     }
-
-    pub(super) fn merge(&self, shown: ReviewMergeMethod) -> Result<String, &'static str> {
-        if self.merge_method()? != shown {
-            return Err("Merge method changed. Open confirmation again");
-        }
-        github::merge(self, shown)?;
-        Ok(format!("Merged {}", self.label()))
-    }
 }
 
 fn configured_method() -> Result<ReviewMergeMethod, &'static str> {
@@ -117,6 +121,38 @@ pub(super) struct Inbox {
     next: Option<Instant>,
     pending: Option<Pending>,
     disabled: bool,
+    merge: Option<Merge>,
+    merged: Vec<Target>,
+}
+
+enum MergeOutcome {
+    Merged(String),
+    Closed(String),
+    Failed(String),
+}
+
+struct Merge {
+    review: Review,
+    worker: Option<JoinHandle<MergeOutcome>>,
+}
+
+impl Merge {
+    fn finish(&mut self) -> MergeOutcome {
+        self.worker
+            .take()
+            .and_then(|worker| worker.join().ok())
+            .unwrap_or_else(|| {
+                MergeOutcome::Failed("Merge outcome unknown. Check the PR on GitHub".into())
+            })
+    }
+}
+
+impl Drop for Merge {
+    fn drop(&mut self) {
+        if self.worker.is_some() {
+            self.finish();
+        }
+    }
 }
 
 struct Pending {
@@ -143,7 +179,16 @@ impl Inbox {
         self.first_read_done = true;
         match result {
             Ok(page) => {
-                self.items = page.items;
+                self.items = page
+                    .items
+                    .into_iter()
+                    .filter(|review| {
+                        !self
+                            .merged
+                            .iter()
+                            .any(|target| target.same_node(&review.target))
+                    })
+                    .collect();
                 self.notice = page.limited.then_some("GitHub reviews may be missing");
             }
             Err(error) => {
@@ -194,8 +239,92 @@ impl Inbox {
         updated
     }
 
-    pub(super) fn merged(&mut self, target: &Target) {
+    pub(super) fn visible(&self) -> Cow<'_, [Review]> {
+        let Some(merge) = &self.merge else {
+            return Cow::Borrowed(&self.items);
+        };
+        if self
+            .items
+            .iter()
+            .any(|review| merge.review.same_confirmation(review))
+        {
+            return Cow::Borrowed(&self.items);
+        }
+        // Pair and render the confirmed review even when a later search omits
+        // it. Keep the latest search separately for when the write settles.
+        Cow::Owned(
+            self.items
+                .iter()
+                .filter(|review| !review.target.conflicts(&merge.review.target))
+                .chain([&merge.review])
+                .cloned()
+                .collect(),
+        )
+    }
+
+    pub(super) fn merging(&self) -> Option<&Target> {
+        self.merge.as_ref().map(|merge| &merge.review.target)
+    }
+
+    pub(super) fn start_merge(
+        &mut self,
+        review: Review,
+        method: ReviewMergeMethod,
+    ) -> Result<(), &'static str> {
+        if self.merge.is_some() {
+            return Err("A merge is already in progress");
+        }
+        let confirmed = review.clone();
+        let worker = std::thread::Builder::new()
+            .spawn(move || github::merge(&confirmed, method))
+            .map_err(|_| "Cannot start merge. Try again")?;
+        self.merge = Some(Merge {
+            review,
+            worker: Some(worker),
+        });
+        Ok(())
+    }
+
+    pub(super) fn merge_ready(&self) -> bool {
+        self.merge
+            .as_ref()
+            .and_then(|merge| merge.worker.as_ref())
+            .is_some_and(JoinHandle::is_finished)
+    }
+
+    pub(super) fn finish_merge(&mut self) -> Option<String> {
+        let mut merge = self.merge.take()?;
+        // Discard any search begun before the outcome. A successful merge
+        // stays settled even if a later search serves an old result.
         self.pending = None;
-        self.items.retain(|review| &review.target != target);
+        let outcome = merge.finish();
+        Some(self.settle_merge(&merge.review, outcome))
+    }
+
+    fn settle_merge(&mut self, review: &Review, outcome: MergeOutcome) -> String {
+        let target = &review.target;
+        match outcome {
+            MergeOutcome::Merged(notice) => {
+                self.items
+                    .retain(|review| !target.same_node(&review.target));
+                self.merged.push(target.clone());
+                notice
+            }
+            MergeOutcome::Closed(notice) => {
+                self.items
+                    .retain(|review| !target.same_node(&review.target));
+                notice
+            }
+            MergeOutcome::Failed(notice) => {
+                if !self
+                    .items
+                    .iter()
+                    .any(|review| review.target.conflicts(target))
+                {
+                    self.items.push(review.clone());
+                }
+                notice
+            }
+        }
     }
 }

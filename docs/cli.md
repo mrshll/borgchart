@@ -129,7 +129,8 @@ up to 20 matches, 50 current reviewers, the latest 50 request or removal
 events, and 50 check results per PR. Only rows with complete evidence of
 eligibility appear. If the search or any of those pages are truncated,
 the Reviews heading shows a notice that reviews may be missing. A transient
-read failure clears review rows until the next successful read. If `gh` is
+read failure clears review rows until the next successful read. A pending
+merge keeps its review visible until the operation settles. If `gh` is
 missing or signed out, the heading shows how to restore reviews. The heading
 with its notice stays visible when review rows are off screen, paired or unavailable.
 That standalone heading has no item count.
@@ -140,19 +141,24 @@ state. Press o to open the pull request in a browser or y to copy its link.
 A paired item's details also show the original message and sender. Press
 R to reply to that message or e to mark it done. When a review goes away,
 its message stays in Needs you until it is acknowledged.
-Press m to see the repository, number, title, full head SHA,
-checks and merge method. Once these fields fit on the screen, unmodified y
-rechecks the pull request and submits a merge for that exact head. Press n,
-Esc or q to cancel. Use GitHub to merge pull requests that require a merge
+Press m to see the repository, number, title, full head SHA, checks and
+merge method in a popover. Once these fields fit on the screen, unmodified y
+closes the popover and rechecks the pull request before submitting a merge
+for that exact head. The review shows “Merging…” while the console stays
+usable. One merge can run at a time. Press n, Esc or q to cancel the
+confirmation. Use GitHub to merge pull requests that require a merge
 queue. The merge method defaults to a merge commit and can
 be set with [`review_merge_method`](format.md#configyaml).
 
-GitHub commands run without prompts and have an eight-second deadline.
+GitHub commands run without prompts. Verification and other reads each have
+eight seconds. The merge command has a separate twenty-second deadline.
 Reads and merges capture up to 2 MiB of stdout and 16 KiB of stderr.
-The browser action waits for its launcher. Confirmation shares the
-deadline between the eligibility read and the merge command. If the
-console reports an unknown merge outcome, check the pull request on GitHub
-before trying again.
+The browser action waits up to eight seconds for its launcher. The footer
+shows the result or the reason gh refused. If the result is uncertain, the
+console reads the exact pull request again with its own eight-second deadline.
+Check the pull request on GitHub if the outcome remains unknown. Quitting
+while a confirmed merge is pending waits for the bounded operation and
+prints its result after leaving the interactive screen.
 
 ## Owner console Activity
 

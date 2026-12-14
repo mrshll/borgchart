@@ -1228,6 +1228,11 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
     let result = 'interactive: loop {
         if let Some(owner) = &mut owner {
             redraw |= owner.refresh_reviews();
+            if let Some(outcome) = owner.poll_merge() {
+                message = outcome;
+                refresh.request();
+                redraw = true;
+            }
             if let Some(local) = refresh.take_ready() {
                 let mut new = owner.apply(local);
                 if all {
@@ -1326,6 +1331,12 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
         };
         if animate {
             timeout = timeout.min(SPIN_INTERVAL.saturating_sub(last_spin.elapsed()));
+        }
+        if let Some(interval) = owner
+            .as_ref()
+            .and_then(console::Console::merge_poll_interval)
+        {
+            timeout = timeout.min(interval);
         }
         if let Some(at) = age_at {
             timeout = timeout.min(at.saturating_duration_since(Instant::now()));
@@ -1487,6 +1498,9 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
     };
     refresh.stop();
     restore_interactive(owner_mode);
+    if let Some(outcome) = owner.as_mut().and_then(console::Console::finish_merge) {
+        let _ = writeln!(std::io::stdout(), "{outcome}");
+    }
     result
 }
 

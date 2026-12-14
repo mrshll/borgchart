@@ -22,9 +22,11 @@ set -eu
 [ "${GH_PROMPT_DISABLED:-}" = 1 ]
 [ "${GIT_TERMINAL_PROMPT:-}" = 0 ]
 [ "${GH_CONFIG_DIR:-}" = "$HOME/caller-gh" ]
+[ -z "${GH_DEBUG:-}" ]
 case "$1 $2" in
     'api graphql')
         case " $* " in
+            *'... on PullRequest { id number state'*) printf 'recheck %s %s\n' "$4" "$8" >> "$root/reads"; file=recheck ;;
             *' id='*) printf 'validate %s\n' "$*" >> "$root/reads"; file=exact ;;
             *) printf 'search\n' >> "$root/reads"; file=search ;;
         esac
@@ -32,7 +34,12 @@ case "$1 $2" in
         if [ -f "$root/$file-mode" ]; then read -r mode < "$root/$file-mode"; fi
         case "$mode" in
             hang) printf '%s\n' "$$" > "$root/child"; exec /bin/sleep 30 ;;
-            hold) while [ ! -f "$root/search-release" ]; do /bin/sleep 0.02; done ;;
+            hold)
+                printf '%s\n' "$$" > "$root/$file-child"
+                while [ ! -f "$root/$file-release" ]; do /bin/sleep 0.02; done
+                ;;
+            no-launcher) /bin/rm -- "$0" ;;
+            slow) /bin/sleep 6 ;;
             auth) printf 'HTTP 401: run gh auth login\n' >&2; exit 1 ;;
             error) printf '\033]52;c;fake\007 upstream error\n' >&2; exit 1 ;;
             timeline) case "$*" in *'pageInfo { hasPreviousPage }'*) ;; *) exit 2 ;; esac ;;
@@ -42,9 +49,27 @@ case "$1 $2" in
         ;;
     'pr merge'|'browse '*)
         printf '%s\n' "$*" >> "$root/actions"
+        if [ "$2" = merge ] && [ -f "$root/merge-mode" ]; then
+            read -r mode < "$root/merge-mode"
+            if [ "$mode" = hold ]; then
+                printf '%s\n' "$$" > "$root/merge-child"
+                while [ ! -f "$root/merge-release" ]; do /bin/sleep 0.02; done
+                read -r mode < "$root/merge-release"
+            fi
+            case "$mode" in
+                signal) kill -TERM "$$" ;;
+                overflow) exec /bin/dd if=/dev/zero bs=1048576 count=3 2>/dev/null ;;
+                transport) printf 'Post https://github.com/api/graphql: unexpected EOF\n' >&2; exit 1 ;;
+                unsafe) printf 'Authorization: Bearer ghp_fictional\nDebug: ghp_fictional\n' >&2; exit 1 ;;
+                blank) printf '\033]52;c;fake\007\033[0m\n' >&2; exit 1 ;;
+            esac
+        fi
         if [ "$2" = merge ] && [ -f "$root/refuse" ]; then
-            printf '\033]52;c;fake\007 refusal\n' >&2
+            printf '\033[31m\033]52;c;fake\007\033Pfake\033\\ gh: Branch protection requires \342\200\256another approval\033[0m\nDebug: fake-token\n' >&2
             exit 1
+        fi
+        if [ "$2" = merge ] && [ -f "$root/slow-merge" ]; then
+            /bin/sleep 3
         fi
         if [ "$1" = browse ] && [ -f "$root/browse-mode" ]; then
             read -r mode < "$root/browse-mode"
@@ -97,6 +122,18 @@ esac
 
     fn calls(&self, name: &str) -> String {
         fs::read_to_string(self.0.path(&format!("home/reviews/{name}"))).unwrap_or_default()
+    }
+
+    fn pid(&self, name: &str) -> rustix::process::Pid {
+        let pid = || {
+            self.calls(&format!("{name}-child"))
+                .trim()
+                .parse()
+                .ok()
+                .and_then(rustix::process::Pid::from_raw)
+        };
+        self.0.wait_for(name, || pid().is_some());
+        pid().unwrap()
     }
 }
 
@@ -709,20 +746,40 @@ fn reviews_open_the_selected_repository_and_show_the_full_confirmation_at_both_s
     open_and_yank("roads/tunnels");
     screen.keys(&["k", "m"]);
     let wide_confirm = screen.wait("y merge");
-    assert_eq!(
-        wide_confirm,
-        include_str!("../fixtures/status/review-confirm-120x36.txt")
-    );
     screen.call(&["resize-window", "-x", "60", "-y", "24"]);
     let narrow_confirm = screen.wait_for("60-column merge confirmation", |text| {
         text.contains("y merge")
             && text.lines().any(|line| line.chars().count() == 60)
             && text.lines().count() == 24
     });
-    assert_eq!(
-        narrow_confirm,
-        include_str!("../fixtures/status/review-confirm-60x24.txt")
-    );
+    for (frame, width, height) in [(wide_confirm, 120, 36), (narrow_confirm, 60, 24)] {
+        let lines: Vec<_> = frame.lines().collect();
+        let (top, border) = lines
+            .iter()
+            .enumerate()
+            .find(|(_, line)| line.contains("Merge pull request?"))
+            .unwrap_or_else(|| panic!("missing confirmation over Needs you\n{frame}"));
+        let left = border.chars().position(|c| c == '╭').unwrap();
+        let right = border.chars().position(|c| c == '╮').unwrap();
+        assert!(
+            left > 0 && (left + right).abs_diff(width - 1) <= 1,
+            "{frame}"
+        );
+        assert!(top > 4 && top < height / 2, "{frame}");
+        for shown in [
+            "roads/bridges #42",
+            "Repair west pier",
+            HEAD,
+            "Checks passing",
+            "Method: merge",
+        ] {
+            assert!(lines.iter().any(|line| line.contains(shown)), "{frame}");
+        }
+        assert!(
+            needs_rows(&frame).any(|row| row.contains("roads/tunnels #42")),
+            "{frame}"
+        );
+    }
     screen.keys(&["q"]);
     screen.wait("Merge cancelled");
     screen.keys(&["Escape"]);
@@ -855,6 +912,22 @@ fn confirmation_refuses_a_changed_or_unreadable_review_and_merges_only_the_shown
     for (current, notice) in [
         (
             pull("roads/tunnels", "Repair west pier", passing()),
+            "PR changed",
+        ),
+        (
+            {
+                let mut pr = original.clone();
+                pr["id"] = "replaced/42".into();
+                pr
+            },
+            "PR changed",
+        ),
+        (
+            {
+                let mut pr = original.clone();
+                pr["title"] = "Replace the west pier".into();
+                pr
+            },
             "PR changed",
         ),
         (
@@ -1597,11 +1670,9 @@ fn merge_needs_a_visible_confirmation_and_uses_only_an_allowed_method() {
 
     env.write("home/reviews/refuse", "");
     screen.keys(&["y"]);
-    let refusal = screen.wait("Merge outcome unknown");
+    let refusal = screen.wait("Branch protection requires another approval");
     assert!(
-        refusal.contains("Check the PR on GitHub")
-            && !refusal.contains("fake")
-            && !refusal.contains('\u{1b}'),
+        !refusal.contains("fake") && !refusal.contains('\u{1b}'),
         "{refusal}"
     );
     assert_eq!(
@@ -1612,6 +1683,306 @@ fn merge_needs_a_visible_confirmation_and_uses_only_an_allowed_method() {
     );
     assert_eq!(screen.call(&["show-buffer"]), "clipboard sentinel");
     screen.close();
+}
+
+#[test]
+fn a_slow_verification_leaves_time_for_the_merge_to_finish() {
+    let env = Env::new();
+    let gh = Reviews::install(&env);
+    let pr = pull("roads/bridges", "Repair west pier", passing());
+    gh.search(std::slice::from_ref(&pr));
+    gh.exact(&pr);
+    env.write("home/reviews/exact-mode", "slow\n");
+    env.write("home/reviews/slow-merge", "");
+    let screen = Screen::open(&env, &gh.command(&["status", "-i"]), "120", "36");
+    screen.show_needs();
+    screen.wait("Repair west pier");
+    screen.keys(&["m"]);
+    screen.wait("y merge");
+    screen.keys(&["y"]);
+    screen.wait("Merged roads/bridges #42");
+    assert_eq!(gh.calls("actions").lines().count(), 1);
+    screen.close();
+}
+
+#[test]
+fn a_pending_merge_stays_on_its_review_through_navigation_and_message_refresh() {
+    let roads = Roads::new();
+    let env = &roads.env;
+    let tree = roads.create("east");
+    let original = roads.send(&tree, "lead-owl", "external:owner", BRIDGE_PR, &[]);
+    roads.set_message_time(&tree, &original, "2025-01-01T00:00:00Z");
+    let gh = Reviews::install(env);
+    let pr = pull("roads/bridges", "Repair west pier", passing());
+    gh.exact(&pr);
+    gh.search(&[pr, pull("roads/tunnels", "Open east bore", Value::Null)]);
+    env.write("home/reviews/exact-mode", "hold\n");
+    env.write("home/reviews/merge-mode", "hold\n");
+    env.write("home/reviews/refuse", "");
+    let screen = Screen::open(env, &gh.command(&["status", "-i"]), "120", "36");
+    screen.call(&["set-option", "-s", "set-clipboard", "on"]);
+    screen.show_needs();
+    screen.wait("R reply  o open  y copy  m merge");
+    screen.keys(&["m"]);
+    screen.wait("y merge");
+    screen.keys(&["y"]);
+    let preflight = gh.pid("exact");
+    let pending = screen.wait("Merging…");
+    assert!(!pending.contains("Merge pull request?"), "{pending}");
+
+    screen.keys(&["m", "y", "m", "y", "r", "G", "m"]);
+    let navigated = screen.wait_for("other review selected during verification", |text| {
+        needs_rows(text).any(|row| row.starts_with('>') && row.contains("roads/tunnels #42"))
+    });
+    assert!(!navigated.contains("m merge"), "{navigated}");
+    assert!(needs_rows(&navigated).any(|row| row.contains("Merging…  Repair west pier")));
+    assert!(rustix::process::test_kill_process(preflight).is_ok());
+    assert!(gh.calls("actions").is_empty());
+
+    screen.keys(&["Tab"]);
+    screen.wait("[Tree]");
+    screen.keys(&["Tab", "g", "R"]);
+    screen.wait("Reply to m1");
+    screen.paste("Check the ramp first");
+    screen.wait("Check the ramp first");
+    let newer = roads.send(
+        &tree,
+        "lead-owl",
+        "external:owner",
+        &format!("Updated drawings at {BRIDGE_PR}"),
+        &[],
+    );
+    screen.keys(&["Escape"]);
+    screen.wait_for(
+        "pending review moves to the newest paired message",
+        |text| {
+            text.contains("[Needs you 3]")
+                && needs_rows(text).any(|row| row.contains("Merging…  Repair west pier"))
+                && needs_rows(text).any(|row| row.trim_end().ends_with(BRIDGE_PR))
+        },
+    );
+    screen.keys(&["g", "R"]);
+    screen.wait("Reply to m2");
+    screen.paste("Keep the ramp open");
+    screen.wait("Keep the ramp open");
+    env.write("home/reviews/exact-release", "");
+    let writer = gh.pid("merge");
+    screen.paste(" until noon");
+    assert!(
+        screen
+            .wait("Keep the ramp open until noon")
+            .contains("Reply to m2")
+    );
+    screen.keys(&["Escape"]);
+    screen.wait_for(
+        "the selected paired review stays pending during the write",
+        |text| {
+            needs_rows(text).any(|row| row.starts_with('>') && row.contains("roads/bridges #42"))
+                && needs_rows(text).any(|row| row.contains("Merging…  Repair west pier"))
+        },
+    );
+    screen.keys(&["m", "R"]);
+    screen.wait("Reply to m2");
+    screen.paste("Keep the ramp open");
+    screen.wait("Keep the ramp open");
+    assert!(rustix::process::test_kill_process(writer).is_ok());
+    env.write("home/reviews/merge-release", "refuse\n");
+
+    let failed = screen.wait("Branch protection requires another approval");
+    assert!(failed.contains("Keep the ramp open"), "{failed}");
+    screen.keys(&["Escape"]);
+    let restored = screen.wait("R reply  o open  y copy  m merge");
+    assert!(
+        needs_rows(&restored).any(|row| row.starts_with('>') && row.contains("roads/bridges #42"))
+    );
+    assert!(!restored.contains("Merging…"), "{restored}");
+    assert_eq!(roads.record(&tree, &original)["acked"], false);
+    assert_eq!(roads.record(&tree, &newer)["acked"], false);
+    assert_eq!(gh.calls("reads").matches("validate ").count(), 1);
+    assert_eq!(
+        gh.calls("actions"),
+        format!("pr merge 42 --repo github.com/roads/bridges --merge --match-head-commit {HEAD}\n")
+    );
+    screen.close();
+}
+
+#[test]
+fn a_method_change_during_verification_prevents_the_merge() {
+    let env = Env::new();
+    let gh = Reviews::install(&env);
+    let pr = pull("roads/bridges", "Repair west pier", passing());
+    gh.search(std::slice::from_ref(&pr));
+    gh.exact(&pr);
+    env.write("home/reviews/exact-mode", "hold\n");
+    let screen = Screen::open(&env, &gh.command(&["status", "-i"]), "120", "36");
+    screen.show_needs();
+    screen.wait("m merge");
+    screen.keys(&["m"]);
+    screen.wait("y merge");
+    screen.keys(&["y"]);
+    gh.pid("exact");
+    env.config("review_merge_method: squash\n");
+    env.write("home/reviews/exact-release", "");
+    screen.wait("Merge method changed");
+    assert!(gh.calls("actions").is_empty());
+    screen.close();
+}
+
+#[test]
+fn a_lost_merge_result_rechecks_exact_state_without_writing_again() {
+    for (mode, state, footer, removed) in [
+        ("signal", "MERGED", "PR merged (head changed)", true),
+        ("signal", "OPEN", "PR still open on GitHub", false),
+        ("overflow", "OPEN", "PR still open on GitHub", false),
+        ("transport", "CLOSED", "PR closed without a merge", true),
+        ("signal", "wrong-target", "Merge outcome unknown", false),
+        ("signal", "unavailable", "Merge outcome unknown", false),
+    ] {
+        let env = Env::new();
+        let gh = Reviews::install(&env);
+        let pr = pull("roads/bridges", "Repair west pier", passing());
+        gh.search(std::slice::from_ref(&pr));
+        gh.exact(&pr);
+        gh.write("recheck", &json!({"data": {"viewer": {"id":"owl"}, "node": {
+            "__typename":"PullRequest", "id":"roads/bridges/42", "number":42,
+            "state": if state == "wrong-target" { "MERGED" } else { state },
+            "headRefOid":NEW_HEAD, "repository":{"nameWithOwner": if state == "wrong-target" {"roads/tunnels"} else {"roads/bridges"}}
+        }}}));
+        if state == "unavailable" {
+            env.write("home/reviews/recheck-mode", "error\n");
+        }
+        env.write("home/reviews/merge-mode", &format!("{mode}\n"));
+        let screen = Screen::open(&env, &gh.command(&["status", "-i"]), "120", "36");
+        screen.show_needs();
+        screen.wait("m merge");
+        screen.keys(&["m"]);
+        screen.wait("y merge");
+        screen.keys(&["y"]);
+        let settled = screen.wait(footer);
+        assert_eq!(
+            needs_rows(&settled).any(|row| row.contains("roads/bridges #42")),
+            !removed,
+            "{settled}"
+        );
+        assert!(
+            !settled.contains("Merging…") && !settled.contains("upstream error"),
+            "{settled}"
+        );
+        assert_eq!(
+            gh.calls("actions"),
+            format!(
+                "pr merge 42 --repo github.com/roads/bridges --merge --match-head-commit {HEAD}\n"
+            )
+        );
+        let reads = gh.calls("reads");
+        assert_eq!(reads.matches("validate ").count(), 1, "{reads}");
+        assert_eq!(
+            reads
+                .matches("recheck github.com id=roads/bridges/42")
+                .count(),
+            1,
+            "{reads}"
+        );
+        screen.close();
+    }
+}
+
+#[test]
+fn unsafe_or_blank_merge_errors_never_expose_subprocess_text() {
+    let env = Env::new();
+    let gh = Reviews::install(&env);
+    let pr = pull("roads/bridges", "Repair west pier", passing());
+    gh.search(std::slice::from_ref(&pr));
+    gh.exact(&pr);
+    let mut command = gh.command(&["status", "-i"]);
+    command.env("GH_DEBUG", "api");
+    let screen = Screen::open(&env, &command, "120", "36");
+    screen.show_needs();
+    screen.wait("m merge");
+    for mode in ["unsafe", "blank"] {
+        env.write("home/reviews/merge-mode", &format!("{mode}\n"));
+        screen.keys(&["m"]);
+        screen.wait("y merge");
+        screen.keys(&["y"]);
+        let refused = screen.wait("Merge refused by gh");
+        assert!(
+            !refused.contains("Authorization")
+                && !refused.contains("fictional")
+                && !refused.contains("fake"),
+            "{refused}"
+        );
+    }
+    assert_eq!(gh.calls("actions").lines().count(), 2);
+    assert!(!gh.calls("reads").contains("recheck "));
+    screen.close();
+}
+
+#[test]
+fn a_merge_launcher_that_disappears_after_verification_reports_a_spawn_failure() {
+    let env = Env::new();
+    let gh = Reviews::install(&env);
+    let pr = pull("roads/bridges", "Repair west pier", passing());
+    gh.search(std::slice::from_ref(&pr));
+    gh.exact(&pr);
+    env.write("home/reviews/exact-mode", "no-launcher\n");
+    let mut command = gh.command(&["status", "-i"]);
+    // No real gh is reachable once the verification script removes itself.
+    command.env(
+        "PATH",
+        env.tmux.path_with(env.path("bin").to_str().unwrap()),
+    );
+    let screen = Screen::open(&env, &command, "120", "36");
+    screen.show_needs();
+    screen.wait("m merge");
+    screen.keys(&["m"]);
+    screen.wait("y merge");
+    screen.keys(&["y"]);
+    let refused = screen.wait("Cannot start gh");
+    assert!(
+        needs_rows(&refused).any(|row| row.contains("roads/bridges #42")),
+        "{refused}"
+    );
+    assert!(gh.calls("actions").is_empty() && !gh.calls("reads").contains("recheck "));
+    screen.close();
+}
+
+#[test]
+fn quitting_waits_for_the_confirmed_merge_and_reaps_its_process() {
+    let env = Env::new();
+    let gh = Reviews::install(&env);
+    let pr = pull("roads/bridges", "Repair west pier", passing());
+    gh.search(std::slice::from_ref(&pr));
+    gh.exact(&pr);
+    env.write("home/reviews/merge-mode", "hold\n");
+    let screen = Screen::open(&env, &gh.command(&["status", "-i"]), "120", "36");
+    screen.call(&["set-option", "remain-on-exit", "on"]);
+    screen.show_needs();
+    screen.wait("m merge");
+    screen.keys(&["m"]);
+    screen.wait("y merge");
+    screen.keys(&["y"]);
+    let writer = gh.pid("merge");
+    screen.wait("Merging…");
+    screen.keys(&["q"]);
+    screen.wait_for(
+        "terminal restored while waiting for the confirmed operation",
+        |text| !text.contains("Needs you") && !text.contains("Pane is dead"),
+    );
+    assert_eq!(
+        screen.call(&["display-message", "-p", "#{pane_dead}"]),
+        "0\n"
+    );
+    assert!(rustix::process::test_kill_process(writer).is_ok());
+    env.write("home/reviews/merge-release", "success\n");
+    screen.wait("Merged roads/bridges #42");
+    env.wait_for("status process to exit", || {
+        screen.call(&["display-message", "-p", "#{pane_dead}"]) == "1\n"
+    });
+    assert_eq!(
+        rustix::process::test_kill_process(writer),
+        Err(rustix::io::Errno::SRCH)
+    );
+    assert_eq!(gh.calls("actions").lines().count(), 1);
 }
 
 #[test]

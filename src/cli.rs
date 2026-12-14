@@ -319,10 +319,11 @@ enum Command {
         /// replaces the detail. Page Up/Down scrolls the original.
         /// Enter sends a nonblank reply and Esc cancels it.
         /// The e key marks only the message done by acknowledging it.
-        /// On a GitHub review, o opens it in a browser and m opens the merge
-        /// confirmation when available. There y requests a
-        /// merge of the shown head, and n, Esc or q cancels. In Needs you and
-        /// Tree, r rereads local status in the background. A warning below
+        /// On a GitHub review, o opens it in a browser and m opens a merge
+        /// popover when available. There y requests a merge of the shown head,
+        /// and n, Esc or q cancels. A confirmed merge runs in the background
+        /// and marks its review as merging. Quitting waits for its result.
+        /// In Needs you and Tree, r rereads local status in the background. A warning below
         /// the header shows the data's age after four seconds without a
         /// fresh read. GitHub keeps its own refresh interval.
         /// Esc returns from Tree to the selected need.
