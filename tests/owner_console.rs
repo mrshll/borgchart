@@ -1453,7 +1453,6 @@ fn owner_console_preserves_action_target_over_resize_and_refresh() {
     screen.keys(&["t"]);
     screen.wait("roads-west/crew-oak is no longer at that prompt");
     assert!(roads.env.tmux(&["list-clients"]).is_empty());
-    screen.keys(&["Escape"]);
     screen.close();
 }
 
