@@ -1151,7 +1151,6 @@ fn reviews_open_the_selected_repository_and_show_the_full_confirmation_at_both_s
     screen.keys(&["Down"]);
     screen.wait_for("selected tunnels review", tunnels_selected);
     open_and_yank("roads/tunnels");
-    screen.keys(&["Escape"]);
     assert_eq!(
         gh.calls("actions"),
         "browse 42 --repo github.com/roads/bridges\nbrowse 42 --repo github.com/roads/tunnels\n"
@@ -2205,6 +2204,7 @@ fn a_pending_merge_stays_on_its_review_through_navigation_and_message_refresh() 
     screen.keys(&["m"]);
     screen.wait("y merge");
     screen.keys(&["Escape"]);
+    screen.wait("Merge cancelled");
     screen.close();
 }
 
