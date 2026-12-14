@@ -1250,11 +1250,6 @@ fn named_child_tree_keeps_its_descendants_and_attaches_with_the_cross_tree_inbox
 #[test]
 fn owner_console_preserves_action_target_over_resize_and_refresh() {
     let roads = Roads::new();
-    // Keep room for the full age at 60 columns by verifying the fake lead.
-    roads.env.write(
-        "home/.config/borgchart/rules/wake.yaml",
-        "wake:\n  - vendor: claude\n    version: \"fake-agent 0.0.0 (claude)\"\n    methods: [typed]\n",
-    );
     let east = roads.create("east");
     let west = roads.create("west");
     let original = roads.send(
@@ -1380,7 +1375,12 @@ fn owner_console_preserves_action_target_over_resize_and_refresh() {
             && text.contains("[Tree] │ Needs you")
             && text.contains("needs you 3")
             && text.contains("╭ > Tree ")
-            && has_sustained_trust_block(text)
+            // Inline details can leave room for the trust state but no age.
+            && text
+                .lines()
+                .filter(|row| row.contains("? crew-oak") && row.contains("blocked (folder trust)"))
+                .count()
+                == 2
             && text
                 .lines()
                 .nth(22)
