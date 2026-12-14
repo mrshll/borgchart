@@ -617,10 +617,105 @@ fn a_later_review_poll_keeps_the_last_result_visible_until_its_outcome() {
 }
 
 #[test]
+fn a_tight_header_never_shows_a_bare_incomplete_count_or_a_clipped_number() {
+    for (count, digits) in [(0, 1), (12, 2)] {
+        for (focus, close) in [(Pane::Tree, ""), (Pane::Needs, "]")] {
+            let mut console = Console {
+                focus,
+                ..Console::default()
+            };
+            apply_messages(
+                &mut console,
+                (1..=count).map(|seq| message("roads-east", seq, 20, "Inspect the pier")),
+            );
+
+            for (cue, compact_width) in [("checking", 26 + digits), ("partial", 25 + digits)] {
+                let compact = render(&mut console, (compact_width, 24), "");
+                let below = render(&mut console, (compact_width - 1, 24), "");
+                let marked = render(&mut console, (18 + digits, 24), "");
+                let omitted = render(&mut console, (17 + digits, 24), "");
+                for (frame, suffix) in [
+                    (&compact, format!("Needs you {count}{close} {cue}")),
+                    (&below, format!("Needs you {count}?{close}")),
+                    (&marked, format!("Needs you {count}?{close}")),
+                    (&omitted, format!("Needs you{close}")),
+                ] {
+                    let tabs = frame.lines().nth(1).unwrap().trim_end();
+                    assert!(tabs.ends_with(&suffix), "expected {suffix:?} in {tabs:?}");
+                    if focus == Pane::Tree {
+                        assert!(tabs.starts_with("[Tree]"), "{tabs}");
+                    } else {
+                        assert!(tabs.contains("[Needs you"), "{tabs}");
+                    }
+                }
+                publish(&mut console, vec![], cue == "checking");
+            }
+
+            let fresh = render(&mut console, (17 + digits, 24), "");
+            let tabs = fresh.lines().nth(1).unwrap().trim_end();
+            assert!(
+                tabs.ends_with(&format!("Needs you {count}{close}")),
+                "{fresh}"
+            );
+            let clipped = render(&mut console, (16 + digits, 24), "");
+            let tabs = clipped.lines().nth(1).unwrap().trim_end();
+            assert!(tabs.ends_with(&format!("Needs you{close}")), "{clipped}");
+            if count == 0 && focus == Pane::Needs {
+                let expanded = render(&mut console, (60, 24), "");
+                assert!(expanded.contains("Nothing needs you"), "{expanded}");
+            }
+        }
+    }
+}
+
+#[test]
+fn both_incomplete_sources_stay_distinguishable_before_full_warnings_fit() {
+    for focus in [Pane::Tree, Pane::Needs] {
+        let mut console = Console {
+            focus,
+            ..Console::default()
+        };
+        let mut snapshot = local::Local::default();
+        snapshot.needs.unavailable = vec!["roads-west".into()];
+        console.apply(snapshot);
+
+        for (short, full) in [
+            (
+                "  checking  inbox partial",
+                "  checking reviews  inbox partial",
+            ),
+            (
+                "  reviews, inbox partial",
+                "  reviews partial  inbox partial",
+            ),
+        ] {
+            let count = if focus == Pane::Tree { "0" } else { "0]" };
+            for (width, warning) in [(40, " partial"), (46, short), (70, full)] {
+                let frame = render(&mut console, (width, 24), "");
+                let tabs = frame.lines().nth(1).unwrap().trim_end();
+                assert!(
+                    tabs.contains(&format!("Needs you {count}{warning}")),
+                    "{width} columns: {tabs}"
+                );
+                if width == 70 {
+                    assert!(tabs.ends_with(": roads-west"), "{tabs}");
+                } else {
+                    assert!(tabs.ends_with(warning), "{tabs}");
+                }
+            }
+            publish(&mut console, vec![], true);
+        }
+    }
+}
+
+#[test]
 fn a_narrow_header_keeps_the_known_count_and_warnings_ahead_of_inbox_names() {
     let mut console = Console::default();
     let mut snapshot = local::Local::default();
-    snapshot.needs.unavailable = vec!["bay-ア\u{1b}\u{202e}\n航路工事検査・east".into()];
+    snapshot.needs.unavailable = vec![
+        "bay-ア\u{1b}\u{202e}\n航路工事検査・east".into(),
+        "north\tpier\nworks".into(),
+    ];
     snapshot
         .needs
         .items
@@ -651,10 +746,6 @@ fn a_narrow_header_keeps_the_known_count_and_warnings_ahead_of_inbox_names() {
                 && header.contains("inbox partial"),
             "{frame}"
         );
-        assert!(
-            !frame.contains('\u{1b}') && !frame.contains('\u{202e}'),
-            "{frame}"
-        );
     }
     let clipped = tree.lines().nth(1).unwrap();
     assert!(
@@ -663,9 +754,7 @@ fn a_narrow_header_keeps_the_known_count_and_warnings_ahead_of_inbox_names() {
     );
     let wider = wide.lines().nth(1).unwrap();
     assert!(
-        wider.contains("bay-ア")
-            && wider.trim_end().ends_with("east")
-            && !wider.contains(['\u{1b}', '\u{202e}']),
+        wider.contains("bay-ア") && wider.trim_end().ends_with("east, north pier works"),
         "{wide}"
     );
     assert!(

@@ -150,47 +150,65 @@ impl Console {
 
     fn summary_tabs(&self, width: usize) -> Line<'static> {
         let (prefix, compact_prefix, close) = match self.focus {
-            Pane::Tree => ("[Tree] │ Needs you ", "[Tree] Needs you ", ""),
-            Pane::Needs => ("Tree │ [Needs you ", "Tree [Needs you ", "]"),
+            Pane::Tree => ("[Tree] │ Needs you", "[Tree] Needs you", ""),
+            Pane::Needs => ("Tree │ [Needs you", "Tree [Needs you", "]"),
         };
         let bold = Style::default().add_modifier(Modifier::BOLD);
         let count = self.needs.items.len();
         let count_style = if count > 0 { bold } else { Style::default() };
-        let mut tabs = Line::from(vec![
-            Span::raw(prefix),
-            Span::styled(count.to_string(), count_style),
-            Span::raw(close),
-        ]);
+        let mut number = format!(" {count}");
         let inbox_partial = !self.needs.unavailable.is_empty();
-        let (warning, compact) = match (
+        let warnings: &[&str] = match (
             self.reviews.checking(),
             self.reviews.notice.is_some(),
             inbox_partial,
         ) {
-            (true, _, true) => ("  checking reviews  inbox partial", " partial"),
-            (true, _, false) => ("  checking reviews", " checking"),
-            (_, true, true) => ("  reviews partial  inbox partial", " partial"),
-            (_, true, false) => ("  reviews partial", " partial"),
-            (_, false, true) => ("  inbox partial", " partial"),
-            _ => return tabs,
+            (true, _, true) => &[
+                "  checking reviews  inbox partial",
+                "  checking  inbox partial",
+                " partial",
+            ],
+            (true, _, false) => &["  checking reviews", " checking"],
+            (_, true, true) => &[
+                "  reviews partial  inbox partial",
+                "  reviews, inbox partial",
+                " partial",
+            ],
+            (_, true, false) => &["  reviews partial", " partial"],
+            (_, false, true) => &["  inbox partial", " partial"],
+            _ => &[""],
         };
-        let remaining = width.saturating_sub(tabs.width());
-        if remaining >= warning.len() {
-            tabs.spans.push(Span::styled(warning, bold));
-            let name_width = remaining - warning.len();
-            if inbox_partial && name_width > 2 {
-                let names = safe(&self.needs.unavailable.join(", "))
-                    .replace(['\n', '\u{2028}', '\u{2029}'], " ");
-                tabs.spans.push(Span::styled(": ", bold));
-                tabs.spans.push(Span::raw(label(&names, name_width - 2)));
-            }
+        let fit_prefix = |suffix_width| {
+            [prefix, compact_prefix]
+                .into_iter()
+                .find(|prefix| Span::raw(*prefix).width() + close.len() + suffix_width <= width)
+        };
+        let fitted = warnings.iter().find_map(|&warning| {
+            fit_prefix(number.len() + warning.len()).map(|prefix| (prefix, warning))
+        });
+        let (prefix, warning) = if let Some(fitted) = fitted {
+            fitted
+        } else if !warnings[0].is_empty()
+            && let Some(prefix) = fit_prefix(number.len() + 1)
+        {
+            number.push('?');
+            (prefix, "")
         } else {
-            if tabs.width() + compact.len() > width && tabs.width() + compact.len() - 2 <= width {
-                tabs.spans[0] = Span::raw(compact_prefix);
-            }
-            if tabs.width() + compact.len() <= width {
-                tabs.spans.push(Span::styled(compact, bold));
-            }
+            number.clear();
+            (fit_prefix(0).unwrap_or(compact_prefix), "")
+        };
+        let mut tabs = Line::from(vec![
+            Span::raw(prefix),
+            Span::styled(number, count_style),
+            Span::raw(close),
+            Span::styled(warning, bold),
+        ]);
+        let name_width = width.saturating_sub(tabs.width());
+        if inbox_partial && warning == warnings[0] && name_width > 2 {
+            let names = safe(&self.needs.unavailable.join(", "))
+                .replace(['\n', '\u{2028}', '\u{2029}'], " ");
+            tabs.spans.push(Span::styled(": ", bold));
+            tabs.spans.push(Span::raw(label(&names, name_width - 2)));
         }
         tabs
     }

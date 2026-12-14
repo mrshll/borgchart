@@ -89,6 +89,10 @@ The Needs you tab on both views counts known actionable items. Its count is
 qualified with `checking reviews` until the first review search finishes,
 `reviews partial` when reviews may be missing, and `inbox partial` when an
 inbox could not be read. The affected tree names are shown when space allows.
+Narrow views shorten combined warnings and may show just `checking` or
+`partial`. If a warning cannot fit, a question mark after the count, as in
+`0?`, shows that a source is partial or still loading. If the whole count
+and its question mark cannot fit, the number is hidden.
 An empty list says “No items found” while a source is stale, partial or still
 loading. “Nothing needs you” means all sources are fresh and complete.
 

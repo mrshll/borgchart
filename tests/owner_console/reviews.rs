@@ -135,7 +135,10 @@ fn an_empty_console_waits_for_the_first_review_result_before_giving_the_all_clea
     });
     let tree = screen.wait("> Tree");
     screen.show_needs();
-    let pending = screen.wait("> Needs you");
+    let pending = screen.wait_for("painted Needs you empty state", |text| {
+        text.contains("> Needs you")
+            && (text.contains("No items found") || text.contains("Nothing needs you"))
+    });
     env.write("home/reviews/search-release", "");
     let complete = screen.wait("Nothing needs you");
     screen.close();
