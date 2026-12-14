@@ -27,12 +27,12 @@ fn selected_message_wraps_to_90_cells_or_the_pane_width_across_resizes() {
             && detail_rows(text, "Message").any(|row| row == "Inspect the pier")
     };
     // Each 橋 occupies two cells in the terminal.
-    for (width, height, list_width, preview_cells, detail_cells) in [
-        (120, 36, 60, 50, 58),
-        (119, 25, 119, 108, 90),
-        (121, 36, 61, 50, 58),
-        (200, 60, 100, 90, 90),
-        (240, 36, 120, 110, 90),
+    for (width, height, preview_cells, detail_cells) in [
+        (120, 36, 50, 60),
+        (119, 25, 110, 90),
+        (121, 36, 52, 60),
+        (200, 60, 90, 90),
+        (240, 36, 110, 90),
     ] {
         screen.call(&[
             "resize-window",
@@ -42,14 +42,7 @@ fn selected_message_wraps_to_90_cells_or_the_pane_width_across_resizes() {
             &height.to_string(),
         ]);
         let frame = screen.wait_for("split with the current message", |text| {
-            text.lines().count() == height
-                && text.lines().nth(2).is_some_and(|row| {
-                    row.chars().count() == width && row.chars().nth(list_width - 1) == Some('╮')
-                })
-                && text
-                    .lines()
-                    .nth(height - 3)
-                    .is_some_and(|row| row.starts_with('╰') && row.ends_with('╯'))
+            needs_list_bottom(text, width, height).is_some()
                 && text
                     .lines()
                     .last()
@@ -58,10 +51,13 @@ fn selected_message_wraps_to_90_cells_or_the_pane_width_across_resizes() {
         });
         let message_border = frame
             .lines()
-            .position(|line| line.contains("╭ Message"))
+            .position(|line| line.contains("── Message"))
             .unwrap();
-        // At 119×25, the list gets 11 of the 21 body rows.
-        assert_eq!(message_border, if width < 120 { 13 } else { 2 }, "{frame}");
+        assert_eq!(
+            message_border,
+            if width < 120 { 11 } else { height - 3 },
+            "{frame}"
+        );
         let preview = selected(&frame).matches('橋').count() * 2;
         assert_eq!(preview, preview_cells, "{width} columns\n{frame}");
         let rows: Vec<_> = detail_rows(&frame, "Message").collect();
@@ -77,7 +73,7 @@ fn selected_message_wraps_to_90_cells_or_the_pane_width_across_resizes() {
             "{width} columns\n{frame}"
         );
         screen.keys(&["R"]);
-        screen.wait("╭ > Reply");
+        screen.wait("── Reply");
         screen.keys(&["Escape"]);
         screen.wait_for("same selected message after cancelling reply", on_message);
     }
@@ -224,16 +220,16 @@ fn previews_keep_labels_and_cells_while_details_and_reply_keep_explicit_lines() 
     }
     let mut command = roads.env.cmd(&["status", "-i"]);
     command.env("NO_COLOR", "1");
-    let screen = Screen::open(&roads.env, &command, "60", "24");
+    let screen = Screen::open(&roads.env, &command, "60", "18");
     screen.show_needs();
     let list = screen.wait("J/K:scroll");
     let rows: Vec<_> = needs_rows(&list).collect();
     assert_eq!(
         rows[1].trim_end(),
-        format!(">999+  {narrow_word}"),
+        format!(">999+  {narrow_word} next"),
         "{list}"
     );
-    assert_eq!(rows[2].trim(), "next …+2", "{list}");
+    assert_eq!(rows[2].trim(), format!("{} …+1", "橋".repeat(23)), "{list}");
     assert_eq!(rows[3].trim(), "999+", "{list}");
     assert!(rows[4].trim().is_empty(), "{list}");
     assert!(rows[5].contains("need: lower case"), "{list}");
@@ -251,11 +247,11 @@ fn previews_keep_labels_and_cells_while_details_and_reply_keep_explicit_lines() 
     let lines: Vec<_> = detail_rows(&detail, "Message").collect();
     let wide_line = lines
         .iter()
-        .position(|row| *row == "橋".repeat(29))
+        .position(|row| *row == "橋".repeat(30))
         .unwrap();
     assert_eq!(
         lines[wide_line - 1..wide_line + 3],
-        ["", &"橋".repeat(29), "橋橋", "Tail"],
+        ["", &"橋".repeat(30), "橋", "Tail"],
         "{detail}"
     );
     assert!(detail.contains("NEED:   "), "{detail}");
@@ -265,7 +261,7 @@ fn previews_keep_labels_and_cells_while_details_and_reply_keep_explicit_lines() 
     assert_eq!(screen.call(&["show-buffer"]), body);
 
     screen.keys(&["R"]);
-    screen.wait("╭ > Reply");
+    screen.wait("── Reply");
     screen.paste(&format!("{wide_word}\n\nDraft"));
     let reply = screen.wait("Draft▏");
     let reply_rows: Vec<_> = reply
@@ -275,7 +271,7 @@ fn previews_keep_labels_and_cells_while_details_and_reply_keep_explicit_lines() 
     let draft = reply_rows.iter().position(|row| *row == "Draft▏").unwrap();
     assert_eq!(
         reply_rows[draft - 3..draft],
-        [&"橋".repeat(29), "橋橋", ""],
+        [&"橋".repeat(30), "橋", ""],
         "{reply}"
     );
     screen.keys(&["Escape"]);
@@ -318,7 +314,7 @@ fn forty_needs_stay_reachable_with_overlapping_pages_across_sections_and_resize(
             "{text}"
         );
     };
-    assert_range(&current, 60, 24, "1–3 of 40");
+    assert_range(&current, 60, 24, "1–4 of 40");
     let mut checked_gap = false;
     for (key, end) in [("PageDown", 39), ("PageUp", 0)] {
         let mut seen = std::collections::BTreeSet::new();
@@ -383,18 +379,18 @@ fn forty_needs_stay_reachable_with_overlapping_pages_across_sections_and_resize(
     wait_selected(39, 60, 24);
     screen.keys(&["k"]);
     wait_selected(38, 60, 24);
-    screen.call(&["resize-window", "-x", "60", "-y", "12"]);
-    let short = wait_selected(38, 60, 12);
+    screen.call(&["resize-window", "-x", "60", "-y", "10"]);
+    let short = wait_selected(38, 60, 10);
     assert_eq!(items(&short), [38], "{short}");
     screen.keys(&["PageDown"]);
-    wait_selected(39, 60, 12);
+    wait_selected(39, 60, 10);
     screen.call(&["resize-window", "-x", "200", "-y", "60"]);
     let wide = wait_selected(39, 200, 60);
     assert!(
         needs_rows(&wide).any(|row| row.trim() == "roads-south · 10"),
         "{wide}"
     );
-    assert_range(&wide, 200, 60, "17–40 of 40");
+    assert_range(&wide, 200, 60, "16–40 of 40");
     screen.wait_for("details for the selected item after resize", |text| {
         marker_on_complete_page(text, 200, 60) == Some(39)
             && detail_rows(text, "Message").any(|row| row == "Survey marker 39")
@@ -407,6 +403,6 @@ fn forty_needs_stay_reachable_with_overlapping_pages_across_sections_and_resize(
                 && detail_rows(text, "Message").any(|row| row == "Survey marker 00")
         },
     );
-    assert_range(&top, 200, 60, "1–24 of 40");
+    assert_range(&top, 200, 60, "1–25 of 40");
     screen.close();
 }

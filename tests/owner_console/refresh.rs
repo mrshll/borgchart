@@ -110,14 +110,14 @@ exec {guard} "$@"
 
 pub(super) fn needs_rows(text: &str) -> impl Iterator<Item = &str> {
     text.lines()
-        .skip_while(|line| !(line.starts_with('╭') && line.contains("Needs you")))
-        .skip(1)
-        .take_while(|line| line.starts_with('│'))
-        .filter_map(|line| line.split('│').nth(1))
+        .take(text.lines().count().saturating_sub(2))
+        .skip(super::header_height(text))
+        .take_while(|line| !line.starts_with('─'))
+        .map(|line| line.split_once('│').map_or(line, |(list, _)| list))
 }
 
 pub(super) fn displayed_age(text: &str) -> Option<u64> {
-    let (_, data) = text.lines().next()?.split_once("data ")?;
+    let data = text.lines().nth(1)?.strip_prefix("! data ")?;
     data.split_once("s old")?.0.parse().ok()
 }
 
@@ -128,7 +128,7 @@ fn aged(screen: &Screen<'_>, seconds: u64, count: u64) -> String {
             displayed_age(text).is_some_and(|age| age >= seconds)
                 && text
                     .lines()
-                    .nth(1)
+                    .next()
                     .is_some_and(|tabs| tabs.contains(&format!("Needs you {count}")))
                 && text
                     .lines()
@@ -225,7 +225,7 @@ fn stalled_refresh_keeps_keys_live_and_only_a_landed_pass_clears_age() {
         &[],
     );
     roads.set_message_time(&tree, &incoming, "2026-01-01T12:00:03Z");
-    screen.wait("> Tree");
+    screen.wait("[Tree]");
 
     let scout_expanded = |text: &str| {
         text.lines()
@@ -242,10 +242,10 @@ fn stalled_refresh_keeps_keys_live_and_only_a_landed_pass_clears_age() {
     );
     screen.keys(&["-"]);
     screen.wait_for("quiet scout folded again", |text| {
-        text.contains("> Tree") && !scout_expanded(text)
+        text.starts_with("[Tree]") && !scout_expanded(text)
     });
     screen.keys(&["+", "r", "r", "r", "Tab"]);
-    screen.wait("> Needs you");
+    screen.wait("[Needs you ");
     screen.keys(&["R"]);
     screen.wait("To roads-east/lead-owl");
     screen.paste("Keep the ramp open");
@@ -307,7 +307,7 @@ fn stalled_refresh_keeps_keys_live_and_only_a_landed_pass_clears_age() {
     screen.keys(&["Escape"]);
     screen.wait_for("selection follows the request", |text| {
         text.lines()
-            .any(|line| line.starts_with("│>") && line.contains("Inspect the ramp?"))
+            .any(|line| line.starts_with('>') && line.contains("Inspect the ramp?"))
     });
     screen.keys(&["BTab"]);
     screen.wait_for("Tree stays unfolded and Activity catches up", |text| {
@@ -371,7 +371,7 @@ fn explicit_writes_attach_and_quit_cancel_the_pass_before_resolutions() {
     let (gate, screen) = ReadGate::open(env, Some(&tree));
     screen.wait("Needs you 3");
     screen.keys(&["Tab"]);
-    screen.wait("> Needs you");
+    screen.wait("[Needs you ");
     gate.arm("before-ack", "list-windows");
     let before_ack = gate.entered("before-ack");
     let resolution = roads.send(
@@ -444,7 +444,7 @@ fn explicit_writes_attach_and_quit_cancel_the_pass_before_resolutions() {
     assert_eq!(roads.record(&tree, &resolution)["acked"], false);
 
     screen.keys(&["Tab"]);
-    screen.wait("> Tree");
+    screen.wait("[Tree]");
     let attach = Instant::now();
     screen.keys(&["Enter"]);
     env.wait_for("attach to the live member", || {
@@ -496,7 +496,7 @@ fn stale_blocked_selection_cannot_attach_to_a_replacement_start() {
     let (gate, screen) = ReadGate::open(env, Some(&tree));
     screen.wait("Needs you 1");
     screen.keys(&["Tab"]);
-    screen.wait("> Needs you");
+    screen.wait("[Needs you ");
     gate.arm("old-start", "capture-pane");
     screen.keys(&["r"]);
     let pid = gate.entered("old-start");

@@ -16,11 +16,13 @@ use super::{REFRESH, Section};
 use needs_list::Viewport;
 
 mod draw;
+mod header;
 mod local;
 mod needs_list;
 #[cfg(test)]
 mod tests;
 
+pub(super) use draw::{draw_rule, rule_position_width};
 pub(super) use local::Refresh;
 
 const STALE_AFTER: Duration = REFRESH.saturating_mul(2);
@@ -55,13 +57,13 @@ enum Modal {
 struct Confirmation {
     review: Box<Review>,
     method: ReviewMergeMethod,
-    drawn_at: Option<(u16, u16)>,
+    drawn_at: Option<((u16, u16), bool)>,
     stale: bool,
 }
 
 impl Confirmation {
-    fn accepts_at(&self, size: Option<(u16, u16)>) -> bool {
-        !self.stale && self.drawn_at.is_some() && self.drawn_at == size
+    fn accepts_at(&self, size: Option<(u16, u16)>, warning: bool) -> bool {
+        !self.stale && self.drawn_at.is_some() && self.drawn_at == size.map(|size| (size, warning))
     }
 }
 
@@ -389,7 +391,9 @@ impl Console {
                 let Some(Modal::Merge(confirmation)) = self.modal.take() else {
                     return Input::Handled;
                 };
-                if !confirmation.accepts_at(crossterm::terminal::size().ok()) {
+                let warning =
+                    self.stale_age(Instant::now()).is_some() || !self.needs.unavailable.is_empty();
+                if !confirmation.accepts_at(crossterm::terminal::size().ok(), warning) {
                     self.modal = Some(Modal::Merge(confirmation));
                     return Input::Handled;
                 }

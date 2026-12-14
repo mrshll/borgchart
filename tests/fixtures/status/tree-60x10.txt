@@ -1,10 +1,10 @@
-borgchart    ! 1 alert  · 1 idle
-[Tree] │ Needs you 3
-╭ > Tree ──────────────────────────────────────────────────╮
-│> roads-west-bridge-inspection  folder /example/bridges   │
-│  └─ · crew-owl-01  idle                        - default │
-│     └─ ? crew-oak  blocked (folder trust) 20m  Λ         │
-╰──────────────────────────────────────────────────────────╯
-Activity hidden · enlarge terminal
+[Tree]  Needs you 3   ! 1 alert  · 1 idle
+> roads-west-bridge-inspection  folder /example/bridges
+  └─ · crew-owl-01    idle                        - default
+     └─ ? crew-oak    blocked (folder trust) 20m  Λ
+
+
+
+── Activity hidden ─────────────────────────────────────────
 enter:attach/expand  +/=:expand  r:refresh  prefix+d:detach
 j/k:move  g/G  pgup/dn  ^u/^d  tab/shift-tab:switch  q:quit

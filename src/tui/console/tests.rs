@@ -10,7 +10,7 @@ fn render(console: &mut Console, (width, height): (u16, u16), notice: &str) -> S
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     terminal
         .draw(|frame| {
-            console.draw(frame, &[], false, notice, false, |_, _| {});
+            console.draw(frame, &[], false, notice, false, |_, _, _| {});
         })
         .unwrap();
     terminal
@@ -48,7 +48,7 @@ fn apply_messages(console: &mut Console, items: impl IntoIterator<Item = Need>) 
 }
 
 fn selected_row(frame: &str) -> &str {
-    frame.lines().find(|line| line.starts_with("│>")).unwrap()
+    frame.lines().find(|line| line.starts_with('>')).unwrap()
 }
 
 #[test]
@@ -152,10 +152,10 @@ fn flattened_need_labels_share_the_text_column_without_stripping_other_indentati
     let frame = render(&mut console, (60, 40), "");
     let actual: Vec<_> = frame
         .lines()
-        .skip_while(|row| !row.starts_with("│>"))
+        .skip_while(|row| !row.starts_with('>'))
         .step_by(2)
         .take(samples.len())
-        .map(|row| row.strip_prefix('│').unwrap()[7..].trim_end_matches([' ', '│']))
+        .map(|row| row[7..].trim_end())
         .collect();
     assert_eq!(actual, samples.map(|(_, expected)| expected));
 }
@@ -165,7 +165,7 @@ fn paging_through_repeated_headings_keeps_selection_visible_and_pages_reachable(
     const COUNT: usize = 9;
     let number =
         |row: &str| -> Option<usize> { row.split_once("Survey marker ")?.1.get(..2)?.parse().ok() };
-    for height in [12, 20, 21, 24] {
+    for height in [10, 20, 21, 24] {
         let mut console = Console::default();
         apply_messages(
             &mut console,
@@ -191,8 +191,8 @@ fn paging_through_repeated_headings_keeps_selection_visible_and_pages_reachable(
             let list = |frame: &str| {
                 frame
                     .lines()
-                    .skip(3)
-                    .take_while(|row| row.starts_with('│'))
+                    .skip(1)
+                    .take_while(|row| !row.starts_with('─'))
                     .filter_map(number)
                     .collect::<Vec<_>>()
             };
@@ -209,7 +209,7 @@ fn paging_through_repeated_headings_keeps_selection_visible_and_pages_reachable(
                     target.abs_diff(end) < selected.abs_diff(end),
                     "{frame}\n{next}"
                 );
-                if height == 12 {
+                if height == 10 {
                     assert_eq!(next_visible, [target], "{next}");
                     assert_eq!(target.abs_diff(selected), 1, "{frame}\n{next}");
                 } else {
@@ -256,7 +256,6 @@ fn first_detail_line<'a>(frame: &'a str, title: &str) -> &'a str {
         .skip_while(|line| !line.starts_with(title))
         .nth(1)
         .unwrap()
-        .trim_matches('│')
         .trim_end()
 }
 
@@ -274,7 +273,7 @@ fn detail_scroll_survives_a_local_reorder_and_resets_for_a_replacement_at_the_sa
     console.key(KeyCode::Tab.into(), &mut notice, || {});
     let top = render(&mut console, size, "");
     assert_eq!(
-        first_detail_line(&top, "╭ Message"),
+        first_detail_line(&top, "── Message"),
         "roads-east m1 · 2026-01-01T12:00:20Z"
     );
     assert!(top.contains("J/K:scroll"), "{top}");
@@ -294,7 +293,7 @@ fn detail_scroll_survives_a_local_reorder_and_resets_for_a_replacement_at_the_sa
             || {},
         );
         let frame = render(&mut console, size, "");
-        assert_eq!(first_detail_line(&frame, "╭ Message"), expected, "{frame}");
+        assert_eq!(first_detail_line(&frame, "── Message"), expected, "{frame}");
     }
 
     let west = message("roads-west", 1, 25, "Open the west gate");
@@ -305,7 +304,7 @@ fn detail_scroll_survives_a_local_reorder_and_resets_for_a_replacement_at_the_sa
         "{reordered}"
     );
     assert_eq!(
-        first_detail_line(&reordered, "╭ Message"),
+        first_detail_line(&reordered, "── Message"),
         "From roads-east/lead-owl"
     );
 
@@ -318,7 +317,7 @@ fn detail_scroll_survives_a_local_reorder_and_resets_for_a_replacement_at_the_sa
     );
     let replacement = render(&mut console, size, "");
     assert_eq!(
-        first_detail_line(&replacement, "╭ Message"),
+        first_detail_line(&replacement, "── Message"),
         "roads-east m2 · 2026-01-01T12:00:20Z",
         "{replacement}"
     );
@@ -332,14 +331,14 @@ fn detail_scroll_clamps_when_a_delayed_review_read_shortens_the_same_item() {
     original.body = "Work at the pier\n".repeat(20);
     publish(&mut console, vec![original.clone()], false);
     console.key(KeyCode::Tab.into(), &mut notice, || {});
-    let size = (60, 24);
+    let size = (60, 20);
     render(&mut console, size, "");
     for _ in 0..6 {
         console.key(KeyCode::Char('J').into(), &mut notice, || {});
     }
     let scrolled = render(&mut console, size, "");
     assert_eq!(
-        first_detail_line(&scrolled, "╭ Pull request"),
+        first_detail_line(&scrolled, "── Pull request"),
         "Work at the pier"
     );
     let mut other = review("roads/tunnels", "Inspect east ramp");
@@ -351,25 +350,25 @@ fn detail_scroll_clamps_when_a_delayed_review_read_shortens_the_same_item() {
         "{reordered}"
     );
     assert_eq!(
-        first_detail_line(&reordered, "╭ Pull request"),
+        first_detail_line(&reordered, "── Pull request"),
         "Work at the pier"
     );
     original.body = "One\nTwo\nThree\nFour\nFive".into();
     publish(&mut console, vec![other, original.clone()], false);
     let clamped = render(&mut console, size, "");
     assert_eq!(
-        first_detail_line(&clamped, "╭ Pull request"),
+        first_detail_line(&clamped, "── Pull request"),
         "Repair west pier"
     );
     assert!(
-        clamped.contains("│Five") && clamped.contains("J/K:scroll"),
+        clamped.lines().any(|line| line.starts_with("Five")) && clamped.contains("J/K:scroll"),
         "{clamped}"
     );
     original.body = "One".into();
     publish(&mut console, vec![original], false);
     let fits = render(&mut console, size, "");
     assert_eq!(
-        first_detail_line(&fits, "╭ Pull request"),
+        first_detail_line(&fits, "── Pull request"),
         "roads/bridges #42"
     );
     assert!(!fits.contains("J/K:scroll"), "{fits}");
@@ -386,7 +385,7 @@ fn tiny_needs_panes_keep_an_unrenderable_selection_inert() {
     console.key(KeyCode::Tab.into(), &mut notice, || {});
     let visible = render(&mut console, (60, 24), "");
     assert!(visible.contains("Inspect the bridge"), "{visible}");
-    for size in [(1, 1), (3, 8), (12, 24), (119, 10), (120, 7)] {
+    for size in [(1, 1), (3, 8), (11, 24), (119, 6), (120, 5)] {
         let frame = render(&mut console, size, "");
         assert!(
             !frame.contains("Inspect the bridge") && !frame.contains("e:done"),
@@ -428,15 +427,63 @@ fn a_resize_after_drawing_blocks_y_until_confirmation_is_drawn_again() {
     let Some(Modal::Merge(confirmation)) = &console.modal else {
         panic!("expected merge confirmation");
     };
-    assert!(confirmation.accepts_at(Some(wide)));
-    assert!(!confirmation.accepts_at(Some(narrow)));
-    assert!(!confirmation.accepts_at(None));
+    assert!(confirmation.accepts_at(Some(wide), false));
+    assert!(!confirmation.accepts_at(Some(narrow), false));
+    assert!(!confirmation.accepts_at(None, false));
 
     render(&mut console, narrow, "");
     let Some(Modal::Merge(confirmation)) = &console.modal else {
         panic!("expected merge confirmation after resize");
     };
-    assert!(confirmation.accepts_at(Some(narrow)));
+    assert!(confirmation.accepts_at(Some(narrow), false));
+
+    let below_fence = render(&mut console, (45, 24), "");
+    assert!(
+        below_fence.contains("Method: merge") && !below_fence.contains("y:merge"),
+        "{below_fence}"
+    );
+    assert!(render(&mut console, (46, 24), "").contains("y:merge"));
+}
+
+#[test]
+fn a_warning_disarms_a_confirmation_that_no_longer_fits_at_the_same_size() {
+    let mut console = Console {
+        focus: Pane::Needs,
+        ..Console::default()
+    };
+    let review = review("roads/bridges", "Repair west pier");
+    publish(&mut console, vec![review.clone()], false);
+    show_confirmation(&mut console, &review);
+    let size = (5..=24)
+        .map(|height| (60, height))
+        .find(|&size| render(&mut console, size, "").contains("y:merge"))
+        .expect("the complete confirmation fits at 60×24");
+
+    console.displayed -= Duration::from_secs(12);
+    let Some(Modal::Merge(confirmation)) = &console.modal else {
+        panic!("expected merge confirmation");
+    };
+    assert!(!confirmation.accepts_at(Some(size), true));
+    let stale = render(&mut console, size, "");
+    assert!(
+        stale.contains("s old")
+            && stale.contains("Widen or enlarge to confirm")
+            && !stale.contains("y:merge"),
+        "{stale}"
+    );
+
+    console.apply(local::Local::default());
+    assert!(render(&mut console, size, "").contains("y:merge"));
+
+    let mut unavailable = local::Local::default();
+    unavailable.needs.unavailable.push("roads-west".into());
+    console.apply(unavailable);
+    let partial = render(&mut console, size, "");
+    assert!(
+        partial.contains("! inbox unavailable: roads-west"),
+        "{partial}"
+    );
+    assert!(!partial.contains("y:merge"), "{partial}");
 }
 
 #[test]
@@ -478,7 +525,7 @@ fn a_refreshed_head_keeps_the_selected_review_and_invalidates_its_confirmation()
         ));
     }
     let text = render(&mut console, size, &notice);
-    let selected = text.lines().find(|line| line.starts_with("│>")).unwrap();
+    let selected = text.lines().find(|line| line.starts_with('>')).unwrap();
     assert!(selected.contains("roads/bridges"), "{text}");
 }
 
@@ -502,7 +549,7 @@ fn a_complete_refresh_removes_the_incomplete_notice_and_preserves_action_feedbac
         );
         assert!(
             text.lines().any(
-                |row| row.starts_with("│ Reviews · ") && row.contains("reviews may be missing")
+                |row| row.starts_with(" Reviews · ") && row.contains("reviews may be missing")
             ),
             "{text}"
         );
@@ -559,7 +606,7 @@ fn an_unreadable_inbox_keeps_an_empty_list_from_giving_the_all_clear() {
     let recovered = render(&mut console, size, "");
 
     assert!(
-        partial.contains("[Needs you 0]  inbox partial: roads-west")
+        partial.contains("! inbox unavailable: roads-west")
             && partial.contains("No items found")
             && !partial.contains("Nothing needs you"),
         "{partial}"
@@ -640,7 +687,7 @@ fn a_tight_header_never_shows_a_bare_incomplete_count_or_a_clipped_number() {
                     (&marked, format!("Needs you {count}?{close}")),
                     (&omitted, format!("Needs you{close}")),
                 ] {
-                    let tabs = frame.lines().nth(1).unwrap().trim_end();
+                    let tabs = frame.lines().next().unwrap().trim_end();
                     assert!(tabs.ends_with(&suffix), "expected {suffix:?} in {tabs:?}");
                     if focus == Pane::Tree {
                         assert!(tabs.starts_with("[Tree]"), "{tabs}");
@@ -652,13 +699,13 @@ fn a_tight_header_never_shows_a_bare_incomplete_count_or_a_clipped_number() {
             }
 
             let fresh = render(&mut console, (17 + digits, 24), "");
-            let tabs = fresh.lines().nth(1).unwrap().trim_end();
+            let tabs = fresh.lines().next().unwrap().trim_end();
             assert!(
                 tabs.ends_with(&format!("Needs you {count}{close}")),
                 "{fresh}"
             );
             let clipped = render(&mut console, (16 + digits, 24), "");
-            let tabs = clipped.lines().nth(1).unwrap().trim_end();
+            let tabs = clipped.lines().next().unwrap().trim_end();
             assert!(tabs.ends_with(&format!("Needs you{close}")), "{clipped}");
             if count == 0 && focus == Pane::Needs {
                 let expanded = render(&mut console, (60, 24), "");
@@ -692,16 +739,16 @@ fn both_incomplete_sources_stay_distinguishable_before_full_warnings_fit() {
             let count = if focus == Pane::Tree { "0" } else { "0]" };
             for (width, warning) in [(40, " partial"), (46, short), (70, full)] {
                 let frame = render(&mut console, (width, 24), "");
-                let tabs = frame.lines().nth(1).unwrap().trim_end();
+                let tabs = frame.lines().next().unwrap().trim_end();
                 assert!(
                     tabs.contains(&format!("Needs you {count}{warning}")),
                     "{width} columns: {tabs}"
                 );
-                if width == 70 {
-                    assert!(tabs.ends_with(": roads-west"), "{tabs}");
-                } else {
-                    assert!(tabs.ends_with(warning), "{tabs}");
-                }
+                assert!(tabs.contains(warning), "{tabs}");
+                assert_eq!(
+                    frame.lines().nth(1).unwrap().trim_end(),
+                    "! inbox unavailable: roads-west"
+                );
             }
             publish(&mut console, vec![], true);
         }
@@ -728,7 +775,8 @@ fn a_narrow_header_keeps_the_known_count_and_warnings_ahead_of_inbox_names() {
         vec![review("roads/bridges", "Repair the deck")],
         true,
     );
-    let tree = render(&mut console, (61, 24), "");
+    console.displayed -= Duration::from_secs(12);
+    let tree = render(&mut console, (60, 24), "");
     console.key(KeyCode::Tab.into(), &mut String::new(), || {});
     let needs = render(&mut console, size, "Message acknowledged");
     let narrow = render(&mut console, (30, 24), "");
@@ -739,7 +787,7 @@ fn a_narrow_header_keeps_the_known_count_and_warnings_ahead_of_inbox_names() {
         (&tree, "Needs you 2", "reviews partial"),
         (&needs, "[Needs you 2]", "reviews partial"),
     ] {
-        let header = frame.lines().nth(1).unwrap();
+        let header = frame.lines().next().unwrap();
         assert!(
             header.contains(count)
                 && header.contains(qualification)
@@ -749,7 +797,9 @@ fn a_narrow_header_keeps_the_known_count_and_warnings_ahead_of_inbox_names() {
     }
     let clipped = tree.lines().nth(1).unwrap();
     assert!(
-        clipped.contains("bay-ア") && clipped.trim_end().ends_with('…'),
+        clipped.starts_with("! data 12s old · inbox unavailable")
+            && clipped.contains("bay-ア")
+            && clipped.trim_end().ends_with('…'),
         "{tree}"
     );
     let wider = wide.lines().nth(1).unwrap();
@@ -763,9 +813,34 @@ fn a_narrow_header_keeps_the_known_count_and_warnings_ahead_of_inbox_names() {
             && needs.contains("Message acknowledged"),
         "{needs}"
     );
-    let header = narrow.lines().nth(1).unwrap();
+    let header = narrow.lines().next().unwrap();
     assert!(
         header.contains("[Needs you 2]") && header.contains("partial"),
         "{narrow}"
     );
+}
+
+#[test]
+fn the_warning_keeps_both_causes_and_fits_names_by_terminal_cells() {
+    let mut console = Console::default();
+    let mut snapshot = local::Local::default();
+    snapshot.needs.unavailable.push("bay-橋".into());
+    console.apply(snapshot);
+    console.displayed -= Duration::from_secs(12);
+
+    for (width, expected) in [
+        (42, "! data 12s old · inbox unavailable: bay-橋"),
+        (41, "! data 12s old · inbox unavailable: bay-…"),
+        (33, "! 12s old · inbox partial"),
+        (15, "! stale · inbox"),
+        (11, "! old/inbox"),
+    ] {
+        let frame = render(&mut console, (width, 24), "");
+        // TestBackend leaves a separate space in the second cell of 橋.
+        assert_eq!(
+            frame.lines().nth(1).unwrap().trim_end(),
+            expected,
+            "{frame}"
+        );
+    }
 }

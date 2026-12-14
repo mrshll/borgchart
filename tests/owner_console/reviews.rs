@@ -133,10 +133,10 @@ fn an_empty_console_waits_for_the_first_review_result_before_giving_the_all_clea
     env.wait_for("the first search to start", || {
         gh.calls("reads") == "search\n"
     });
-    let tree = screen.wait("> Tree");
+    let tree = screen.wait("[Tree]");
     screen.show_needs();
     let pending = screen.wait_for("painted Needs you empty state", |text| {
-        text.contains("> Needs you")
+        text.contains("[Needs you ")
             && (text.contains("No items found") || text.contains("Nothing needs you"))
     });
     env.write("home/reviews/search-release", "");
@@ -270,12 +270,12 @@ fn first_needs_visit_starts_at_the_top_after_reviews_and_local_updates_in_tree()
         env.write("home/reviews/search-mode", "hold\n");
         let screen = Screen::open(env, &gh.command(&["status", "-i"]), "60", "24");
         let tree_ready = |count| {
-            let prefix = format!("[Tree] │ Needs you {count}");
+            let prefix = format!("[Tree]  Needs you {count}");
             screen.wait_for(&format!("Tree with {count} needs"), |text| {
-                text.contains("> Tree")
+                text.contains("── Activity")
                     && text
                         .lines()
-                        .nth(1)
+                        .next()
                         .and_then(|tabs| tabs.strip_prefix(&prefix))
                         .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
             })
@@ -353,9 +353,9 @@ fn reviews_open_the_selected_repository_and_show_the_full_confirmation_at_both_s
     screen.call(&["set-option", "-s", "set-clipboard", "on"]);
     screen.call(&["set-buffer", "clipboard sentinel"]);
     screen.keys(&["BTab"]);
-    screen.wait("╭ Activity");
+    screen.wait("── Activity");
     screen.keys(&["y", "o", "Tab"]);
-    screen.wait("╭ > Needs you");
+    screen.wait("[Needs you ");
     let buffer = screen.call(&["show-buffer"]);
     let actions = gh.calls("actions");
     assert!(
@@ -435,6 +435,42 @@ fn reviews_open_the_selected_repository_and_show_the_full_confirmation_at_both_s
         "browse 42 --repo github.com/roads/bridges\nbrowse 42 --repo github.com/roads/tunnels\n"
             .repeat(2)
     );
+    screen.close();
+}
+
+#[test]
+fn a_new_warning_prevents_merge_when_it_displaces_a_confirmation_field() {
+    let roads = Roads::new();
+    roads.create("east");
+    let env = &roads.env;
+    let gh = Reviews::install(env);
+    let review = pull("roads/bridges", "Repair west pier", passing());
+    gh.search(std::slice::from_ref(&review));
+    gh.exact(&review);
+    let (gate, screen) = ReadGate::with_command(env, gh.command(&["status", "-i"]));
+    screen.show_needs();
+    screen.wait("o:open");
+    gate.arm("held-for-warning", "list-windows");
+    screen.keys(&["m"]);
+    screen.wait("y:merge");
+    screen.call(&["resize-window", "-x", "60", "-y", "9"]);
+    screen.wait_for("all fields visible at 60×9", |text| {
+        text.lines().count() == 9 && text.contains("Method: merge") && text.contains("y:merge")
+    });
+    gate.entered("held-for-warning");
+    let cramped = screen.wait_for("the stale warning takes one confirmation row", |text| {
+        text.lines().count() == 9 && displayed_age(text).is_some()
+    });
+    assert!(
+        cramped.contains("Widen or enlarge to confirm")
+            && !cramped.contains("Method: merge")
+            && !cramped.contains("y:merge"),
+        "{cramped}"
+    );
+    screen.keys(&["y", "n"]);
+    screen.wait("Merge cancelled");
+    assert!(gh.calls("actions").is_empty());
+    gate.release("held-for-warning");
     screen.close();
 }
 
@@ -640,9 +676,9 @@ fn missing_auth_and_failed_search_leave_tree_usable() {
             "{text}"
         );
         screen.keys(&["Tab"]);
-        assert!(screen.wait("prefix+d:detach").contains("> Tree"));
+        assert!(screen.wait("prefix+d:detach").starts_with("[Tree]"));
         screen.keys(&["r", "Tab"]);
-        screen.wait("> Needs you");
+        screen.wait("[Needs you ");
         screen.close();
     }
     assert_eq!(gh.calls("reads"), "search\nsearch\n");
@@ -688,11 +724,11 @@ fn paging_uses_the_list_pane_and_review_scroll_clamps_across_resizes() {
             })
         };
         // The Reviews heading and its notice share one row in either layout.
-        let page = if width == "120" { 8 } else { 3 };
+        let page = if width == "120" { 9 } else { 4 };
         screen.keys(&["PageDown"]);
         selected(page - 1);
         screen.keys(&["C-d"]);
-        selected(if width == "120" { 10 } else { 3 });
+        selected(if width == "120" { 12 } else { 4 });
         screen.keys(&["g"]);
         selected(0);
         screen.keys(&["PageDown"]);
@@ -746,9 +782,9 @@ fn paging_uses_the_list_pane_and_review_scroll_clamps_across_resizes() {
         screen.call(&["resize-window", "-x", "60", "-y", "18"]);
         let narrow = screen.wait_for("narrow detail redrawn in the lower pane", |text| {
             text.lines()
-                .nth(9)
-                .is_some_and(|row| row.starts_with("╭ Pull request"))
-                && detail_rows(text, "Pull request").count() == 5
+                .nth(8)
+                .is_some_and(|row| row.starts_with("── Pull request"))
+                && detail_rows(text, "Pull request").count() == 7
                 && text
                     .lines()
                     .nth(17)
@@ -769,9 +805,9 @@ fn paging_uses_the_list_pane_and_review_scroll_clamps_across_resizes() {
             text.lines().count() == 36
                 && text
                     .lines()
-                    .nth(2)
-                    .is_some_and(|row| row.contains("╮╭ Pull request"))
-                && detail_rows(text, "Pull request").count() == 30
+                    .nth(33)
+                    .is_some_and(|row| row.contains("┴── Pull request"))
+                && detail_rows(text, "Pull request").count() == 32
                 && detail_rows(text, "Pull request").last() == Some(last_line.as_str())
         });
         let wide_end = end_offset(&wide);
@@ -881,9 +917,9 @@ fn a_review_notice_follows_the_heading_while_paging_one_item_at_a_time() {
         assert_visible(expected);
     }
     for width in [64, 44] {
-        screen.call(&["resize-window", "-x", &width.to_string(), "-y", "10"]);
+        screen.call(&["resize-window", "-x", &width.to_string(), "-y", "7"]);
         let frame = screen.wait_for("standalone review warning with hidden items", |text| {
-            needs_list_bottom(text, width, 10).is_some_and(|row| row.contains("0 of 4"))
+            needs_list_bottom(text, width, 7).is_some_and(|row| row.contains("0 of 4"))
                 && needs_rows(text).any(|row| row.contains("reviews may be missing"))
                 && !text.contains("e:done")
         });
@@ -891,7 +927,7 @@ fn a_review_notice_follows_the_heading_while_paging_one_item_at_a_time() {
         assert!(row.trim_start().starts_with("Reviews · GitHub"), "{frame}");
         assert_eq!(row.contains("Enlarge terminal"), width == 64, "{frame}");
         assert!(
-            !frame.contains("╭ Message") && !frame.contains("╭ Pull request"),
+            !frame.contains("── Message") && !frame.contains("── Pull request"),
             "{frame}"
         );
     }
@@ -1181,7 +1217,7 @@ fn merge_needs_a_visible_confirmation_and_uses_only_an_allowed_method() {
     screen.wait("Merge cancelled");
     screen.keys(&["m"]);
     screen.wait("y:merge");
-    screen.call(&["resize-window", "-x", "60", "-y", "11"]);
+    screen.call(&["resize-window", "-x", "60", "-y", "10"]);
     screen.wait("Widen or enlarge to confirm");
     screen.keys(&["y"]);
     assert!(gh.calls("actions").is_empty());
@@ -1219,7 +1255,7 @@ fn closing_the_console_ends_its_in_flight_review_read() {
     let gh = Reviews::install(&env);
     env.write("home/reviews/search-mode", "hang\n");
     let screen = Screen::open(&env, &gh.command(&["status", "-i"]), "120", "36");
-    screen.wait("> Tree");
+    screen.wait("[Tree]");
     env.wait_for("fake gh to stall", || !gh.calls("child").trim().is_empty());
     let pid = gh.calls("child").trim().parse::<i32>().unwrap();
     screen.close();

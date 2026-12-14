@@ -6,13 +6,13 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
+use ratatui::widgets::{Clear, Paragraph};
 
 use crate::runtime;
 use crate::tree::Tone;
 
 use super::{Confirmation, Console, Modal, Need, Pane};
-use crate::tui::{activity::label, safe_chars, summary_line, tone_style};
+use crate::tui::{TreePane, activity::label, safe_chars, tone_style};
 
 const PAGE_KEYS: &str = "g/G  pgup/dn  ^u/^d";
 const PANE_KEYS: &str = "tab/shift-tab:switch  q:quit";
@@ -27,68 +27,49 @@ impl Console {
         all: bool,
         notice: &str,
         colour: bool,
-        draw_tree: impl FnOnce(&mut Frame, Rect),
+        draw_tree: impl FnOnce(&mut Frame, Rect, TreePane<'_>),
     ) {
         let area = frame.area();
+        let stale_age = self.stale_age(Instant::now());
+        let warning = self.warning_line(stale_age, usize::from(area.width), colour);
+        let has_warning = warning.is_some();
         let [band, body, footer] = Layout::vertical([
-            Constraint::Length(2),
-            Constraint::Min(1),
+            Constraint::Length(1 + u16::from(has_warning)),
+            Constraint::Min(0),
             Constraint::Length(2),
         ])
         .areas(area);
-        let stale_age = self.stale_age(Instant::now());
+        let summary = self.summary_header(rows, usize::from(band.width), colour);
+        frame.render_widget(
+            Paragraph::new(std::iter::once(summary).chain(warning).collect::<Vec<_>>()),
+            band,
+        );
         match (&mut self.modal, self.focus) {
-            (Some(modal), _) => draw_modal(frame, body, modal, colour),
-            (None, Pane::Needs) => {
-                let [list, detail] = needs_panes(body);
-                self.draw_needs(frame, list, colour, stale_age.is_some());
-                self.draw_detail(frame, detail, colour);
-            }
+            (Some(modal), _) => draw_modal(frame, body, modal, has_warning, colour),
+            (None, Pane::Needs) => self.draw_needs_panes(frame, body, colour, stale_age.is_some()),
             (None, Pane::Tree) => {
                 let show_activity = body.height >= MIN_TREE_HEIGHT + MIN_ACTIVITY_HEIGHT;
                 let activity_height = if show_activity {
                     (body.height / 3).max(MIN_ACTIVITY_HEIGHT)
                 } else {
-                    // Keep a border and at least one Tree row before adding the cue.
-                    u16::from(body.height > 3)
+                    // Leave at least one Tree row before adding the cue.
+                    u16::from(body.height > 1)
                 };
                 let [tree, activity] =
                     Layout::vertical([Constraint::Min(0), Constraint::Length(activity_height)])
                         .areas(body);
-                draw_tree(frame, tree);
-                if show_activity {
-                    self.draw_activity(frame, activity, colour);
+                let [rule, content] = split_rule(activity);
+                let title = if show_activity {
+                    "Activity · UTC"
                 } else {
-                    frame.render_widget(
-                        Paragraph::new("Activity hidden · enlarge terminal"),
-                        activity,
-                    );
+                    "Activity hidden"
+                };
+                draw_tree(frame, tree, TreePane::Open { rule, title });
+                if show_activity {
+                    self.draw_activity(frame, content, colour);
                 }
             }
         }
-        let mut summary = summary_line(rows, colour);
-        for span in &mut summary.spans {
-            if let Some(count) = span
-                .content
-                .trim()
-                .strip_prefix("! ")
-                .and_then(|s| s.strip_suffix(" need you"))
-            {
-                let label = if count == "1" { "alert" } else { "alerts" };
-                span.content = format!("! {count} {label}").into();
-            }
-        }
-        if let Some(age) = stale_age {
-            summary.spans.insert(
-                2,
-                Span::styled(
-                    format!("data {age}s old  "),
-                    tone_style(Tone::Faded, colour),
-                ),
-            );
-        }
-        let tabs = self.summary_tabs(usize::from(band.width));
-        frame.render_widget(Paragraph::new(vec![summary, tabs]), band);
 
         let movement = || {
             let full = format!("j/k:move  {PAGE_KEYS}  {PANE_KEYS}");
@@ -148,111 +129,77 @@ impl Console {
         );
     }
 
-    fn summary_tabs(&self, width: usize) -> Line<'static> {
-        let (prefix, compact_prefix, close) = match self.focus {
-            Pane::Tree => ("[Tree] │ Needs you", "[Tree] Needs you", ""),
-            Pane::Needs => ("Tree │ [Needs you", "Tree [Needs you", "]"),
-        };
-        let bold = Style::default().add_modifier(Modifier::BOLD);
-        let count = self.needs.items.len();
-        let count_style = if count > 0 { bold } else { Style::default() };
-        let mut number = format!(" {count}");
-        let inbox_partial = !self.needs.unavailable.is_empty();
-        let warnings: &[&str] = match (
-            self.reviews.checking(),
-            self.reviews.notice.is_some(),
-            inbox_partial,
-        ) {
-            (true, _, true) => &[
-                "  checking reviews  inbox partial",
-                "  checking  inbox partial",
-                " partial",
-            ],
-            (true, _, false) => &["  checking reviews", " checking"],
-            (_, true, true) => &[
-                "  reviews partial  inbox partial",
-                "  reviews, inbox partial",
-                " partial",
-            ],
-            (_, true, false) => &["  reviews partial", " partial"],
-            (_, false, true) => &["  inbox partial", " partial"],
-            _ => &[""],
-        };
-        let fit_prefix = |suffix_width| {
-            [prefix, compact_prefix]
-                .into_iter()
-                .find(|prefix| Span::raw(*prefix).width() + close.len() + suffix_width <= width)
-        };
-        let fitted = warnings.iter().find_map(|&warning| {
-            fit_prefix(number.len() + warning.len()).map(|prefix| (prefix, warning))
-        });
-        let (prefix, warning) = if let Some(fitted) = fitted {
-            fitted
-        } else if !warnings[0].is_empty()
-            && let Some(prefix) = fit_prefix(number.len() + 1)
-        {
-            number.push('?');
-            (prefix, "")
-        } else {
-            number.clear();
-            (fit_prefix(0).unwrap_or(compact_prefix), "")
-        };
-        let mut tabs = Line::from(vec![
-            Span::raw(prefix),
-            Span::styled(number, count_style),
-            Span::raw(close),
-            Span::styled(warning, bold),
-        ]);
-        let name_width = width.saturating_sub(tabs.width());
-        if inbox_partial && warning == warnings[0] && name_width > 2 {
-            let names = safe(&self.needs.unavailable.join(", "))
-                .replace(['\n', '\u{2028}', '\u{2029}'], " ");
-            tabs.spans.push(Span::styled(": ", bold));
-            tabs.spans.push(Span::raw(label(&names, name_width - 2)));
-        }
-        tabs
-    }
-
     fn draw_activity(&self, frame: &mut Frame, area: Rect, colour: bool) {
-        let block = panel("Activity · UTC", false, colour);
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
         frame.render_widget(
-            Paragraph::new(self.activity.lines(inner.width, inner.height, colour)),
-            inner,
+            Paragraph::new(self.activity.lines(area.width, area.height, colour)),
+            area,
         );
     }
 
-    fn draw_detail(&mut self, frame: &mut Frame, area: Rect, colour: bool) {
+    fn draw_needs_panes(&mut self, frame: &mut Frame, area: Rect, colour: bool, stale: bool) {
+        let side_by_side = area.width >= 120;
+        let [list, detail] = needs_panes(area);
+        let [list_rule, list] = split_bottom(list);
+        self.draw_needs(frame, list, colour, stale);
+        let title = self.visible_need().map_or("", |need| detail_title(need));
+        let list_title = if side_by_side { "" } else { title };
+        let range = self
+            .needs_view
+            .range_title(rule_position_width(list_rule.width, list_title))
+            .or_else(|| {
+                self.needs_view
+                    .range_title(rule_position_width(list_rule.width, ""))
+            });
+        draw_rule(frame, list_rule, list_title, range.as_deref(), colour);
+        let detail = if side_by_side {
+            let [detail_rule, detail] = split_bottom(detail);
+            draw_rule(frame, detail_rule, title, None, colour);
+            let separator = Rect::new(list.right(), list.y, 1, list.height);
+            let rule_style = tone_style(Tone::Faded, colour);
+            for y in separator.y..separator.bottom() {
+                frame
+                    .buffer_mut()
+                    .set_string(separator.x, y, "│", rule_style);
+            }
+            if !list_rule.is_empty() {
+                frame
+                    .buffer_mut()
+                    .set_string(separator.x, list_rule.y, "┴", rule_style);
+            }
+            detail
+        } else {
+            detail
+        };
+        self.draw_detail(frame, detail);
+    }
+
+    fn draw_detail(&mut self, frame: &mut Frame, area: Rect) {
         self.detail_limit = 0;
         let Some(need) = self.visible_need() else {
             return;
         };
-        let (title, text) = detail(need);
-        let block = panel(title, false, colour);
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
-        if inner.is_empty() {
+        if area.is_empty() {
             return;
         }
-        let lines = wrap(&text, usize::from(inner.width).min(90));
-        self.detail_limit = lines.len().saturating_sub(usize::from(inner.height));
+        let text = detail(need);
+        let lines = wrap(&text, usize::from(area.width).min(90));
+        self.detail_limit = lines.len().saturating_sub(usize::from(area.height));
         self.detail_scroll = self.detail_scroll.min(self.detail_limit);
-        draw_lines(frame, inner, lines, self.detail_scroll);
+        draw_lines(frame, area, lines, self.detail_scroll);
     }
 }
 
 fn needs_panes(area: Rect) -> [Rect; 2] {
     if area.width >= 120 {
         let list = Rect {
-            width: area.width.div_ceil(2),
+            width: area.width.div_ceil(2) - 1,
             ..area
         };
         [
             list,
             Rect {
-                x: list.right(),
-                width: area.width - list.width,
+                x: list.right() + 1,
+                width: area.width - list.width - 1,
                 ..area
             },
         ]
@@ -272,17 +219,63 @@ fn needs_panes(area: Rect) -> [Rect; 2] {
     }
 }
 
-pub(super) fn panel(title: &str, focused: bool, colour: bool) -> Block<'static> {
-    Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(tone_style(
-            if focused { Tone::Team } else { Tone::Faded },
-            colour,
-        ))
-        .title(Span::styled(
-            format!(" {}{title} ", if focused { "> " } else { "" }),
+fn split_rule(area: Rect) -> [Rect; 2] {
+    let height = area.height.min(1);
+    [
+        Rect { height, ..area },
+        Rect::new(area.x, area.y + height, area.width, area.height - height),
+    ]
+}
+
+fn split_bottom(area: Rect) -> [Rect; 2] {
+    let height = area.height.saturating_sub(1);
+    [
+        Rect::new(area.x, area.y + height, area.width, area.height - height),
+        Rect { height, ..area },
+    ]
+}
+
+pub(in crate::tui) fn rule_position_width(width: u16, title: &str) -> usize {
+    let title_width = if title.is_empty() {
+        0
+    } else {
+        Span::raw(title).width() + 4
+    };
+    usize::from(width).saturating_sub(3 + title_width)
+}
+
+pub(in crate::tui) fn draw_rule(
+    frame: &mut Frame,
+    area: Rect,
+    title: &str,
+    position: Option<&str>,
+    colour: bool,
+) {
+    if area.is_empty() {
+        return;
+    }
+    let width = usize::from(area.width);
+    let position_width = position.map_or(0, |text| Span::raw(text).width() + 3);
+    let title = label(title, width.saturating_sub(position_width + 4));
+    let style = tone_style(Tone::Faded, colour);
+    let mut line = Line::default();
+    if !title.is_empty() {
+        line.push_span(Span::styled("── ", style));
+        line.push_span(Span::styled(
+            title,
             Style::default().add_modifier(Modifier::BOLD),
-        ))
+        ));
+        line.push_span(Span::styled(" ", style));
+    }
+    line.push_span(Span::styled(
+        "─".repeat(width.saturating_sub(line.width() + position_width)),
+        style,
+    ));
+    if let Some(position) = position {
+        line.push_span(Span::raw(format!(" {position} ")));
+        line.push_span(Span::styled("─", style));
+    }
+    frame.render_widget(Paragraph::new(line), area);
 }
 
 fn action_hint(need: &Need) -> &'static str {
@@ -293,52 +286,52 @@ fn action_hint(need: &Need) -> &'static str {
     }
 }
 
-fn detail(need: &Need) -> (&'static str, String) {
+fn detail_title(need: &Need) -> &'static str {
     match need {
-        Need::Message(m) => (
-            "Message",
-            format!(
-                "{} {} · {}\nFrom {}\n\n{}",
-                m.tree,
-                m.record.id,
-                safe(&m.record.at),
-                safe(&m.record.from),
-                safe(&m.record.body)
-            ),
+        Need::Message(_) => "Message",
+        Need::Blocked(_) => "Blocked member",
+        Need::Review(_) => "Pull request",
+    }
+}
+
+fn detail(need: &Need) -> String {
+    match need {
+        Need::Message(m) => format!(
+            "{} {} · {}\nFrom {}\n\n{}",
+            m.tree,
+            m.record.id,
+            safe(&m.record.at),
+            safe(&m.record.from),
+            safe(&m.record.body)
         ),
-        Need::Blocked(b) => (
-            "Blocked member",
-            format!(
-                "{}/{}\nWaiting at {}\nBlocked since {}\n\n{}",
-                b.team,
-                b.member,
-                safe(&b.kind),
-                crate::bus::time::format_utc(b.since),
-                b.command()
-            ),
+        Need::Blocked(b) => format!(
+            "{}/{}\nWaiting at {}\nBlocked since {}\n\n{}",
+            b.team,
+            b.member,
+            safe(&b.kind),
+            crate::bus::time::format_utc(b.since),
+            b.command()
         ),
-        Need::Review(review) => (
-            "Pull request",
-            format!(
-                "{}\n{}\n{}\n\n{}",
-                review.label(),
-                review.title,
-                review.checks(),
-                review.body,
-            ),
+        Need::Review(review) => format!(
+            "{}\n{}\n{}\n\n{}",
+            review.label(),
+            review.title,
+            review.checks(),
+            review.body,
         ),
     }
 }
 
-fn draw_modal(frame: &mut Frame, area: Rect, modal: &mut Modal, colour: bool) {
+fn draw_modal(frame: &mut Frame, area: Rect, modal: &mut Modal, warning: bool, colour: bool) {
     frame.render_widget(Clear, area);
     let (m, draft) = match modal {
         Modal::Reply(m, draft) => (m, draft),
-        Modal::Merge(confirmation) => return draw_confirmation(frame, area, confirmation, colour),
+        Modal::Merge(confirmation) => {
+            return draw_confirmation(frame, area, confirmation, warning, colour);
+        }
     };
-    let panel = panel("Reply", true, colour);
-    let inner = panel.inner(area);
-    frame.render_widget(panel, area);
+    let [rule, inner] = split_rule(area);
+    draw_rule(frame, rule, "Reply", None, colour);
     if inner.is_empty() {
         return;
     }
@@ -363,10 +356,15 @@ fn draw_lines(frame: &mut Frame, inner: Rect, lines: Vec<&str>, offset: usize) {
     frame.render_widget(Paragraph::new(visible), inner);
 }
 
-fn draw_confirmation(frame: &mut Frame, area: Rect, confirmation: &mut Confirmation, colour: bool) {
-    let panel = panel("Merge pull request?", true, colour);
-    let inner = panel.inner(area);
-    frame.render_widget(panel, area);
+fn draw_confirmation(
+    frame: &mut Frame,
+    area: Rect,
+    confirmation: &mut Confirmation,
+    warning: bool,
+    colour: bool,
+) {
+    let [rule, inner] = split_rule(area);
+    draw_rule(frame, rule, "Merge pull request?", None, colour);
     let review = &confirmation.review;
     let fields = format!(
         "{}\nTitle: {}\nHead: {}\n{}\nMethod: {}",
@@ -379,11 +377,11 @@ fn draw_confirmation(frame: &mut Frame, area: Rect, confirmation: &mut Confirmat
     let lines = wrap(&fields, usize::from(inner.width));
     let screen = frame.area();
     // A confirmation is actionable only after all of its fields fit in a
-    // rendered frame. Rechecking the size at the keypress fences a resize
-    // for which the new frame has not yet been drawn.
+    // rendered frame. A resize or a new warning can take space away before
+    // the next frame has been drawn.
     confirmation.drawn_at =
         (lines.len() <= usize::from(inner.height) && inner.width >= 46 && !confirmation.stale)
-            .then_some((screen.width, screen.height));
+            .then_some(((screen.width, screen.height), warning));
     frame.render_widget(
         Paragraph::new(lines.into_iter().map(Line::raw).collect::<Vec<_>>()),
         inner,
@@ -547,6 +545,82 @@ mod tests {
     }
 
     #[test]
+    fn the_header_keeps_needs_separate_from_alerts_and_drops_whole_groups() {
+        use ratatui::style::Color;
+
+        let (mut console, _) = example();
+        let mut rows: Vec<_> = (0..20)
+            .map(|i| {
+                let mut member = row(TEAM, &format!("crew-{i:02}"), None);
+                member.state = "idle".into();
+                member
+            })
+            .collect();
+        rows[0].unacked = Some(18);
+        rows.extend((0..5).map(|i| {
+            let mut member = row(TEAM, &format!("survey-{i:02}"), None);
+            member.state = "working".into();
+            member
+        }));
+        rows.extend(["crew-ash", "crew-elm"].map(|name| {
+            let mut member = row(TEAM, name, None);
+            member.state = "blocked".into();
+            member
+        }));
+        let groups = [
+            "   ! 2 alerts",
+            "  ● 5 working",
+            "  · 20 idle",
+            "  18 unacked",
+        ];
+        for (focus, prefix, active) in [
+            (Pane::Tree, "[Tree]  Needs you 3", "[Tree]"),
+            (Pane::Needs, "Tree  [Needs you 3]", "[Needs you"),
+        ] {
+            console.focus = focus;
+            let mut expected = prefix.to_owned();
+            for group in groups {
+                let below = Span::raw(&expected).width() + Span::raw(group).width() - 1;
+                let mut terminal = Terminal::new(TestBackend::new(below as u16, 24)).unwrap();
+                let mut render = |terminal: &mut Terminal<TestBackend>, colour| {
+                    paint(terminal, |frame| {
+                        console.draw(frame, &rows, false, "", colour, |_, _, _| {});
+                    })
+                };
+                let frame = render(&mut terminal, false);
+                assert_eq!(frame.lines().next().unwrap().trim_end(), expected);
+                terminal.backend_mut().resize((below + 1) as u16, 24);
+                expected.push_str(group);
+                let plain = render(&mut terminal, false);
+                assert_eq!(plain.lines().next().unwrap().trim_end(), expected);
+                for colour in [false, true] {
+                    assert_eq!(plain, render(&mut terminal, colour));
+                    let at = |label| {
+                        let byte = expected.find(label).unwrap();
+                        let x = Span::raw(&expected[..byte]).width() as u16;
+                        &terminal.backend().buffer()[(x, 0)]
+                    };
+                    assert_eq!(at(active).modifier, Modifier::BOLD);
+                    let count = at("3");
+                    let alert = at("! 2");
+                    assert_eq!(alert.modifier, Modifier::BOLD);
+                    let fg = tone_style(Tone::Alert, colour).fg.unwrap_or(Color::Reset);
+                    assert_eq!(alert.fg, fg);
+                    assert_eq!(count.fg, fg);
+                    assert_eq!(
+                        count.modifier,
+                        if colour {
+                            Modifier::BOLD | Modifier::REVERSED
+                        } else {
+                            Modifier::BOLD
+                        }
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn owner_views_use_the_full_width_and_keep_the_tree_usable_at_short_height() {
         let (mut console, section) = example();
         let sections = [section];
@@ -555,21 +629,27 @@ mod tests {
         let render = |terminal: &mut Terminal<TestBackend>, console: &mut Console| {
             let refreshed = console.refreshed;
             paint(terminal, |frame| {
-                console.draw(frame, &sections[0].rows, false, "", true, |f, area| {
-                    draw_tree(
-                        f,
-                        area,
-                        "> Tree",
-                        &sections,
-                        &lines,
-                        &mut TableState::default().with_selected(Some(0)),
-                        None,
-                        true,
-                        None,
-                        true,
-                        refreshed,
-                    );
-                });
+                console.draw(
+                    frame,
+                    &sections[0].rows,
+                    false,
+                    "",
+                    true,
+                    |f, area, pane| {
+                        draw_tree(
+                            f,
+                            area,
+                            pane,
+                            &sections,
+                            &lines,
+                            &mut TableState::default().with_selected(Some(0)),
+                            None,
+                            true,
+                            None,
+                            refreshed,
+                        );
+                    },
+                );
             })
             .lines()
             .map(str::trim_end)
@@ -690,7 +770,7 @@ mod tests {
             let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
             let render = |terminal: &mut Terminal<TestBackend>, console: &mut Console, colour| {
                 paint(terminal, |frame| {
-                    console.draw(frame, &[], false, "", colour, |_, _| {});
+                    console.draw(frame, &[], false, "", colour, |_, _, _| {});
                 })
                 .lines()
                 .map(str::trim_end)
@@ -702,14 +782,14 @@ mod tests {
             let assert_text_column = |frame: &str, text| {
                 let line = frame
                     .lines()
-                    .skip(3)
-                    .take_while(|line| line.starts_with('│'))
-                    .filter_map(|line| line.split('│').nth(1))
+                    .skip(1)
+                    .take_while(|line| !line.starts_with('─'))
+                    .map(|line| line.split_once('│').map_or(line, |(list, _)| list))
                     .find(|list| list.contains(text))
                     .unwrap();
                 assert_eq!(
-                    Span::raw(&line[..line.find(text).unwrap()]).width() + 1,
-                    8,
+                    Span::raw(&line[..line.find(text).unwrap()]).width(),
+                    7,
                     "{line}"
                 );
             };
@@ -732,7 +812,7 @@ mod tests {
                         .lines()
                         .nth(11)
                         .unwrap()
-                        .contains("1–2 of 8 · pgdn:more")
+                        .contains("1–3 of 8 · pgdn:more")
                         && !frame.contains("Reviews · 2"),
                     "{frame}"
                 );
@@ -754,7 +834,7 @@ mod tests {
                 assert!(
                     reviews
                         .lines()
-                        .any(|line| line.starts_with("│>") && line.contains("#305")),
+                        .any(|line| line.starts_with('>') && line.contains("#305")),
                     "{reviews}"
                 );
             } else {
@@ -777,7 +857,7 @@ mod tests {
         for colour in [true, false] {
             for selection in 0..3 {
                 let text = paint(&mut terminal, |frame| {
-                    console.draw(frame, &[], false, "", colour, |_, _| {});
+                    console.draw(frame, &[], false, "", colour, |_, _, _| {});
                 });
                 let buffer = terminal.backend().buffer();
                 for (index, start) in ["crew-oak", "Approve bridge detour?", "#1234"]
@@ -788,9 +868,8 @@ mod tests {
                         .lines()
                         .enumerate()
                         .find(|(_, line)| {
-                            line.split('│')
-                                .nth(1)
-                                .is_some_and(|list| list.contains(start))
+                            line.split_once('│')
+                                .is_some_and(|(list, _)| list.contains(start))
                         })
                         .unwrap();
                     let modifier = if index == selection {
@@ -799,14 +878,14 @@ mod tests {
                         Modifier::empty()
                     };
                     for y in [y, y + 1] {
-                        for x in [1, 4, 8] {
+                        for x in [0, 3, 7] {
                             let cell = &buffer[(x, y as u16)];
                             assert_eq!(cell.fg, Color::Reset, "{start}, ({x}, {y}): {text}");
                             assert_eq!(cell.bg, Color::Reset, "{start}, ({x}, {y}): {text}");
                             assert_eq!(cell.modifier, modifier, "{start}, ({x}, {y}): {text}");
                         }
                     }
-                    assert_eq!(line.starts_with("│>"), index == selection, "{text}");
+                    assert_eq!(line.starts_with('>'), index == selection, "{text}");
                 }
                 for (heading, fg) in [
                     (
@@ -818,26 +897,15 @@ mod tests {
                 ] {
                     let y = text
                         .lines()
-                        .position(|line| line.starts_with(&format!("│ {heading}")))
+                        .position(|line| line.starts_with(&format!(" {heading}")))
                         .unwrap_or_else(|| panic!("missing {heading}: {text}"));
-                    let cell = &buffer[(2, y as u16)];
+                    let cell = &buffer[(1, y as u16)];
                     assert_eq!(cell.fg, fg, "{heading}: {text}");
                     assert_eq!(cell.modifier, Modifier::BOLD, "{heading}: {text}");
                 }
-                let tabs = text.lines().nth(1).unwrap();
-                for (label, modifier) in [
-                    ("Needs you ", Modifier::empty()),
-                    ("3]", Modifier::BOLD),
-                    ("reviews partial", Modifier::BOLD),
-                ] {
-                    let prefix = &tabs[..tabs.find(label).unwrap()];
-                    let cell = &buffer[(Span::raw(prefix).width() as u16, 1)];
-                    assert_eq!(cell.fg, Color::Reset, "{text}");
-                    assert_eq!(cell.modifier, modifier, "{text}");
-                }
                 let review = text
                     .lines()
-                    .filter_map(|line| line.split('│').nth(1))
+                    .filter_map(|line| line.split_once('│').map(|(list, _)| list))
                     .find(|list| list.contains("#1234"))
                     .unwrap();
                 assert!(
@@ -847,15 +915,15 @@ mod tests {
                 console.key(KeyCode::Down.into(), &mut String::new(), || {});
             }
             console.key(KeyCode::Char('g').into(), &mut String::new(), || {});
-            terminal.backend_mut().resize(120, 8);
+            terminal.backend_mut().resize(120, 5);
             let text = paint(&mut terminal, |frame| {
-                console.draw(frame, &[], false, "", colour, |_, _| {});
+                console.draw(frame, &[], false, "", colour, |_, _, _| {});
             });
             let y = text
                 .lines()
-                .position(|line| line.starts_with("│ Reviews · GitHub reviews may be missing"))
+                .position(|line| line.starts_with(" Reviews · GitHub reviews may be missing"))
                 .unwrap_or_else(|| panic!("missing standalone review warning: {text}"));
-            let cell = &terminal.backend().buffer()[(2, y as u16)];
+            let cell = &terminal.backend().buffer()[(1, y as u16)];
             assert_eq!(cell.fg, Color::Reset, "{text}");
             assert_eq!(cell.modifier, Modifier::BOLD, "{text}");
             terminal.backend_mut().resize(120, 24);
@@ -863,15 +931,15 @@ mod tests {
 
         terminal.backend_mut().resize(200, 60);
         let wide = paint(&mut terminal, |frame| {
-            console.draw(frame, &[], false, "", false, |_, _| {});
+            console.draw(frame, &[], false, "", false, |_, _, _| {});
         });
         assert!(wide.contains(&format!("{REPO} #1234")), "{wide}");
         console.key(KeyCode::Char('G').into(), &mut String::new(), || {});
         let detail = paint(&mut terminal, |frame| {
-            console.draw(frame, &[], false, "", false, |_, _| {});
+            console.draw(frame, &[], false, "", false, |_, _, _| {});
         });
         assert!(
-            detail.contains("╭ Pull request") && detail.contains(&format!("{REPO} #1234")),
+            detail.contains("── Pull request") && detail.contains(&format!("{REPO} #1234")),
             "{detail}"
         );
     }
@@ -908,7 +976,7 @@ mod tests {
                 );
             }
             for colour in [true, false] {
-                for width in [34, 120] {
+                for width in [32, 118] {
                     let mut terminal = Terminal::new(TestBackend::new(width, 5)).unwrap();
                     let text = paint(&mut terminal, |frame| {
                         console.draw_activity(frame, frame.area(), colour);
@@ -922,20 +990,20 @@ mod tests {
                         let (y, line) = text
                             .lines()
                             .enumerate()
-                            .find(|(_, line)| line.starts_with(&format!("│ 12:00:{time} ")))
+                            .find(|(_, line)| line.starts_with(&format!(" 12:00:{time} ")))
                             .unwrap();
                         let preview = line.find(preview).unwrap_or_else(|| panic!("{line}"));
                         let preview = Span::raw(&line[..preview]).width() as u16;
-                        let cell = &buffer[(2, y as u16)];
+                        let cell = &buffer[(1, y as u16)];
                         let faded = tone_style(Tone::Faded, colour).fg.unwrap_or(Color::Reset);
                         assert_eq!(cell.fg, faded, "{line}");
                         assert_eq!(cell.modifier, Modifier::empty(), "{line}");
-                        let route = if owner && width == 120 {
+                        let route = if owner && width == 118 {
                             Modifier::BOLD
                         } else {
                             Modifier::empty()
                         };
-                        for x in 11..preview {
+                        for x in 10..preview {
                             let cell = &buffer[(x, y as u16)];
                             if cell.symbol() != " " {
                                 assert_eq!(cell.fg, Color::Reset, "{line}");
@@ -945,8 +1013,8 @@ mod tests {
                         let cell = &buffer[(preview, y as u16)];
                         assert_eq!(cell.fg, Color::Reset, "{line}");
                         assert_eq!(cell.modifier, Modifier::empty(), "{line}");
-                        if width == 34 {
-                            let marker = &buffer[(width - 2, y as u16)];
+                        if width == 32 {
+                            let marker = &buffer[(width - 1, y as u16)];
                             assert_eq!(marker.symbol(), "…", "{line}");
                             assert_eq!(marker.fg, Color::Reset, "{line}");
                             assert_eq!(marker.modifier, Modifier::empty(), "{line}");
@@ -987,7 +1055,7 @@ mod tests {
                 ..record
             },
         );
-        for width in [1, 6, 16, 24, 27, 28, 41, 42, 60, 120, 200] {
+        for width in [1, 2, 4, 6, 16, 24, 25, 26, 39, 40, 60, 120, 200] {
             let mut terminal = Terminal::new(TestBackend::new(width, 5)).unwrap();
             let screen = paint(&mut terminal, |frame| {
                 console.draw_activity(frame, frame.area(), false);
@@ -1001,31 +1069,28 @@ mod tests {
                 "{screen}"
             );
             if width > 1 {
-                for row in &rows[1..=2] {
-                    assert!(row.starts_with('│') && row.ends_with('│'), "{screen}");
-                }
-                let (west, pier) = if width == 6 {
+                let (west, pier) = if width <= 4 {
                     ("W…", "P…")
                 } else {
                     ("We", "Pi")
                 };
-                assert!(rows[1].contains(west) && rows[2].contains(pier), "{screen}");
+                assert!(rows[0].contains(west) && rows[1].contains(pier), "{screen}");
             }
             if width >= 16 {
-                for (row, child, preview) in [(rows[1], "oak", "West"), (rows[2], "fir", "Pier A")]
+                for (row, child, preview) in [(rows[0], "oak", "West"), (rows[1], "fir", "Pier A")]
                 {
                     let (identity, _) = row.split_once(preview).expect(&screen);
                     assert!(identity.contains(child), "{screen}");
-                    assert_eq!(identity.contains("01:02:03"), width >= 28, "{screen}");
-                    assert_eq!(identity.contains('→'), width >= 42, "{screen}");
+                    assert_eq!(identity.contains("01:02:03"), width >= 26, "{screen}");
+                    assert_eq!(identity.contains('→'), width >= 40, "{screen}");
                 }
             }
             if width == 60 {
                 assert!(
-                    rows[1].contains('…') && rows[2].contains("Pier A 橋"),
+                    rows[0].contains('…') && rows[1].contains("Pier A 橋"),
                     "{screen}"
                 );
-                let sibling = rows[2].split_once('→').unwrap().1;
+                let sibling = rows[1].split_once('→').unwrap().1;
                 assert!(
                     sibling.contains("oak/") && sibling.contains("lm"),
                     "{screen}"
@@ -1033,14 +1098,14 @@ mod tests {
             }
             if width == 200 {
                 assert!(
-                    rows[1].contains("→ bridge-crew-eastbound")
-                        && rows[2].contains("→ roads-west/river-crossing-span-oak/crew-elm")
-                        && rows[2].contains("Pier A 橋")
-                        && rows[2].contains("BC D"),
+                    rows[0].contains("→ bridge-crew-eastbound")
+                        && rows[1].contains("→ roads-west/river-crossing-span-oak/crew-elm")
+                        && rows[1].contains("Pier A 橋")
+                        && rows[1].contains("BC D"),
                     "{screen}"
                 );
             }
-            assert!(!rows[3].contains("橋"), "{screen}");
+            assert!(!rows[2].contains("橋"), "{screen}");
         }
     }
 
@@ -1051,19 +1116,18 @@ mod tests {
         let short_prefix = "Pier".to_owned() + &"\u{001b}".repeat(1017) + "e\u{301}";
         let joined = "👩\u{200d}🔧";
         for (width, body, expected) in [
-            (2, "Tie".to_owned(), ""),
-            (3, "Tie".to_owned(), "…"),
-            (3, "لا".to_owned(), "…"),
-            (4, "ｶﾞ".to_owned(), "…"),
+            (1, "Tie".to_owned(), "…"),
+            (1, "لا".to_owned(), "…"),
+            (2, "ｶﾞ".to_owned(), "…"),
             // TestBackend stores a space in the second cell of each wide grapheme.
-            (5, "橋e\u{301}".to_owned(), "橋 e\u{301}"),
-            (5, "橋e\u{301}x".to_owned(), "橋 …"),
-            (5, "Ae\u{301}橋".to_owned(), "Ae\u{301}…"),
-            (5, format!("{joined}橋"), "👩\u{200d}🔧 …"),
+            (3, "橋e\u{301}".to_owned(), "橋 e\u{301}"),
+            (3, "橋e\u{301}x".to_owned(), "橋 …"),
+            (3, "Ae\u{301}橋".to_owned(), "Ae\u{301}…"),
+            (3, format!("{joined}橋"), "👩\u{200d}🔧 …"),
             (120, short_prefix.clone(), "Piere\u{301}"),
             (120, short_prefix + "\u{301}", "Pier…"),
-            (5, "AB".to_owned() + &"橋".repeat(400), "AB…"),
-            (5, exact_limit.clone(), "橋 …"),
+            (3, "AB".to_owned() + &"橋".repeat(400), "AB…"),
+            (3, exact_limit.clone(), "橋 …"),
         ] {
             let mut console = Console::default();
             console.activity.record(TEAM, &request(1, at, &body));
@@ -1071,8 +1135,7 @@ mod tests {
             let text = paint(&mut terminal, |frame| {
                 console.draw_activity(frame, frame.area(), true);
             });
-            let row = text.lines().nth(1).unwrap();
-            let content = row.strip_prefix('│').unwrap().strip_suffix('│').unwrap();
+            let content = text.lines().next().unwrap();
             let preview = if width >= 120 {
                 content.split_once("→ owner  ").unwrap().1
             } else {
@@ -1087,12 +1150,7 @@ mod tests {
         let text = paint(&mut terminal, |frame| {
             console.draw_activity(frame, frame.area(), false);
         });
-        let row = text
-            .lines()
-            .nth(1)
-            .unwrap()
-            .trim_end_matches('│')
-            .trim_end();
+        let row = text.lines().next().unwrap().trim_end();
         assert!(row.ends_with("橋 A") && !row.contains('…'), "{text}");
     }
 
@@ -1123,7 +1181,7 @@ mod tests {
 
         let mut terminal = Terminal::new(TestBackend::new(90, 220)).unwrap();
         let screen = paint(&mut terminal, |frame| {
-            console.draw(frame, &[], false, "", false, |_, _| {});
+            console.draw(frame, &[], false, "", false, |_, _, _| {});
         });
         let traffic: Vec<_> = screen.lines().filter(|row| row.contains(" → ")).collect();
         assert_eq!(traffic.len(), 64);

@@ -107,7 +107,7 @@ fn status_i_attaches_detaches_and_quits() {
     let clients = || tmux(&private, &inner, &["list-clients"]).lines().count();
     let dump = || format!("outer screen:\n{}", screen());
 
-    wait("Tree has focus", || screen().contains("> Tree"), dump);
+    wait("Tree has focus", || screen().starts_with("[Tree]"), dump);
     wait(
         "the status screen",
         || screen().contains(" folder ") && screen().contains("alpha"),
@@ -198,13 +198,13 @@ fn status_i_attaches_detaches_and_quits() {
 
     // The short pane has room for one Tree row. Move past alpha and attach
     // to the trust prompt from the row scrolled into view.
-    tmux(&private, &outer, &["resize-window", "-x", "60", "-y", "7"]);
+    tmux(&private, &outer, &["resize-window", "-x", "60", "-y", "6"]);
     wait(
         "only the selected alpha row fits",
         || {
             let tree = screen();
             tree.lines()
-                .any(|line| line.starts_with("│>") && line.contains("alpha"))
+                .any(|line| line.starts_with('>') && line.contains("alpha"))
                 && !tree.contains("beta")
         },
         dump,
@@ -214,7 +214,7 @@ fn status_i_attaches_detaches_and_quits() {
         "the selected blocked beta row fits after scrolling",
         || {
             screen().lines().any(|line| {
-                line.starts_with("│>")
+                line.starts_with('>')
                     && line.contains("beta")
                     && line.contains("blocked (folder trust)")
             })
@@ -257,7 +257,7 @@ fn status_i_attaches_detaches_and_quits() {
     let selected = || {
         screen()
             .lines()
-            .find(|l| l.starts_with("│> "))
+            .find(|l| l.starts_with("> "))
             .unwrap_or_default()
             .to_string()
     };
@@ -388,7 +388,7 @@ fn bare_status_i_shows_every_team_and_attaches_in_the_selected_one() {
     let ids = instances();
     wait(
         "owner status defaults to Tree",
-        || screen().contains("> Tree") && screen().contains("Needs you 0"),
+        || screen().starts_with("[Tree]") && screen().contains("Needs you 0"),
         dump,
     );
     // Each team's header line, then its tree with alpha idle.
@@ -412,7 +412,7 @@ fn bare_status_i_shows_every_team_and_attaches_in_the_selected_one() {
     assert!(!s.contains(" · row "), "{s}");
 
     // Rows: first header, its alpha, second header, its alpha.
-    tmux(&private, &outer, &["resize-window", "-x", "100", "-y", "9"]);
+    tmux(&private, &outer, &["resize-window", "-x", "100", "-y", "7"]);
     wait(
         "the first header shows its position",
         || screen().contains(" row 1/4 "),

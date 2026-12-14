@@ -8,7 +8,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use super::draw::{panel, safe, wrap};
+use super::draw::{safe, wrap};
 use super::{Console, Movement, Need};
 use crate::tree::Tone;
 use crate::tui::{activity::label, needs::Group, relative_age, tone_style};
@@ -124,25 +124,21 @@ impl Viewport {
         }
     }
 
-    fn range_title(&self, width: usize) -> Option<String> {
+    pub(super) fn range_title(&self, width: usize) -> Option<String> {
         let total = self.section_starts.len();
         if self.visible.len() == total {
             return None;
         }
         let range = if self.visible.is_empty() {
-            format!(" 0 of {total} ")
+            format!("0 of {total}")
         } else {
-            format!(
-                " {}–{} of {total} ",
-                self.visible.start + 1,
-                self.visible.end
-            )
+            format!("{}–{} of {total}", self.visible.start + 1, self.visible.end)
         };
         let more = match (self.visible.start > 0, self.visible.end < total) {
             _ if self.visible.is_empty() => "",
-            (true, true) => "· pgup/dn:more ",
-            (true, false) => "· pgup:more ",
-            (false, true) => "· pgdn:more ",
+            (true, true) => " · pgup/dn:more",
+            (true, false) => " · pgup:more",
+            (false, true) => " · pgdn:more",
             (false, false) => "",
         };
         if Span::raw(&range).width() + Span::raw(more).width() <= width {
@@ -154,9 +150,7 @@ impl Viewport {
 }
 
 impl Console {
-    pub(super) fn draw_needs(&mut self, frame: &mut Frame, area: Rect, colour: bool, stale: bool) {
-        let mut block = panel("Needs you", true, colour);
-        let inner = block.inner(area);
+    pub(super) fn draw_needs(&mut self, frame: &mut Frame, inner: Rect, colour: bool, stale: bool) {
         let panel_width = usize::from(inner.width);
         let measure = usize::from(inner.width.saturating_sub(GUTTER + 1)).min(110);
         let notice = self.reviews.notice;
@@ -173,12 +167,6 @@ impl Console {
         });
         let view = &mut self.needs_view;
         view.fit(height, section_starts, noticed_reviews, self.selected);
-        if area.height >= 2
-            && let Some(title) = view.range_title(panel_width)
-        {
-            block = block.title_bottom(title);
-        }
-        frame.render_widget(block, area);
         if inner.is_empty() {
             return;
         }

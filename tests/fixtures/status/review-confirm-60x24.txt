@@ -1,24 +1,24 @@
-borgchart    nothing running
-Tree │ [Needs you 2]
-╭ > Merge pull request? ───────────────────────────────────╮
-│roads/bridges #42                                         │
-│Title: Repair west pier                                   │
-│Head: 8a71dca9bb44021397fac2234119da8861ab3ce0            │
-│Checks passing                                            │
-│Method: merge                                             │
-│                                                          │
-│                                                          │
-│                                                          │
-│                                                          │
-│                                                          │
-│                                                          │
-│                                                          │
-│                                                          │
-│                                                          │
-│                                                          │
-│                                                          │
-│                                                          │
-│                                                          │
-╰──────────────────────────────────────────────────────────╯
+Tree  [Needs you 2]   nothing running
+── Merge pull request? ─────────────────────────────────────
+roads/bridges #42
+Title: Repair west pier
+Head: 8a71dca9bb44021397fac2234119da8861ab3ce0
+Checks passing
+Method: merge
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 y:merge
 n/esc/q:cancel

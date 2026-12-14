@@ -1,36 +1,36 @@
-borgchart    ! 1 alert  · 1 idle
-[Tree] │ Needs you 3
-╭ > Tree ──────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
-│> roads-west-bridge-inspection  folder /example/bridges                                                               │
-│  └─ · crew-owl-01    idle                           - default                                                        │
-│     └─ ? crew-oak    blocked (folder trust) 20m     Λ                                                                │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-╭ Activity · UTC ──────────────────────────────────────────────────────────────────────────────────────────────────────╮
-│ 11:59:57 roads-east/span-fir           crew-ash    → crew-elm  The west pier survey finished before the rain. The cr…│
-│ 11:30:00 roads-west                    lead-owl    → roads-east/lead-owl  Inspect the bridge                         │
-│ 11:22:00 roads-west-bridge-inspection  crew-owl-01 → owner  Approve bridge detour? After the night test.             │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+[Tree]  Needs you 3   ! 1 alert  · 1 idle
+> roads-west-bridge-inspection  folder /example/bridges
+  └─ · crew-owl-01    idle                           - default
+     └─ ? crew-oak    blocked (folder trust) 20m     Λ
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+── Activity · UTC ──────────────────────────────────────────────────────────────────────────────────────────────────────
+ 11:59:57 roads-east/span-fir           crew-ash    → crew-elm  The west pier survey finished before the rain. The crew…
+ 11:30:00 roads-west                    lead-owl    → roads-east/lead-owl  Inspect the bridge
+ 11:22:00 roads-west-bridge-inspection  crew-owl-01 → owner  Approve bridge detour? After the night test.
+
+
+
+
+
+
+
 enter:attach/expand  +/=:expand  r:refresh  prefix+d:detach
 j/k:move  g/G  pgup/dn  ^u/^d  tab/shift-tab:switch  q:quit

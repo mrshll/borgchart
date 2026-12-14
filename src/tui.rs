@@ -723,14 +723,13 @@ fn draw(
     draw_tree(
         frame,
         top,
-        title,
+        TreePane::Boxed(title),
         sections,
         &entries(sections, headers),
         table_state,
         note,
         colour,
         spin,
-        false,
         refreshed,
     );
     let help = Line::from(format!(
@@ -747,20 +746,25 @@ fn draw(
     );
 }
 
+enum TreePane<'a> {
+    Boxed(&'a str),
+    Open { rule: Rect, title: &'a str },
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_tree(
     frame: &mut ratatui::Frame,
     top: Rect,
-    title: &str,
+    pane: TreePane<'_>,
     sections: &[Section],
     lines: &[(usize, Option<usize>)],
     table_state: &mut TableState,
     note: Option<&str>,
     colour: bool,
     spin: Option<usize>,
-    owner_mode: bool,
     refreshed: SystemTime,
 ) -> (usize, Vec<u16>) {
+    let owner_mode = matches!(pane, TreePane::Open { .. });
     // The same tree and columns as `brg status`, each team's tree its own.
     let prefixes: Vec<BTreeMap<String, String>> = sections
         .iter()
@@ -827,7 +831,11 @@ fn draw_tree(
             .max()
             .unwrap_or(0) as u16
     };
-    let inner = top.inner(Margin::new(1, 1));
+    let inner = if owner_mode {
+        top
+    } else {
+        top.inner(Margin::new(1, 1))
+    };
     let selecting = table_state.selected().is_some();
     let selection_width = if selecting { SELECTION.len() as u16 } else { 0 };
     // Keep room for names and inline details when the blocked state grows.
@@ -982,46 +990,40 @@ fn draw_tree(
             },
         )
         .collect();
-    let border_style = tone_style(
-        if owner_mode {
-            tree::Tone::Team
-        } else {
-            tree::Tone::Faded
-        },
-        colour,
-    );
-    let mut block = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(border_style)
-        .title(Span::styled(
-            format!(" {title} "),
-            Style::default().add_modifier(Modifier::BOLD),
-        ));
-    if owner_mode
-        && !inner.is_empty()
-        && heights.iter().map(|&h| usize::from(h)).sum::<usize>() > usize::from(inner.height)
-        && let Some(i) = table_state.selected()
-        && let Some(&(s, r)) = lines.get(i)
-        && let Some(position) = tree_position(
-            r.map(|r| &sections[s].tree[r]),
-            i + 1,
-            lines.len(),
-            usize::from(inner.width.saturating_sub(4)),
-        )
-    {
-        // Keep a border cell and a space on each side of the cue.
-        block = block.title_bottom(
-            Line::from(vec![
-                Span::styled(format!(" {position} "), Style::reset()),
-                Span::styled("─", border_style),
-            ])
-            .right_aligned(),
-        );
-    }
-    let table = Table::new(body, widths)
+    let mut table = Table::new(body, widths)
         .row_highlight_style(Style::default().add_modifier(Modifier::REVERSED))
-        .highlight_symbol(SELECTION)
-        .block(block);
+        .highlight_symbol(SELECTION);
+    match pane {
+        TreePane::Boxed(title) => {
+            table = table.block(
+                Block::bordered()
+                    .border_type(BorderType::Rounded)
+                    .border_style(tone_style(tree::Tone::Faded, colour))
+                    .title(Span::styled(
+                        format!(" {title} "),
+                        Style::default().add_modifier(Modifier::BOLD),
+                    )),
+            );
+        }
+        TreePane::Open { rule, title } => {
+            let overflow =
+                heights.iter().map(|&h| usize::from(h)).sum::<usize>() > usize::from(inner.height);
+            let position = table_state
+                .selected()
+                .filter(|_| overflow && !inner.is_empty())
+                .and_then(|i| {
+                    let &(s, r) = lines.get(i)?;
+                    tree_position(
+                        r.map(|r| &sections[s].tree[r]),
+                        i + 1,
+                        lines.len(),
+                        rule,
+                        title,
+                    )
+                });
+            console::draw_rule(frame, rule, title, position.as_deref(), colour);
+        }
+    }
     frame.render_stateful_widget(table, top, table_state);
     // Headers and fold labels span the row without affecting the column widths.
     // Every team, and there are none: say so, as `brg status` does.
@@ -1090,13 +1092,15 @@ fn tree_position(
     row: Option<&StatusRow>,
     position: usize,
     total: usize,
-    width: usize,
+    rule: Rect,
+    title: &str,
 ) -> Option<String> {
     let count = format!("row {position}/{total}");
-    if count.len() > width {
+    if count.len() > console::rule_position_width(rule.width, "") {
         return None;
     }
-    let address_width = width.saturating_sub(count.len() + Span::raw(" · ").width());
+    let address_width = console::rule_position_width(rule.width, title)
+        .saturating_sub(count.len() + Span::raw(" · ").width());
     let Some(row) = row.filter(|row| row.kind == "member") else {
         return Some(count);
     };
@@ -1195,24 +1199,29 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
                     let rows: Vec<_> = sections.iter().flat_map(|s| s.rows.clone()).collect();
                     let empty_note = owner.empty_note.clone();
                     let refreshed = owner.refreshed;
-                    owner.draw(f, &rows, all, &message, colour, |f, area| {
-                        let title = if headers {
-                            "> Tree".to_owned()
-                        } else {
+                    owner.draw(f, &rows, all, &message, colour, |f, mut area, pane| {
+                        if !headers && area.height > 1 {
                             let header = sections.first().map_or(title.as_str(), |s| &s.header);
-                            format!("> Tree · {header}")
-                        };
+                            f.render_widget(
+                                Paragraph::new(Span::styled(
+                                    activity::label(header, usize::from(area.width)),
+                                    Style::default().add_modifier(Modifier::BOLD),
+                                )),
+                                Rect { height: 1, ..area },
+                            );
+                            area.y += 1;
+                            area.height -= 1;
+                        }
                         (tree_height, tree_rows) = draw_tree(
                             f,
                             area,
-                            &title,
+                            pane,
                             &sections,
                             &lines,
                             &mut table_state,
                             empty_note.as_deref(),
                             colour,
                             animate.then_some(spin),
-                            true,
                             refreshed,
                         );
                     });
@@ -2228,17 +2237,26 @@ mod fold_tests {
         let mut render = |sections: &[Section], width, height, selected, owner| {
             terminal.backend_mut().resize(width, height);
             let screen = paint(&mut terminal, |frame| {
+                let mut area = frame.area();
+                let pane = if owner {
+                    area.height = area.height.saturating_sub(1);
+                    TreePane::Open {
+                        rule: Rect::new(area.x, area.bottom(), area.width, height - area.height),
+                        title: "Activity · UTC",
+                    }
+                } else {
+                    TreePane::Boxed("Tree")
+                };
                 draw_tree(
                     frame,
-                    frame.area(),
-                    "Tree",
+                    area,
+                    pane,
                     sections,
                     &entries(sections, true),
                     &mut TableState::default().with_selected(selected),
                     None,
                     true,
                     None,
-                    owner,
                     UNIX_EPOCH,
                 );
             });
@@ -2251,40 +2269,40 @@ mod fold_tests {
             }
             screen
         };
-        let address = format!("{team}/crew-oak · row 2/2 ─╯");
-        for (sections, height) in [(&plain, 3), (&wrapped, 4)] {
-            let overflow = render(sections, 60, height, Some(1), true);
+        let address = format!("{team}/crew-oak · row 2/2 ─");
+        for (sections, height) in [(&plain, 2), (&wrapped, 3)] {
+            let overflow = render(sections, 80, height, Some(1), true);
             assert!(overflow.ends_with(&address), "{overflow}");
         }
         for no_cue in [
-            render(&plain, 60, 4, Some(1), true),
+            render(&plain, 60, 3, Some(1), true),
             render(&plain, 60, 3, Some(1), false),
-            render(&plain, 60, 3, None, true),
-            render(&plain, 12, 3, Some(1), true),
-            render(&plain, 60, 2, Some(1), true),
+            render(&plain, 60, 2, None, true),
+            render(&plain, 9, 2, Some(1), true),
+            render(&plain, 60, 1, Some(1), true),
             render(&plain, 1, 1, Some(1), true),
         ] {
             assert!(!no_cue.contains("row "), "{no_cue}");
         }
-        let shortened = render(&plain, 28, 3, Some(1), true);
+        let shortened = render(&plain, 44, 2, Some(1), true);
         assert!(
-            shortened.ends_with("/crew-oak · row 2/2 ─╯") && shortened.contains('…'),
+            shortened.ends_with("/crew-oak · row 2/2 ─") && shortened.contains('…'),
             "{shortened}"
         );
-        let address_fits = render(&plain, 26, 3, Some(1), true);
+        let address_fits = render(&plain, 41, 2, Some(1), true);
         assert!(
-            address_fits.ends_with("─ …/crew-oak · row 2/2 ─╯"),
+            address_fits.ends_with(" …/crew-oak · row 2/2 ─"),
             "{address_fits}"
         );
-        let address_omitted = render(&plain, 25, 3, Some(1), true);
+        let address_omitted = render(&plain, 40, 2, Some(1), true);
         assert!(
-            address_omitted.ends_with("─ row 2/2 ─╯"),
+            address_omitted.ends_with("─ row 2/2 ─"),
             "{address_omitted}"
         );
-        let count = render(&plain, 13, 3, Some(1), true);
-        assert!(count.ends_with("─ row 2/2 ─╯"), "{count}");
-        let header = render(&plain, 60, 3, Some(0), true);
-        assert!(header.ends_with("─ row 1/2 ─╯"), "{header}");
+        let count = render(&plain, 10, 2, Some(1), true);
+        assert!(count.ends_with(" row 2/2 ─"), "{count}");
+        let header = render(&plain, 60, 2, Some(0), true);
+        assert!(header.ends_with("─ row 1/2 ─"), "{header}");
         let folded = [section(
             vec![
                 status(team, "crew-oak", None, "member", "idle"),
@@ -2294,7 +2312,7 @@ mod fold_tests {
         )];
         let fold = render(&folded, 60, 3, Some(2), true);
         assert!(
-            fold.contains("1 stopped") && fold.ends_with("─ row 3/3 ─╯"),
+            fold.contains("1 stopped") && fold.ends_with("─ row 3/3 ─"),
             "{fold}"
         );
     }
@@ -2323,7 +2341,7 @@ mod fold_tests {
         let sections = [first, second];
         let lines = entries(&sections, true);
         let mut state = TableState::default().with_selected(Some(0));
-        let mut terminal = Terminal::new(TestBackend::new(60, 8)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(60, 7)).unwrap();
         let (mut height, mut rows) = (0, Vec::new());
         let mut press = |terminal: &mut Terminal<TestBackend>,
                          movement: Option<console::Movement>| {
@@ -2335,18 +2353,14 @@ mod fold_tests {
                 )));
             }
             paint(terminal, |frame| {
+                let mut area = frame.area();
+                area.height = area.height.saturating_sub(1);
+                let pane = TreePane::Open {
+                    rule: Rect::new(area.x, area.bottom(), area.width, 1),
+                    title: "Activity hidden",
+                };
                 (height, rows) = draw_tree(
-                    frame,
-                    frame.area(),
-                    "Tree",
-                    &sections,
-                    &lines,
-                    &mut state,
-                    None,
-                    false,
-                    None,
-                    true,
-                    UNIX_EPOCH,
+                    frame, area, pane, &sections, &lines, &mut state, None, false, None, UNIX_EPOCH,
                 );
             })
         };
@@ -2357,7 +2371,7 @@ mod fold_tests {
         );
         let boundary = press(&mut terminal, Some(Page(1)));
         assert!(
-            boundary.contains("> East depot") && boundary.ends_with("─ row 6/15 ─╯"),
+            boundary.contains("> East depot") && boundary.ends_with("─ row 6/15 ─"),
             "{boundary}"
         );
         let next = press(&mut terminal, Some(Page(1)));
@@ -2366,34 +2380,34 @@ mod fold_tests {
                 && next.contains("delivery blocked since")
                 && next.contains("previous request is still waiting")
                 && !next.contains("brg attach")
-                && next.ends_with("demo/worker-1 · row 9/15 ─╯"),
+                && next.ends_with("demo/worker-1 · row 9/15 ─"),
             "{next}"
         );
         let back = press(&mut terminal, Some(Page(-1)));
         assert!(back.contains("> East depot"), "{back}");
         let crew_selected = |text: &str| {
             text.lines()
-                .any(|line| line.starts_with("│> ") && line.contains("crew-oak"))
+                .any(|line| line.starts_with("> ") && line.contains("crew-oak"))
         };
         let half = press(&mut terminal, Some(HalfPage(1)));
         assert!(
-            crew_selected(&half) && half.ends_with("demo/crew-oak · row 7/15 ─╯"),
+            crew_selected(&half) && half.ends_with("demo/crew-oak · row 7/15 ─"),
             "{half}"
         );
         let back = press(&mut terminal, Some(HalfPage(-1)));
         assert!(back.contains("> East depot"), "{back}");
 
-        terminal.backend_mut().resize(60, 3);
+        terminal.backend_mut().resize(60, 2);
         press(&mut terminal, None);
         let single = press(&mut terminal, Some(Page(1)));
         assert!(crew_selected(&single), "{single}");
         let back = press(&mut terminal, Some(Page(-1)));
         assert!(back.contains("> East depot"), "{back}");
 
-        terminal.backend_mut().resize(60, 2);
+        terminal.backend_mut().resize(60, 1);
         press(&mut terminal, None);
         press(&mut terminal, Some(console::Movement::First));
-        terminal.backend_mut().resize(60, 8);
+        terminal.backend_mut().resize(60, 7);
         let restored = press(&mut terminal, None);
         assert!(restored.contains("> East depot"), "{restored}");
         press(&mut terminal, Some(console::Movement::First));
@@ -2401,7 +2415,7 @@ mod fold_tests {
         assert!(
             equal_rows
                 .lines()
-                .any(|line| line.starts_with("│> ") && line.contains("watch-2")),
+                .any(|line| line.starts_with("> ") && line.contains("watch-2")),
             "{equal_rows}"
         );
     }
