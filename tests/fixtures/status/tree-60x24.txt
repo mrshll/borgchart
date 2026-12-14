@@ -1,24 +1,24 @@
-borgchart    needs you 3  ! 1 alert  · 1 idle
-[Tree] │ Needs you
-╭ > Tree ──────────────────────────────────────────────────╮
-│> roads-west-bridge-inspection  folder /example/bridges   │
-│  └─ · crew-owl-01  idle                        - default │
-│     └─ ? crew-oak  blocked (folder trust) 20m  Λ         │
-│                                                          │
-│                                                          │
-│                                                          │
-│                                                          │
-│                                                          │
-│                                                          │
-│                                                          │
-│                                                          │
-│                                                          │
-╰──────────────────────────────────────────────────────────╯
-╭ Activity · UTC ──────────────────────────────────────────╮
-│ 11:59:57 roads…n-fir  cre…ash → crew-elm  The west pier s│
-│ 11:30:00 roads-west   lea…owl → …-east/l…wl  Inspect the │
-│ 11:22:00 roads…ction  cre…-01 → owner  Approve bridge det│
-│                                                          │
-╰──────────────────────────────────────────────────────────╯
-enter:attach/expand  +/=:expand  r:refresh  prefix+d:detach
-j/k:move  g/G  pgup/dn  ^u/^d  tab/shift-tab:switch  q:quit
+[Tree]  Needs you 3   ! 1 alert  · 1 idle
+> roads-west-bridge-inspection  folder /example/bridges
+  └─ · crew-owl-01    idle                        - default
+     └─ ? crew-oak    blocked (folder trust) 20m  Λ
+
+
+
+
+
+
+
+
+
+
+
+
+── Activity · UTC ──────────────────────────────────────────
+roads-east  11:59  s…n-fir/c…sh -> …n-fir/c…lm  The west pi…
+roads-west  11:30  lead-owl -> roads-east/l…wl  Inspect the…
+roads-w…spection  11:22  crew-owl-01 -> @owner  Approve bri…
+
+
+
+a all  r refresh  tab needs you  q quit

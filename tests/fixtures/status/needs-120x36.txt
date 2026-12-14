@@ -1,36 +1,36 @@
-borgchart    needs you 8  nothing running
-Tree │ [Needs you]
-╭ > Needs you ─────────────────────────────────────────────╮╭ Blocked member ──────────────────────────────────────────╮
-│ Blocked · 1                                              ││harbor-engineering-c3d4/impl-k7p2                         │
-│> 20m  harbor-engineering-c3d4/impl-k7p2                  ││Waiting at folder trust                                   │
-│       folder trust                                       ││Blocked since 2026-12-13T11:40:00.000Z                    │
-│                                                          ││                                                          │
-│ harbor-design-a1b2 · 3                                   ││brg attach harbor-engineering-c3d4/impl-k7p2              │
-│  21h  Deck funding slide: pick a plate                   ││                                                          │
-│       (example.test/artifact/7SrR) and band #111 or …+1  ││                                                          │
-│  21h  Tee: pick a disc option D1.1-D1.9                  ││                                                          │
-│       (example.test/artifact/9Cwd). The two tee make …+1 ││                                                          │
-│  21h  Deck benchmark slide: keep boxes beside text       ││                                                          │
-│       (shipped), or switch to box over plate …+1         ││                                                          │
-│                                                          ││                                                          │
-│ harbor-engineering-c3d4 · 1                              ││                                                          │
-│  21h  Open the catalog pin PR from your fork (run in     ││                                                          │
-│       order): gh repo fork example/catalog --clone=f …+2 ││                                                          │
-│                                                          ││                                                          │
-│ roads-engineering-general · 1                            ││                                                          │
-│   1d  Fresh-start this lead for the new role text        ││                                                          │
-│       (handoff: notes/handoff-2026-12-11.md): brg st …+2 ││                                                          │
-│                                                          ││                                                          │
-│ Reviews · 2                                              ││                                                          │
-│   2d  example-org/example.org #354                       ││                                                          │
-│       December update: new subsets and the extended …+1  ││                                                          │
-│  43d  example-org/example.org #305                       ││                                                          │
-│       Draft lab note: latency-adjusted skill for vir …+1 ││                                                          │
-│                                                          ││                                                          │
-│                                                          ││                                                          │
-│                                                          ││                                                          │
-│                                                          ││                                                          │
-│                                                          ││                                                          │
-╰──────────────────────────────────────────────────────────╯╰──────────────────────────────────────────────────────────╯
-t:attach  y:copy  r:refresh  prefix+d:detach
-j/k:move  g/G  pgup/dn  ^u/^d  tab/shift-tab:switch  q:quit
+Tree  [Needs you 8]   nothing running
+ Blocked · 1                                               │harbor-engineering-c3d4/impl-k7p2
+> 20m  harbor-engineering-c3d4/impl-k7p2                   │Waiting at folder trust
+       folder trust                                        │Blocked since 2026-12-13T11:40:00.000Z
+                                                           │
+ harbor-design-a1b2 · 3                                    │brg attach harbor-engineering-c3d4/impl-k7p2
+  21h  Deck funding slide: pick a plate                    │
+       (example.test/artifact/7SrR) and band #111 or #000. │
+  21h  Tee: pick a disc option D1.1-D1.9                   │
+       (example.test/artifact/9Cwd). The two tee maker …+1 │
+  21h  Deck benchmark slide: keep boxes beside text        │
+       (shipped), or switch to box over plate …+1          │
+                                                           │
+ harbor-engineering-c3d4 · 1                               │
+  21h  Open the catalog pin PR from your fork (run in      │
+       order): gh repo fork example/catalog --clone=fa …+2 │
+                                                           │
+ roads-engineering-general · 1                             │
+   1d  Fresh-start this lead for the new role text         │
+       (handoff: notes/handoff-2026-12-11.md): brg sto …+2 │
+                                                           │
+ Reviews · 2                                               │
+   2d   example-org/example.org #354                      │
+       December update: new subsets and the extended …+1   │
+  43d   example-org/example.org #305                      │
+       Draft lab note: latency-adjusted skill for virt …+1 │
+                                                           │
+                                                           │
+                                                           │
+                                                           │
+                                                           │
+                                                           │
+                                                           │
+                                                           │
+───────────────────────────────────────────────────────────┴── Blocked member ──────────────────────────────────────────
+t attach  y copy  r refresh  tab tree  q quit

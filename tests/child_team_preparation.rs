@@ -592,12 +592,17 @@ fn nested_status_screens_keep_healthy_members_visible_when_a_child_team_becomes_
         let tree_screen = || {
             let text = screen();
             if watch {
-                text
+                Some(text)
+            } else if text.starts_with("[Tree]")
+                && text
+                    .lines()
+                    .last()
+                    .is_some_and(|line| line.ends_with("tab needs you  q quit"))
+            {
+                text.split_once("\n── Activity · UTC ")
+                    .map(|(tree, _)| tree.to_owned())
             } else {
-                text.lines()
-                    .take_while(|line| !line.starts_with("╭ Activity "))
-                    .collect::<Vec<_>>()
-                    .join("\n")
+                None
             }
         };
         let cmd = env.cmd(&args);
@@ -635,22 +640,16 @@ fn nested_status_screens_keep_healthy_members_visible_when_a_child_team_becomes_
             .output()
             .unwrap();
         assert!(out.status.success(), "{}", both(&out));
-        if !watch {
-            env.wait_for("owner console opens on Tree", || {
-                screen().contains("> Tree")
-            });
-        }
         let copy_name = copy.rsplit('/').next().unwrap();
-        env.wait_for("nested screen", || {
-            let tree = tree_screen();
-            tree.contains(copy_name) && tree.contains(&lead)
+        let peer_name = peer.rsplit('/').next().unwrap();
+        let lead_count = |tree: &str| tree.lines().filter(|line| line.contains(&lead)).count();
+        env.wait_for("complete nested Tree with both child teams", || {
+            tree_screen().is_some_and(|tree| {
+                tree.contains(copy_name) && tree.contains(peer_name) && lead_count(&tree) >= 2
+            })
         });
-        let text = tree_screen();
-        assert_eq!(
-            text.lines().filter(|line| line.contains(&lead)).count(),
-            2,
-            "{text}"
-        );
+        let text = tree_screen().expect("complete nested Tree");
+        assert_eq!(lead_count(&text), 2, "{text}");
         assert!(
             !text.contains(&format!("{copy}  template "))
                 && !text.contains(&format!("{copy}  folder ")),
@@ -668,19 +667,16 @@ fn nested_status_screens_keep_healthy_members_visible_when_a_child_team_becomes_
         env.wait_for(
             "screen keeps healthy rows beside unreadable child team",
             || {
-                let text = tree_screen();
-                text.contains("unreadable")
-                    && text.contains(copy_name)
-                    && text.lines().filter(|line| line.contains(&lead)).count() == 1
+                tree_screen().is_some_and(|tree| {
+                    tree.contains("unreadable")
+                        && tree.contains(copy_name)
+                        && lead_count(&tree) == 1
+                })
             },
         );
         fs::write(&path, original).unwrap();
         env.wait_for("screen recovers restored child team", || {
-            tree_screen()
-                .lines()
-                .filter(|line| line.contains(&lead))
-                .count()
-                == 2
+            tree_screen().is_some_and(|tree| lead_count(&tree) == 2)
         });
         if watch {
             env.ok(&["stop", &format!("{copy}/{lead}")]);
@@ -688,7 +684,7 @@ fn nested_status_screens_keep_healthy_members_visible_when_a_child_team_becomes_
                 let text = screen();
                 text.contains("▸ 1 stopped team")
                     && !text.contains(copy_name)
-                    && text.lines().filter(|line| line.contains(&lead)).count() == 1
+                    && lead_count(&text) == 1
             });
             env.ok(&["start", &format!("{copy}/{lead}")]);
         } else {

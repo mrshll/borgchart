@@ -1,7 +1,7 @@
 //! Owner inbox, sustained member blocks and pull request reviews.
 
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::address::{self, Instance};
@@ -14,6 +14,8 @@ use crate::runtime::{self, SendError, SendOutcome, StatusMessages, StatusRow};
 use crate::tmux::StatusRead;
 
 use super::{Section, activity::Activity, reviews::Review};
+
+mod links;
 
 const BLOCK_AGE: Duration = Duration::from_secs(120);
 
@@ -105,7 +107,7 @@ impl Message {
 
 #[derive(Clone)]
 pub(super) enum Need {
-    Message(Message),
+    Message(Message, Option<Box<Review>>),
     Blocked(Blocked),
     Review(Box<Review>),
 }
@@ -130,7 +132,7 @@ impl<'a> Group<'a> {
 impl Need {
     pub(super) fn group(&self) -> Group<'_> {
         match self {
-            Self::Message(m) => Group::Tree(&m.tree),
+            Self::Message(m, _) => Group::Tree(&m.tree),
             Self::Blocked(_) => Group::Blocked,
             Self::Review(_) => Group::Reviews,
         }
@@ -138,18 +140,17 @@ impl Need {
 
     pub(super) fn since(&self) -> Option<SystemTime> {
         match self {
-            Self::Message(m) => parse_utc(&m.record.at),
+            Self::Message(m, _) => parse_utc(&m.record.at),
             Self::Blocked(b) => Some(b.since),
             Self::Review(review) => Some(review.since),
         }
     }
 
-    pub(super) fn same_target(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Message(a), Self::Message(b)) => a.tree == b.tree && a.record.id == b.record.id,
-            (Self::Blocked(a), Self::Blocked(b)) => a == b,
-            (Self::Review(a), Self::Review(b)) => a.target == b.target,
-            _ => false,
+    pub(super) fn review(&self) -> Option<&Review> {
+        match self {
+            Self::Message(_, review) => review.as_deref(),
+            Self::Review(review) => Some(review),
+            Self::Blocked(_) => None,
         }
     }
 }
@@ -162,7 +163,23 @@ pub(super) struct Needs {
 
 impl Needs {
     pub(super) fn position(&self, target: &Need) -> Option<usize> {
-        self.items.iter().position(|need| need.same_target(target))
+        match target {
+            Need::Message(message, _) => self.message_position(message),
+            Need::Blocked(blocked) => self
+                .items
+                .iter()
+                .position(|need| matches!(need, Need::Blocked(b) if b == blocked)),
+            Need::Review(review) => self.items.iter().position(|need| {
+                need.review()
+                    .is_some_and(|other| other.target == review.target)
+            }),
+        }
+    }
+
+    pub(super) fn message_position(&self, message: &Message) -> Option<usize> {
+        self.items.iter().position(|need| {
+            matches!(need, Need::Message(m, _) if m.tree == message.tree && m.record.id == message.record.id)
+        })
     }
 
     pub(super) fn read_inbox(
@@ -175,10 +192,13 @@ impl Needs {
         match inbox(inst, observed, activity, read) {
             Ok(Some((records, complete))) => {
                 self.items.extend(records.into_iter().map(|record| {
-                    Need::Message(Message {
-                        tree: inst.id.clone(),
-                        record,
-                    })
+                    Need::Message(
+                        Message {
+                            tree: inst.id.clone(),
+                            record,
+                        },
+                        None,
+                    )
                 }));
                 if !complete {
                     self.unavailable.push(inst.id.clone());
@@ -201,7 +221,7 @@ impl Needs {
     pub(super) fn sort_local(&mut self) {
         let mut newest = BTreeMap::new();
         for need in &self.items {
-            if let Need::Message(message) = need {
+            if let Need::Message(message, _) = need {
                 let time = newest.entry(message.tree.clone()).or_insert(None);
                 *time = (*time).max(need.since());
             }
@@ -222,24 +242,54 @@ impl Needs {
 
     pub(super) fn replace_reviews(&mut self, reviews: &[Review]) {
         self.items.retain(|need| !matches!(need, Need::Review(_)));
+        let by_url: HashMap<_, _> = reviews
+            .iter()
+            .enumerate()
+            .map(|(index, review)| (review.target.url(), index))
+            .collect();
+        let mut winners = vec![None; reviews.len()];
+        for (index, need) in self.items.iter_mut().enumerate() {
+            let Need::Message(message, attached) = need else {
+                continue;
+            };
+            *attached = None;
+            let Some(&review) = (!by_url.is_empty())
+                .then(|| links::single_pull(&message.record.body))
+                .flatten()
+                .and_then(|url| by_url.get(url))
+            else {
+                continue;
+            };
+            // Compare message times across trees, independent of section order.
+            let rank = (
+                parse_utc(&message.record.at),
+                Reverse(&message.tree),
+                Reverse(message.record.seq),
+            );
+            if winners[review].is_none_or(|(_, best)| rank > best) {
+                winners[review] = Some((index, rank));
+            }
+        }
+        let winners: Vec<_> = winners
+            .into_iter()
+            .map(|winner| winner.map(|(index, _)| index))
+            .collect();
         let first = self.items.len();
-        self.items.extend(
-            reviews
-                .iter()
-                .map(|review| Need::Review(Box::new(review.clone()))),
-        );
+        for (review, winner) in reviews.iter().zip(winners) {
+            match winner.map(|index| &mut self.items[index]) {
+                Some(Need::Message(_, attached)) => *attached = Some(Box::new(review.clone())),
+                _ => self.items.push(Need::Review(Box::new(review.clone()))),
+            }
+        }
         self.items[first..].sort_by_cached_key(|need| Reverse(need.since()));
     }
 
-    pub(super) fn remove(&mut self, index: usize, selected: usize) -> usize {
-        let removed = self.items.remove(index);
-        let next =
-            (selected - usize::from(index < selected)).min(self.items.len().saturating_sub(1));
-        if !matches!(removed, Need::Message(_)) {
-            return next;
-        }
+    pub(super) fn remove_message(&mut self, index: usize, reviews: &[Review]) -> usize {
+        self.items.remove(index);
+        let next = index.min(self.items.len().saturating_sub(1));
         let target = self.items.get(next).cloned();
         self.sort_local();
+        self.replace_reviews(reviews);
         target
             .as_ref()
             .and_then(|need| self.position(need))
@@ -334,10 +384,13 @@ mod tests {
         let message = |tree: &str, seq, at: &str| {
             let mut record = record(seq, &[]);
             record.at = at.into();
-            Need::Message(Message {
-                tree: tree.into(),
-                record,
-            })
+            Need::Message(
+                Message {
+                    tree: tree.into(),
+                    record,
+                },
+                None,
+            )
         };
         let mut inbox = Needs::default();
         inbox.items.extend([
@@ -359,7 +412,7 @@ mod tests {
                 .items
                 .iter()
                 .map(|need| match need {
-                    Need::Message(m) => m.record.id.as_str(),
+                    Need::Message(m, _) => m.record.id.as_str(),
                     Need::Review(r) => r.title.as_str(),
                     Need::Blocked(_) => unreachable!(),
                 })

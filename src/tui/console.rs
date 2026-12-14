@@ -16,11 +16,13 @@ use super::{REFRESH, Section};
 use needs_list::Viewport;
 
 mod draw;
+mod header;
 mod local;
 mod needs_list;
 #[cfg(test)]
 mod tests;
 
+pub(super) use draw::{draw_rule, rule_position_width};
 pub(super) use local::Refresh;
 
 const STALE_AFTER: Duration = REFRESH.saturating_mul(2);
@@ -35,7 +37,8 @@ pub(super) struct Console {
     needs_view: Viewport,
     detail_scroll: usize,
     detail_limit: usize,
-    modal: Option<Modal>,
+    reply: Option<Reply>,
+    confirmation: Option<Confirmation>,
     pub(super) refreshed: SystemTime,
     displayed: Instant,
     pub(super) empty_note: Option<String>,
@@ -47,21 +50,25 @@ enum Pane {
     Tree,
 }
 
-enum Modal {
-    Reply(Message, String),
-    Merge(Confirmation),
+struct Reply {
+    message: Message,
+    draft: String,
+    detail_scroll: usize,
+    body_scroll: usize,
+    body_limit: usize,
+    body_height: usize,
 }
 
 struct Confirmation {
     review: Box<Review>,
     method: ReviewMergeMethod,
-    drawn_at: Option<(u16, u16)>,
+    drawn_at: Option<((u16, u16), bool)>,
     stale: bool,
 }
 
 impl Confirmation {
-    fn accepts_at(&self, size: Option<(u16, u16)>) -> bool {
-        !self.stale && self.drawn_at.is_some() && self.drawn_at == size
+    fn accepts_at(&self, size: Option<(u16, u16)>, warning: bool) -> bool {
+        !self.stale && self.drawn_at.is_some() && self.drawn_at == size.map(|size| (size, warning))
     }
 }
 
@@ -145,7 +152,8 @@ impl Default for Console {
             needs_view: Viewport::default(),
             detail_scroll: 0,
             detail_limit: 0,
-            modal: None,
+            reply: None,
+            confirmation: None,
             refreshed: SystemTime::now(),
             displayed: Instant::now(),
             empty_note: None,
@@ -192,14 +200,9 @@ impl Console {
         if !self.reviews.refresh() {
             return false;
         }
-        let selected = self.selected().cloned();
-        self.needs.replace_reviews(&self.reviews.items);
-        let index = selected
-            .as_ref()
-            .and_then(|selected| self.needs.position(selected));
-        self.select_need(index.unwrap_or(self.selected), index.is_some());
+        self.rebuild_reviews();
 
-        if let Some(Modal::Merge(confirmation)) = &mut self.modal
+        if let Some(confirmation) = &mut self.confirmation
             && !self
                 .reviews
                 .items
@@ -211,6 +214,15 @@ impl Console {
             confirmation.stale = true;
         }
         true
+    }
+
+    fn rebuild_reviews(&mut self) {
+        let selected = self.selected().cloned();
+        self.needs.replace_reviews(&self.reviews.items);
+        let index = selected
+            .as_ref()
+            .and_then(|selected| self.needs.position(selected));
+        self.select_need(index.unwrap_or(self.selected), index.is_some());
     }
 
     fn stale_age(&self, now: Instant) -> Option<u64> {
@@ -250,15 +262,8 @@ impl Console {
         }
     }
 
-    fn remove_need(&mut self, index: Option<usize>) {
-        if let Some(index) = index {
-            let next = self.needs.remove(index, self.selected);
-            self.select_need(next, index != self.selected);
-        }
-    }
-
     pub(super) fn paste(&mut self, text: &str, notice: &mut String) {
-        if let Some(Modal::Reply(_, draft)) = &mut self.modal {
+        if let Some(Reply { draft, .. }) = &mut self.reply {
             let text = text.replace("\r\n", "\n").replace('\r', "\n");
             if draft.len() + text.len() <= runtime::MAX_SEND_BYTES {
                 draft.push_str(&text);
@@ -279,26 +284,37 @@ impl Console {
         if code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
             return Input::Quit;
         }
-        if let Some(Modal::Reply(message, draft)) = &mut self.modal {
+        if let Some(reply) = &mut self.reply {
             match code {
                 KeyCode::Esc if key.modifiers.is_empty() => {
-                    self.modal = None;
+                    self.finish_reply();
                     notice.clear();
                 }
                 KeyCode::Backspace if key.modifiers.is_empty() => {
-                    draft.pop();
+                    reply.draft.pop();
                     notice.clear();
                 }
-                KeyCode::Enter if key.modifiers.is_empty() && !draft.trim().is_empty() => {
+                KeyCode::PageUp | KeyCode::PageDown
+                    if key.modifiers.is_empty() && reply.body_height > 0 =>
+                {
+                    let page = reply.body_height.saturating_sub(1).max(1);
+                    reply.body_scroll = if code == KeyCode::PageUp {
+                        reply.body_scroll.saturating_sub(page)
+                    } else {
+                        (reply.body_scroll + page).min(reply.body_limit)
+                    };
+                    notice.clear();
+                }
+                KeyCode::Enter if key.modifiers.is_empty() && !reply.draft.trim().is_empty() => {
                     before_write();
-                    match message.reply(draft) {
+                    match reply.message.reply(&reply.draft) {
                         Ok(out) => {
                             *notice = out.message;
-                            self.modal = None;
+                            self.finish_reply();
                         }
                         Err(err @ (SendError::Committed { .. } | SendError::Uncertain(_))) => {
                             *notice = err.message().into();
-                            self.modal = None;
+                            self.finish_reply();
                         }
                         Err(err) => *notice = err.message().into(),
                     }
@@ -312,7 +328,7 @@ impl Console {
             return Input::Handled;
         }
         if matches!(code, KeyCode::Tab | KeyCode::BackTab) && unmodified_or_shift(key.modifiers) {
-            self.modal = None;
+            self.confirmation = None;
             match self.focus {
                 Pane::Tree => self.show_needs(),
                 Pane::Needs => self.focus = Pane::Tree,
@@ -320,8 +336,13 @@ impl Console {
             notice.clear();
             return Input::Handled;
         }
-        if matches!(self.modal, Some(Modal::Merge(..))) {
-            return self.confirm(key, notice);
+        if self.confirmation.is_some() {
+            return self.confirm(
+                key,
+                notice,
+                || crossterm::terminal::size().ok(),
+                Review::merge,
+            );
         }
         if let Some(movement) = Movement::from_key(key) {
             if self.focus == Pane::Tree {
@@ -346,7 +367,7 @@ impl Console {
             return Input::Handled;
         }
         if !key.modifiers.is_empty()
-            && !(matches!(code, KeyCode::Char('R' | '+')) && unmodified_or_shift(key.modifiers))
+            && !(code == KeyCode::Char('R') && unmodified_or_shift(key.modifiers))
         {
             return Input::Handled;
         }
@@ -376,29 +397,45 @@ impl Console {
         Input::Handled
     }
 
-    fn confirm(&mut self, key: KeyEvent, notice: &mut String) -> Input {
+    fn finish_reply(&mut self) {
+        if let Some(reply) = self.reply.take()
+            && let Some(index) = self.needs.message_position(&reply.message)
+        {
+            self.select_need(index, true);
+            self.detail_scroll = reply.detail_scroll;
+        }
+    }
+
+    fn confirm(
+        &mut self,
+        key: KeyEvent,
+        notice: &mut String,
+        terminal_size: impl FnOnce() -> Option<(u16, u16)>,
+        merge: impl FnOnce(&Review, ReviewMergeMethod) -> Result<String, &'static str>,
+    ) -> Input {
         if !key.modifiers.is_empty() {
             return Input::Handled;
         }
         match key.code {
             KeyCode::Esc | KeyCode::Char('n' | 'q') => {
-                self.modal = None;
+                self.confirmation = None;
                 *notice = "Merge cancelled".into();
             }
             KeyCode::Char('y') => {
-                let Some(Modal::Merge(confirmation)) = self.modal.take() else {
+                let Some(confirmation) = self.confirmation.take() else {
                     return Input::Handled;
                 };
-                if !confirmation.accepts_at(crossterm::terminal::size().ok()) {
-                    self.modal = Some(Modal::Merge(confirmation));
+                let warning =
+                    self.stale_age(Instant::now()).is_some() || !self.needs.unavailable.is_empty();
+                if !confirmation.accepts_at(terminal_size(), warning) {
+                    self.confirmation = Some(confirmation);
                     return Input::Handled;
                 }
-                match confirmation.review.merge(confirmation.method) {
+                match merge(&confirmation.review, confirmation.method) {
                     Ok(outcome) => {
                         *notice = outcome;
                         self.reviews.merged(&confirmation.review.target);
-                        let index = self.needs.position(&Need::Review(confirmation.review));
-                        self.remove_need(index);
+                        self.rebuild_reviews();
                         return Input::Refresh;
                     }
                     Err(error) => *notice = error.into(),
@@ -413,58 +450,71 @@ impl Console {
         match (self.visible_need(), code) {
             (Some(need), KeyCode::Char('y')) => {
                 let result = match need {
-                    Need::Message(m) => copy(&m.record.body),
+                    Need::Message(m, None) => copy(&m.record.body),
                     Need::Blocked(b) => copy(&b.command()),
-                    Need::Review(review) => copy(&review.target.url()),
+                    Need::Message(_, Some(review)) | Need::Review(review) => {
+                        copy(&review.target.url())
+                    }
                 };
                 *notice = match result {
                     Ok(()) => "clipboard copy requested".into(),
                     Err(e) => format!("cannot write clipboard request: {e}"),
                 };
             }
-            (Some(need @ Need::Message(m)), KeyCode::Char('e')) => {
+            (Some(Need::Message(m, _)), KeyCode::Char('e')) => {
                 before_write();
                 match m.ack() {
                     Ok(()) => {
                         *notice = format!("acknowledged {} {}", m.tree, m.record.id);
-                        let index = self.needs.position(need);
-                        self.remove_need(index);
+                        let next = self
+                            .needs
+                            .remove_message(self.selected, &self.reviews.items);
+                        self.select_need(next, false);
                     }
                     Err(e) => *notice = e,
                 }
                 return Input::Refresh;
             }
-            (Some(Need::Message(m)), KeyCode::Char('R')) => {
-                self.modal = Some(Modal::Reply(m.clone(), String::new()));
+            (Some(Need::Message(m, _)), KeyCode::Char('R')) => {
+                self.reply = Some(Reply {
+                    message: m.clone(),
+                    draft: String::new(),
+                    detail_scroll: self.detail_scroll,
+                    body_scroll: 0,
+                    body_limit: 0,
+                    body_height: 0,
+                });
                 notice.clear();
             }
             (Some(Need::Blocked(b)), KeyCode::Char('t')) => {
                 return Input::Attach(b.clone());
             }
-            (Some(Need::Review(review)), KeyCode::Char('o')) => {
+            (Some(Need::Review(review) | Need::Message(_, Some(review))), KeyCode::Char('o')) => {
                 *notice = review.open_browser();
             }
-            (Some(Need::Review(review)), KeyCode::Char('m')) => match review.merge_method() {
-                Ok(method) => {
-                    let current = self
-                        .reviews
-                        .items
-                        .iter()
-                        .any(|candidate| review.same_confirmation(candidate));
-                    if !current {
-                        *notice = "PR changed. Reopen it from Needs you".into();
-                        return Input::Handled;
+            (Some(Need::Review(review) | Need::Message(_, Some(review))), KeyCode::Char('m')) => {
+                match review.merge_method() {
+                    Ok(method) => {
+                        let current = self
+                            .reviews
+                            .items
+                            .iter()
+                            .any(|candidate| review.same_confirmation(candidate));
+                        if !current {
+                            *notice = "PR changed. Reopen it from Needs you".into();
+                            return Input::Handled;
+                        }
+                        self.confirmation = Some(Confirmation {
+                            review: review.clone(),
+                            method,
+                            drawn_at: None,
+                            stale: false,
+                        });
+                        notice.clear();
                     }
-                    self.modal = Some(Modal::Merge(Confirmation {
-                        review: review.clone(),
-                        method,
-                        drawn_at: None,
-                        stale: false,
-                    }));
-                    notice.clear();
+                    Err(error) => *notice = error.into(),
                 }
-                Err(error) => *notice = error.into(),
-            },
+            }
             _ => {}
         }
         Input::Handled

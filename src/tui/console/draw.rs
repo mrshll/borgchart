@@ -1,23 +1,28 @@
 //! Drawing the owner console at the current terminal size.
 
-use std::time::Instant;
+use std::{ops::Range, time::Instant};
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
+use ratatui::widgets::{Clear, Paragraph};
 
 use crate::runtime;
 use crate::tree::Tone;
 
-use super::{Confirmation, Console, Modal, Need, Pane};
-use crate::tui::{safe_chars, summary_line, tone_style};
+use super::{Confirmation, Console, Need, Pane, Reply};
+use crate::tui::{
+    TreePane,
+    activity::{clipped, label},
+    draw_footer, fold_action, safe_chars, tone_style,
+};
 
-const PAGE_KEYS: &str = "g/G  pgup/dn  ^u/^d";
-const PANE_KEYS: &str = "tab/shift-tab:switch  q:quit";
 const MIN_TREE_HEIGHT: u16 = 8;
 const MIN_ACTIVITY_HEIGHT: u16 = 5;
+const NEEDS_SPLIT_WIDTH: u16 = 120;
+const DETAIL_MEASURE: usize = 90;
+const RULE_TITLE_PADDING: usize = 4;
 
 impl Console {
     pub(in crate::tui) fn draw(
@@ -27,181 +32,184 @@ impl Console {
         all: bool,
         notice: &str,
         colour: bool,
-        draw_tree: impl FnOnce(&mut Frame, Rect),
+        draw_tree: impl FnOnce(&mut Frame, Rect, TreePane<'_>) -> Option<Hint>,
     ) {
         let area = frame.area();
+        let stale_age = self.stale_age(Instant::now());
+        let warning = self.warning_line(stale_age, usize::from(area.width), colour);
+        let has_warning = warning.is_some();
         let [band, body, footer] = Layout::vertical([
-            Constraint::Length(2),
-            Constraint::Min(1),
-            Constraint::Length(2),
+            Constraint::Length(1 + u16::from(has_warning)),
+            Constraint::Min(0),
+            Constraint::Length(1),
         ])
         .areas(area);
-        match (&mut self.modal, self.focus) {
-            (Some(modal), _) => draw_modal(frame, body, modal, colour),
-            (None, Pane::Needs) => {
-                let [list, detail] = needs_panes(body);
-                self.draw_needs(frame, list, colour);
-                self.draw_detail(frame, detail, colour);
+        let summary = self.summary_header(rows, usize::from(band.width), colour);
+        frame.render_widget(
+            Paragraph::new(std::iter::once(summary).chain(warning).collect::<Vec<_>>()),
+            band,
+        );
+        let mut enter = None;
+        match (&mut self.reply, &mut self.confirmation, self.focus) {
+            (Some(reply), _, _) => draw_reply(frame, body, reply, colour),
+            (_, Some(confirmation), _) => {
+                draw_confirmation(frame, body, confirmation, has_warning, colour);
             }
-            (None, Pane::Tree) => {
+            (_, _, Pane::Needs) => self.draw_needs_panes(frame, body, colour, stale_age.is_some()),
+            (_, _, Pane::Tree) => {
                 let show_activity = body.height >= MIN_TREE_HEIGHT + MIN_ACTIVITY_HEIGHT;
                 let activity_height = if show_activity {
                     (body.height / 3).max(MIN_ACTIVITY_HEIGHT)
                 } else {
-                    // Keep a border and at least one Tree row before adding the cue.
-                    u16::from(body.height > 3)
+                    // Leave at least one Tree row before adding the cue.
+                    u16::from(body.height > 1)
                 };
                 let [tree, activity] =
                     Layout::vertical([Constraint::Min(0), Constraint::Length(activity_height)])
                         .areas(body);
-                draw_tree(frame, tree);
-                if show_activity {
-                    self.draw_activity(frame, activity, colour);
+                let [rule, content] = split_rule(activity);
+                let title = if show_activity {
+                    "Activity · UTC"
                 } else {
-                    frame.render_widget(
-                        Paragraph::new("Activity hidden · enlarge terminal"),
-                        activity,
-                    );
+                    "Activity hidden"
+                };
+                enter = draw_tree(frame, tree, TreePane::Open { rule, title });
+                if show_activity {
+                    self.draw_activity(frame, content, colour);
                 }
             }
         }
-        let mut summary = summary_line(rows, colour);
-        for span in &mut summary.spans {
-            if let Some(count) = span
-                .content
-                .trim()
-                .strip_prefix("! ")
-                .and_then(|s| s.strip_suffix(" need you"))
-            {
-                let label = if count == "1" { "alert" } else { "alerts" };
-                span.content = format!("! {count} {label}").into();
-            }
-        }
-        summary.spans.insert(
-            2,
-            Span::raw(format!("needs you {}  ", self.needs.items.len())),
-        );
-        if let Some(age) = self.stale_age(Instant::now()) {
-            summary.spans.insert(
-                3,
-                Span::styled(
-                    format!("data {age}s old  "),
-                    tone_style(Tone::Faded, colour),
-                ),
-            );
-        }
-        let tabs = match self.focus {
-            Pane::Tree => "[Tree] │ Needs you",
-            Pane::Needs => "Tree │ [Needs you]",
-        };
-        let hint = if self.needs.unavailable.is_empty() {
-            tabs.to_owned()
-        } else {
-            format!(
-                "{tabs}  ·  Inbox unavailable: {}",
-                self.needs.unavailable.join(", ")
-            )
-        };
-        frame.render_widget(Paragraph::new(vec![summary, Line::raw(hint)]), band);
 
-        let movement = || {
-            let full = format!("j/k:move  {PAGE_KEYS}  {PANE_KEYS}");
-            if full.len() <= usize::from(footer.width) {
-                full
-            } else {
-                format!("j/k:move  {PAGE_KEYS}  tab:switch  q:quit")
+        if !notice.is_empty() {
+            draw_footer(frame, footer, notice, [], colour);
+            return;
+        }
+        match (&self.reply, &self.confirmation, self.focus) {
+            (Some(reply), _, _) => {
+                let send = (!reply.draft.trim().is_empty()).then_some(("enter", "send"));
+                draw_footer(
+                    frame,
+                    footer,
+                    "",
+                    send.into_iter().chain([("esc", "cancel")]),
+                    colour,
+                );
             }
-        };
-        let (keys, more) = match &self.modal {
-            Some(Modal::Reply(..)) => ("enter:send  esc:cancel".into(), String::new()),
-            Some(Modal::Merge(confirmation)) => {
-                let scope = if confirmation.stale {
+            (_, Some(confirmation), _) => {
+                let status = if confirmation.stale {
                     "PR changed"
-                } else if confirmation.drawn_at.is_some() {
-                    "y:merge"
-                } else {
+                } else if confirmation.drawn_at.is_none() {
                     "Widen or enlarge to confirm"
+                } else {
+                    ""
                 };
-                (scope.into(), "n/esc/q:cancel".into())
+                let merge = status.is_empty().then_some(("y", "merge"));
+                let width = usize::from(footer.width);
+                let cancel = if width >= status.len() + "  n/esc/q cancel".len() {
+                    "n/esc/q"
+                } else {
+                    "esc"
+                };
+                let cancel_width = cancel.len() + " cancel".len();
+                let status_width = if width >= cancel_width {
+                    width.saturating_sub(cancel_width + 2)
+                } else {
+                    width
+                };
+                draw_footer(
+                    frame,
+                    footer,
+                    &label(status, status_width),
+                    merge.into_iter().chain([(cancel, "cancel")]),
+                    colour,
+                );
             }
-            None if self.focus == Pane::Tree => {
-                let fold = if all { "-:fold" } else { "+/=:expand" };
-                (
-                    format!("enter:attach/expand  {fold}  r:refresh  prefix+d:detach"),
-                    movement(),
-                )
-            }
-            None => self.visible_need().map_or_else(
-                || ("r:refresh".into(), PANE_KEYS.into()),
-                |need| {
-                    let scroll = if self.detail_limit > 0 {
-                        "  J/K:scroll"
-                    } else {
-                        ""
-                    };
-                    let detach = if matches!(need, Need::Blocked(_)) {
-                        "  prefix+d:detach"
-                    } else {
-                        ""
-                    };
-                    (
-                        format!("{}  r:refresh{scroll}{detach}", action_hint(need)),
-                        movement(),
-                    )
-                },
+            (_, _, Pane::Tree) => draw_footer(
+                frame,
+                footer,
+                "",
+                enter.into_iter().chain([
+                    fold_action(all),
+                    ("r", "refresh"),
+                    ("tab", "needs you"),
+                    ("q", "quit"),
+                ]),
+                colour,
             ),
-        };
-        let second = if !notice.is_empty() {
-            safe(notice).lines().next().unwrap_or_default().to_owned()
-        } else {
-            more
-        };
-        frame.render_widget(
-            Paragraph::new(vec![Line::raw(keys), Line::raw(second)]),
-            footer,
-        );
+            (_, _, Pane::Needs) => draw_footer(
+                frame,
+                footer,
+                "",
+                action_hints(self.visible_need()).iter().copied().chain([
+                    ("r", "refresh"),
+                    ("tab", "tree"),
+                    ("q", "quit"),
+                ]),
+                colour,
+            ),
+        }
     }
 
     fn draw_activity(&self, frame: &mut Frame, area: Rect, colour: bool) {
-        let block = panel("Activity · UTC", false, colour);
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
         frame.render_widget(
-            Paragraph::new(self.activity.lines(inner.width, inner.height, colour)),
-            inner,
+            Paragraph::new(self.activity.lines(area.width, area.height, colour)),
+            area,
         );
     }
 
-    fn draw_detail(&mut self, frame: &mut Frame, area: Rect, colour: bool) {
+    fn draw_needs_panes(&mut self, frame: &mut Frame, area: Rect, colour: bool, stale: bool) {
+        let side_by_side = area.width >= NEEDS_SPLIT_WIDTH;
+        let [list, detail] = needs_panes(area);
+        let [list_rule, list] = split_bottom(list);
+        self.draw_needs(frame, list, colour, stale);
+        let title = self.visible_need().map_or("", |need| detail_title(need));
+        let list_title = if side_by_side { "" } else { title };
+        let range = self
+            .needs_view
+            .range_title(rule_position_width(list_rule.width, list_title))
+            .or_else(|| {
+                self.needs_view
+                    .range_title(rule_position_width(list_rule.width, ""))
+            });
+        draw_rule(frame, list_rule, list_title, range.as_deref(), colour);
+        let detail = if side_by_side {
+            let [detail_rule, detail] = split_bottom(detail);
+            draw_rule(frame, detail_rule, title, None, colour);
+            draw_separator(frame, list, list_rule, colour);
+            detail
+        } else {
+            detail
+        };
+        self.draw_detail(frame, detail);
+    }
+
+    fn draw_detail(&mut self, frame: &mut Frame, area: Rect) {
         self.detail_limit = 0;
         let Some(need) = self.visible_need() else {
             return;
         };
-        let (title, text) = detail(need);
-        let block = panel(title, false, colour);
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
-        if inner.is_empty() {
+        if area.is_empty() {
             return;
         }
-        let lines = wrap(&text, usize::from(inner.width).min(90));
-        self.detail_limit = lines.len().saturating_sub(usize::from(inner.height));
+        let text = detail(need);
+        let lines = wrap(&text, usize::from(area.width).min(DETAIL_MEASURE));
+        self.detail_limit = lines.len().saturating_sub(usize::from(area.height));
         self.detail_scroll = self.detail_scroll.min(self.detail_limit);
-        draw_lines(frame, inner, lines, self.detail_scroll);
+        draw_lines(frame, area, lines, self.detail_scroll);
     }
 }
 
 fn needs_panes(area: Rect) -> [Rect; 2] {
-    if area.width >= 120 {
+    if area.width >= NEEDS_SPLIT_WIDTH {
         let list = Rect {
-            width: area.width.div_ceil(2),
+            width: area.width.div_ceil(2) - 1,
             ..area
         };
         [
             list,
             Rect {
-                x: list.right(),
-                width: area.width - list.width,
+                x: list.right() + 1,
+                width: area.width - list.width - 1,
                 ..area
             },
         ]
@@ -221,85 +229,230 @@ fn needs_panes(area: Rect) -> [Rect; 2] {
     }
 }
 
-pub(super) fn panel(title: &str, focused: bool, colour: bool) -> Block<'static> {
-    Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(tone_style(
-            if focused { Tone::Team } else { Tone::Faded },
-            colour,
-        ))
-        .title(Span::styled(
-            format!(" {}{title} ", if focused { "> " } else { "" }),
-            Style::default().add_modifier(Modifier::BOLD),
-        ))
+fn split_rule(area: Rect) -> [Rect; 2] {
+    let height = area.height.min(1);
+    [
+        Rect { height, ..area },
+        Rect::new(area.x, area.y + height, area.width, area.height - height),
+    ]
 }
 
-fn action_hint(need: &Need) -> &'static str {
-    match need {
-        Need::Message(_) => "e:done  R:reply  y:copy",
-        Need::Blocked(_) => "t:attach  y:copy",
-        Need::Review(_) => "o:open  y:copy  m:merge",
+fn split_bottom(area: Rect) -> [Rect; 2] {
+    let height = area.height.saturating_sub(1);
+    [
+        Rect::new(area.x, area.y + height, area.width, area.height - height),
+        Rect { height, ..area },
+    ]
+}
+
+fn draw_separator(frame: &mut Frame, left: Rect, rule: Rect, colour: bool) {
+    let style = tone_style(Tone::Faded, colour);
+    let x = left.right();
+    for y in left.y..left.bottom() {
+        frame.buffer_mut().set_string(x, y, "│", style);
+    }
+    if !rule.is_empty() {
+        frame.buffer_mut().set_string(x, rule.y, "┴", style);
     }
 }
 
-fn detail(need: &Need) -> (&'static str, String) {
-    match need {
-        Need::Message(m) => (
-            "Message",
-            format!(
-                "{} {} · {}\nFrom {}\n\n{}",
-                m.tree,
-                m.record.id,
-                safe(&m.record.at),
-                safe(&m.record.from),
-                safe(&m.record.body)
-            ),
-        ),
-        Need::Blocked(b) => (
-            "Blocked member",
-            format!(
-                "{}/{}\nWaiting at {}\nBlocked since {}\n\n{}",
-                b.team,
-                b.member,
-                safe(&b.kind),
-                crate::bus::time::format_utc(b.since),
-                b.command()
-            ),
-        ),
-        Need::Review(review) => (
-            "Pull request",
-            format!(
-                "{}\n{}\n{}\n\n{}",
-                review.label(),
-                review.title,
-                review.checks(),
-                review.body,
-            ),
-        ),
-    }
-}
-
-fn draw_modal(frame: &mut Frame, area: Rect, modal: &mut Modal, colour: bool) {
-    frame.render_widget(Clear, area);
-    let (m, draft) = match modal {
-        Modal::Reply(m, draft) => (m, draft),
-        Modal::Merge(confirmation) => return draw_confirmation(frame, area, confirmation, colour),
+pub(in crate::tui) fn rule_position_width(width: u16, title: &str) -> usize {
+    let title_width = if title.is_empty() {
+        0
+    } else {
+        Span::raw(title).width() + RULE_TITLE_PADDING
     };
-    let panel = panel("Reply", true, colour);
-    let inner = panel.inner(area);
-    frame.render_widget(panel, area);
-    if inner.is_empty() {
+    usize::from(width).saturating_sub(3 + title_width)
+}
+
+pub(super) fn range_position(visible: Range<usize>, total: usize, width: usize) -> Option<String> {
+    if visible.len() == total {
+        return None;
+    }
+    let range = if visible.is_empty() {
+        format!("0 of {total}")
+    } else {
+        format!("{}–{} of {total}", visible.start + 1, visible.end)
+    };
+    let more = match (visible.start > 0, visible.end < total) {
+        _ if visible.is_empty() => "",
+        (true, true) => " · pgup/dn:more",
+        (true, false) => " · pgup:more",
+        (false, true) => " · pgdn:more",
+        (false, false) => "",
+    };
+    let range_width = Span::raw(&range).width();
+    if range_width + Span::raw(more).width() <= width {
+        Some(range + more)
+    } else {
+        (range_width <= width).then_some(range)
+    }
+}
+
+pub(in crate::tui) fn draw_rule(
+    frame: &mut Frame,
+    area: Rect,
+    title: &str,
+    position: Option<&str>,
+    colour: bool,
+) {
+    if area.is_empty() {
         return;
     }
-    let text = format!(
-        "To {} · reply to {}\n\n{}▏",
-        safe(&m.record.from),
-        m.record.id,
-        safe(draft)
+    let width = usize::from(area.width);
+    let position_width = position.map_or(0, |text| Span::raw(text).width() + 3);
+    let title = label(
+        title,
+        width.saturating_sub(position_width + RULE_TITLE_PADDING),
     );
-    let lines = wrap(&text, usize::from(inner.width));
-    let offset = lines.len().saturating_sub(usize::from(inner.height));
-    draw_lines(frame, inner, lines, offset);
+    let style = tone_style(Tone::Faded, colour);
+    let mut line = Line::default();
+    if !title.is_empty() {
+        line.push_span(Span::styled("── ", style));
+        line.push_span(Span::styled(
+            title,
+            Style::default().add_modifier(Modifier::BOLD),
+        ));
+        line.push_span(Span::styled(" ", style));
+    }
+    line.push_span(Span::styled(
+        "─".repeat(width.saturating_sub(line.width() + position_width)),
+        style,
+    ));
+    if let Some(position) = position {
+        line.push_span(Span::raw(format!(" {position} ")));
+        line.push_span(Span::styled("─", style));
+    }
+    frame.render_widget(Paragraph::new(line), area);
+}
+
+type Hint = (&'static str, &'static str);
+
+fn action_hints(need: Option<&Need>) -> &'static [Hint] {
+    match need {
+        Some(Need::Message(_, None)) => &[("e", "done"), ("R", "reply"), ("y", "copy")],
+        Some(Need::Message(_, Some(review))) if review.allows_direct_merge() => &[
+            ("e", "done"),
+            ("R", "reply"),
+            ("o", "open"),
+            ("y", "copy"),
+            ("m", "merge"),
+        ],
+        Some(Need::Message(_, Some(_))) => {
+            &[("e", "done"), ("R", "reply"), ("o", "open"), ("y", "copy")]
+        }
+        Some(Need::Blocked(_)) => &[("t", "attach"), ("y", "copy")],
+        Some(Need::Review(review)) if review.allows_direct_merge() => {
+            &[("o", "open"), ("y", "copy"), ("m", "merge")]
+        }
+        Some(Need::Review(_)) => &[("o", "open"), ("y", "copy")],
+        None => &[],
+    }
+}
+
+fn detail_title(need: &Need) -> &'static str {
+    match need {
+        Need::Message(_, None) => "Message",
+        Need::Blocked(_) => "Blocked member",
+        Need::Message(_, Some(_)) | Need::Review(_) => "Pull request",
+    }
+}
+
+fn detail(need: &Need) -> String {
+    match need {
+        Need::Message(m, None) => message_detail(m),
+        Need::Message(m, Some(review)) => format!(
+            "{}\n{}\n{}\n\n{}\n\n{}\n\n{}",
+            review.label(),
+            review.title,
+            review.checks(),
+            message_detail(m),
+            review.target.url(),
+            review.body,
+        ),
+        Need::Blocked(b) => format!(
+            "{}/{}\nWaiting at {}\nBlocked since {}\n\n{}",
+            b.team,
+            b.member,
+            safe(&b.kind),
+            crate::bus::time::format_utc(b.since),
+            b.command()
+        ),
+        Need::Review(review) => format!(
+            "{}\n{}\n{}\n\n{}",
+            review.label(),
+            review.title,
+            review.checks(),
+            review.body,
+        ),
+    }
+}
+
+fn message_detail(message: &super::Message) -> String {
+    format!(
+        "{} {} · {}\nFrom {}\n\n{}",
+        message.tree,
+        message.record.id,
+        safe(&message.record.at),
+        safe(&message.record.from),
+        safe(&message.record.body)
+    )
+}
+
+fn draw_reply(frame: &mut Frame, area: Rect, reply: &mut Reply, colour: bool) {
+    let side_by_side = area.width >= NEEDS_SPLIT_WIDTH;
+    let [original, draft] = if !side_by_side && area.height == 1 {
+        // The only content row must hold the draft's insertion point.
+        [Rect { height: 0, ..area }, area]
+    } else {
+        needs_panes(area)
+    };
+    let [message_rule, original] = reply_pane(original);
+    let [draft_rule, draft] = reply_pane(draft);
+    if side_by_side {
+        draw_separator(frame, original, message_rule, colour);
+    }
+
+    reply.body_height = usize::from(original.height);
+    if reply.body_height > 0 {
+        let body = safe(&reply.message.record.body);
+        let lines = wrap(&body, usize::from(original.width).min(DETAIL_MEASURE));
+        reply.body_limit = lines.len().saturating_sub(reply.body_height);
+        reply.body_scroll = reply.body_scroll.min(reply.body_limit);
+        let end = (reply.body_scroll + reply.body_height).min(lines.len());
+        let position = range_position(
+            reply.body_scroll..end,
+            lines.len(),
+            rule_position_width(message_rule.width, "Message"),
+        );
+        draw_rule(frame, message_rule, "Message", position.as_deref(), colour);
+        draw_lines(frame, original, lines, reply.body_scroll);
+    }
+
+    let mut title = format!("Reply to {} · To ", reply.message.record.id);
+    let from = &reply.message.record.from;
+    let recipient = match from.rsplit_once('/') {
+        Some((_, member)) if from.split('/').all(crate::names::is_valid_member_id) => {
+            let width = usize::from(draft_rule.width)
+                .saturating_sub(Span::raw(&title).width() + RULE_TITLE_PADDING);
+            clipped(from, width, member.len() + 1)
+        }
+        _ => safe(from),
+    };
+    title.push_str(&recipient);
+    draw_rule(frame, draft_rule, &title, None, colour);
+    let text = format!("{}▏", safe(&reply.draft));
+    let lines = wrap(&text, usize::from(draft.width));
+    let offset = lines.len().saturating_sub(usize::from(draft.height));
+    draw_lines(frame, draft, lines, offset);
+}
+
+fn reply_pane(area: Rect) -> [Rect; 2] {
+    if area.height > 1 {
+        split_bottom(area)
+    } else {
+        [Rect { height: 0, ..area }, area]
+    }
 }
 
 fn draw_lines(frame: &mut Frame, inner: Rect, lines: Vec<&str>, offset: usize) {
@@ -312,10 +465,16 @@ fn draw_lines(frame: &mut Frame, inner: Rect, lines: Vec<&str>, offset: usize) {
     frame.render_widget(Paragraph::new(visible), inner);
 }
 
-fn draw_confirmation(frame: &mut Frame, area: Rect, confirmation: &mut Confirmation, colour: bool) {
-    let panel = panel("Merge pull request?", true, colour);
-    let inner = panel.inner(area);
-    frame.render_widget(panel, area);
+fn draw_confirmation(
+    frame: &mut Frame,
+    area: Rect,
+    confirmation: &mut Confirmation,
+    warning: bool,
+    colour: bool,
+) {
+    frame.render_widget(Clear, area);
+    let [rule, inner] = split_rule(area);
+    draw_rule(frame, rule, "Merge pull request?", None, colour);
     let review = &confirmation.review;
     let fields = format!(
         "{}\nTitle: {}\nHead: {}\n{}\nMethod: {}",
@@ -328,11 +487,11 @@ fn draw_confirmation(frame: &mut Frame, area: Rect, confirmation: &mut Confirmat
     let lines = wrap(&fields, usize::from(inner.width));
     let screen = frame.area();
     // A confirmation is actionable only after all of its fields fit in a
-    // rendered frame. Rechecking the size at the keypress fences a resize
-    // for which the new frame has not yet been drawn.
+    // rendered frame. A resize or a new warning can take space away before
+    // the next frame has been drawn.
     confirmation.drawn_at =
         (lines.len() <= usize::from(inner.height) && inner.width >= 46 && !confirmation.stale)
-            .then_some((screen.width, screen.height));
+            .then_some(((screen.width, screen.height), warning));
     frame.render_widget(
         Paragraph::new(lines.into_iter().map(Line::raw).collect::<Vec<_>>()),
         inner,
@@ -394,7 +553,7 @@ mod tests {
     use crate::graph::layout::tests::row;
     use crate::state::StateDir;
     use crate::tui::needs::{Blocked, Message};
-    use crate::tui::reviews::tests::review;
+    use crate::tui::reviews::tests::{complete_read, review};
     use crate::tui::{Section, TableState, draw_tree, fold_tests::paint};
     use crossterm::event::KeyCode;
 
@@ -476,10 +635,13 @@ mod tests {
             },
         );
         console.needs.items.extend([
-            Need::Message(Message {
-                tree: TEAM.into(),
-                record: owner_request,
-            }),
+            Need::Message(
+                Message {
+                    tree: TEAM.into(),
+                    record: owner_request,
+                },
+                None,
+            ),
             trust,
         ]);
         let mut bridge = review(
@@ -489,9 +651,137 @@ mod tests {
         bridge.target.number = 1234;
         bridge.since = now - Duration::from_secs(600);
         console.needs.sort_local();
-        console.needs.replace_reviews(&[bridge]);
+        complete_read(&mut console.reviews, vec![bridge], false);
+        console.refresh_reviews();
         console.refreshed = now;
         (console, section)
+    }
+
+    #[test]
+    fn the_header_keeps_needs_separate_from_alerts_and_drops_whole_groups() {
+        use ratatui::style::Color;
+
+        let (mut console, _) = example();
+        let mut rows: Vec<_> = (0..20)
+            .map(|i| {
+                let mut member = row(TEAM, &format!("crew-{i:02}"), None);
+                member.state = "idle".into();
+                member
+            })
+            .collect();
+        rows[0].unacked = Some(18);
+        rows.extend((0..5).map(|i| {
+            let mut member = row(TEAM, &format!("survey-{i:02}"), None);
+            member.state = "working".into();
+            member
+        }));
+        rows.extend(["crew-ash", "crew-elm"].map(|name| {
+            let mut member = row(TEAM, name, None);
+            member.state = "blocked".into();
+            member
+        }));
+        let groups = [
+            "   ! 2 alerts",
+            "  ● 5 working",
+            "  · 20 idle",
+            "  18 unacked",
+        ];
+        for (focus, prefix, active) in [
+            (Pane::Tree, "[Tree]  Needs you 3", "[Tree]"),
+            (Pane::Needs, "Tree  [Needs you 3]", "[Needs you"),
+        ] {
+            console.focus = focus;
+            let mut expected = prefix.to_owned();
+            for group in groups {
+                let below = Span::raw(&expected).width() + Span::raw(group).width() - 1;
+                let mut terminal = Terminal::new(TestBackend::new(below as u16, 24)).unwrap();
+                let mut render = |terminal: &mut Terminal<TestBackend>, colour| {
+                    paint(terminal, |frame| {
+                        console.draw(frame, &rows, false, "", colour, |_, _, _| None);
+                    })
+                };
+                let frame = render(&mut terminal, false);
+                assert_eq!(frame.lines().next().unwrap().trim_end(), expected);
+                terminal.backend_mut().resize((below + 1) as u16, 24);
+                expected.push_str(group);
+                let plain = render(&mut terminal, false);
+                assert_eq!(plain.lines().next().unwrap().trim_end(), expected);
+                for colour in [false, true] {
+                    assert_eq!(plain, render(&mut terminal, colour));
+                    let at = |label| {
+                        let byte = expected.find(label).unwrap();
+                        let x = Span::raw(&expected[..byte]).width() as u16;
+                        &terminal.backend().buffer()[(x, 0)]
+                    };
+                    assert_eq!(at(active).modifier, Modifier::BOLD);
+                    let count = at("3");
+                    let alert = at("! 2");
+                    assert_eq!(alert.modifier, Modifier::BOLD);
+                    let fg = tone_style(Tone::Alert, colour).fg.unwrap_or(Color::Reset);
+                    assert_eq!(alert.fg, fg);
+                    assert_eq!(count.fg, fg);
+                    assert_eq!(
+                        count.modifier,
+                        if colour {
+                            Modifier::BOLD | Modifier::REVERSED
+                        } else {
+                            Modifier::BOLD
+                        }
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn incomplete_count_qualifiers_shorten_before_displacing_member_alerts() {
+        let (mut console, mut section) = example();
+        let mut blocked = row(TEAM, "crew-ash", None);
+        blocked.state = "blocked".into();
+        section.rows.push(blocked);
+        console.needs.unavailable.push("roads-west".into());
+        let reviews = console.reviews.items.clone();
+        let mut terminal = Terminal::new(TestBackend::new(60, 24)).unwrap();
+
+        for (limited, cases) in [
+            (
+                true,
+                &[
+                    (60, "  ", "  reviews, inbox partial   ! 2 alerts"),
+                    (64, "  ", "  reviews partial  inbox partial   ! 2 alerts"),
+                    (63, " ", "  reviews partial  inbox partial   ! 2 alerts"),
+                    (62, "  ", "  reviews, inbox partial   ! 2 alerts"),
+                ][..],
+            ),
+            (
+                false,
+                &[
+                    (47, "  ", "  inbox partial   ! 2 alerts"),
+                    (46, " ", "  inbox partial   ! 2 alerts"),
+                    (45, "  ", " partial   ! 2 alerts"),
+                    (40, "  ", " partial   ! 2 alerts"),
+                    (39, " ", " partial   ! 2 alerts"),
+                    (38, "  ", "  inbox partial"),
+                ][..],
+            ),
+        ] {
+            complete_read(&mut console.reviews, reviews.clone(), limited);
+            console.refresh_reviews();
+            for (focus, tree, needs) in [
+                (Pane::Tree, "[Tree]", "Needs you 3"),
+                (Pane::Needs, "Tree", "[Needs you 3]"),
+            ] {
+                console.focus = focus;
+                for &(width, gap, rest) in cases {
+                    terminal.backend_mut().resize(width, 24);
+                    let screen = paint(&mut terminal, |frame| {
+                        console.draw(frame, &section.rows, false, "", false, |_, _, _| None);
+                    });
+                    let header = screen.lines().next().unwrap().trim_end();
+                    assert_eq!(header, format!("{tree}{gap}{needs}{rest}"), "{width} cells");
+                }
+            }
+        }
     }
 
     #[test]
@@ -503,21 +793,21 @@ mod tests {
         let render = |terminal: &mut Terminal<TestBackend>, console: &mut Console| {
             let refreshed = console.refreshed;
             paint(terminal, |frame| {
-                console.draw(frame, &sections[0].rows, false, "", true, |f, area| {
-                    draw_tree(
-                        f,
-                        area,
-                        "> Tree",
-                        &sections,
-                        &lines,
-                        &mut TableState::default().with_selected(Some(0)),
-                        None,
-                        true,
-                        None,
-                        true,
-                        refreshed,
-                    );
-                });
+                console.draw(
+                    frame,
+                    &sections[0].rows,
+                    false,
+                    "",
+                    true,
+                    |f, area, pane| {
+                        let mut table = TableState::default().with_selected(Some(0));
+                        let (height, _) = draw_tree(
+                            f, area, pane, &sections, &lines, &mut table, None, true, None,
+                            refreshed,
+                        );
+                        crate::tui::tree_enter_hint(&sections, &lines, table.selected(), height)
+                    },
+                );
             })
             .lines()
             .map(str::trim_end)
@@ -559,6 +849,14 @@ mod tests {
             short,
             include_str!("../../../tests/fixtures/status/tree-60x10.txt").trim_end()
         );
+
+        terminal.backend_mut().resize(60, 4);
+        let minimal = render(&mut terminal, &mut console);
+        let cue = minimal.lines().nth(2).unwrap();
+        assert!(
+            cue.starts_with("── Activity hidden ") && cue.contains("row 1/3"),
+            "{minimal}"
+        );
     }
 
     fn sectioned_example() -> Console {
@@ -584,7 +882,7 @@ mod tests {
             let at = format_utc(now - Duration::from_secs(hours * 3600));
             let mut record = request((i + 1) as u64, &at, body);
             record.from = format!("{tree}/lead-owl");
-            console.needs.items.push(Need::Message(Message { tree: tree.into(), record }));
+            console.needs.items.push(Need::Message(Message { tree: tree.into(), record }, None));
         }
         console
             .needs
@@ -597,7 +895,7 @@ mod tests {
             pull
         };
         console.needs.sort_local();
-        console.needs.replace_reviews(&[
+        let reviews = vec![
             pull(
                 305,
                 43,
@@ -608,7 +906,9 @@ mod tests {
                 2,
                 "December update: new subsets and the extended archive",
             ),
-        ]);
+        ];
+        complete_read(&mut console.reviews, reviews, false);
+        console.refresh_reviews();
         console.key(KeyCode::Tab.into(), &mut String::new(), || {});
         console
     }
@@ -636,7 +936,7 @@ mod tests {
             let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
             let render = |terminal: &mut Terminal<TestBackend>, console: &mut Console, colour| {
                 paint(terminal, |frame| {
-                    console.draw(frame, &[], false, "", colour, |_, _| {});
+                    console.draw(frame, &[], false, "", colour, |_, _, _| None);
                 })
                 .lines()
                 .map(str::trim_end)
@@ -648,14 +948,14 @@ mod tests {
             let assert_text_column = |frame: &str, text| {
                 let line = frame
                     .lines()
-                    .skip(3)
-                    .take_while(|line| line.starts_with('│'))
-                    .filter_map(|line| line.split('│').nth(1))
+                    .skip(1)
+                    .take_while(|line| !line.starts_with('─'))
+                    .map(|line| line.split_once('│').map_or(line, |(list, _)| list))
                     .find(|list| list.contains(text))
                     .unwrap();
                 assert_eq!(
-                    Span::raw(&line[..line.find(text).unwrap()]).width() + 1,
-                    8,
+                    Span::raw(&line[..line.find(text).unwrap()]).width(),
+                    7,
                     "{line}"
                 );
             };
@@ -678,7 +978,7 @@ mod tests {
                         .lines()
                         .nth(11)
                         .unwrap()
-                        .contains("1–2 of 8 · pgdn:more")
+                        .contains("1–3 of 8 · pgdn:more")
                         && !frame.contains("Reviews · 2"),
                     "{frame}"
                 );
@@ -700,7 +1000,7 @@ mod tests {
                 assert!(
                     reviews
                         .lines()
-                        .any(|line| line.starts_with("│>") && line.contains("#305")),
+                        .any(|line| line.starts_with('>') && line.contains("#305")),
                     "{reviews}"
                 );
             } else {
@@ -723,7 +1023,7 @@ mod tests {
         for colour in [true, false] {
             for selection in 0..3 {
                 let text = paint(&mut terminal, |frame| {
-                    console.draw(frame, &[], false, "", colour, |_, _| {});
+                    console.draw(frame, &[], false, "", colour, |_, _, _| None);
                 });
                 let buffer = terminal.backend().buffer();
                 for (index, start) in ["crew-oak", "Approve bridge detour?", "#1234"]
@@ -734,9 +1034,8 @@ mod tests {
                         .lines()
                         .enumerate()
                         .find(|(_, line)| {
-                            line.split('│')
-                                .nth(1)
-                                .is_some_and(|list| list.contains(start))
+                            line.split_once('│')
+                                .is_some_and(|(list, _)| list.contains(start))
                         })
                         .unwrap();
                     let modifier = if index == selection {
@@ -745,14 +1044,14 @@ mod tests {
                         Modifier::empty()
                     };
                     for y in [y, y + 1] {
-                        for x in [1, 4, 8] {
+                        for x in [0, 3, 7] {
                             let cell = &buffer[(x, y as u16)];
                             assert_eq!(cell.fg, Color::Reset, "{start}, ({x}, {y}): {text}");
                             assert_eq!(cell.bg, Color::Reset, "{start}, ({x}, {y}): {text}");
                             assert_eq!(cell.modifier, modifier, "{start}, ({x}, {y}): {text}");
                         }
                     }
-                    assert_eq!(line.starts_with("│>"), index == selection, "{text}");
+                    assert_eq!(line.starts_with('>'), index == selection, "{text}");
                 }
                 for (heading, fg) in [
                     (
@@ -764,19 +1063,15 @@ mod tests {
                 ] {
                     let y = text
                         .lines()
-                        .position(|line| line.starts_with(&format!("│ {heading}")))
+                        .position(|line| line.starts_with(&format!(" {heading}")))
                         .unwrap_or_else(|| panic!("missing {heading}: {text}"));
-                    let cell = &buffer[(2, y as u16)];
+                    let cell = &buffer[(1, y as u16)];
                     assert_eq!(cell.fg, fg, "{heading}: {text}");
                     assert_eq!(cell.modifier, Modifier::BOLD, "{heading}: {text}");
                 }
-                let summary = text.lines().next().unwrap();
-                let count = summary.find("needs you").unwrap() as u16;
-                assert_eq!(buffer[(count, 0)].fg, Color::Reset, "{text}");
-                assert_eq!(buffer[(count, 0)].modifier, Modifier::empty(), "{text}");
                 let review = text
                     .lines()
-                    .filter_map(|line| line.split('│').nth(1))
+                    .filter_map(|line| line.split_once('│').map(|(list, _)| list))
                     .find(|list| list.contains("#1234"))
                     .unwrap();
                 assert!(
@@ -786,15 +1081,15 @@ mod tests {
                 console.key(KeyCode::Down.into(), &mut String::new(), || {});
             }
             console.key(KeyCode::Char('g').into(), &mut String::new(), || {});
-            terminal.backend_mut().resize(120, 8);
+            terminal.backend_mut().resize(120, 4);
             let text = paint(&mut terminal, |frame| {
-                console.draw(frame, &[], false, "", colour, |_, _| {});
+                console.draw(frame, &[], false, "", colour, |_, _, _| None);
             });
             let y = text
                 .lines()
-                .position(|line| line.starts_with("│ Reviews · GitHub reviews may be missing"))
+                .position(|line| line.starts_with(" Reviews · GitHub reviews may be missing"))
                 .unwrap_or_else(|| panic!("missing standalone review warning: {text}"));
-            let cell = &terminal.backend().buffer()[(2, y as u16)];
+            let cell = &terminal.backend().buffer()[(1, y as u16)];
             assert_eq!(cell.fg, Color::Reset, "{text}");
             assert_eq!(cell.modifier, Modifier::BOLD, "{text}");
             terminal.backend_mut().resize(120, 24);
@@ -802,86 +1097,199 @@ mod tests {
 
         terminal.backend_mut().resize(200, 60);
         let wide = paint(&mut terminal, |frame| {
-            console.draw(frame, &[], false, "", false, |_, _| {});
+            console.draw(frame, &[], false, "", false, |_, _, _| None);
         });
         assert!(wide.contains(&format!("{REPO} #1234")), "{wide}");
         console.key(KeyCode::Char('G').into(), &mut String::new(), || {});
         let detail = paint(&mut terminal, |frame| {
-            console.draw(frame, &[], false, "", false, |_, _| {});
+            console.draw(frame, &[], false, "", false, |_, _, _| None);
         });
         assert!(
-            detail.contains("╭ Pull request") && detail.contains(&format!("{REPO} #1234")),
+            detail.contains("── Pull request") && detail.contains(&format!("{REPO} #1234")),
             "{detail}"
         );
     }
 
     #[test]
-    fn only_the_external_owner_route_is_bold_regardless_of_activity_order() {
+    fn paired_and_standalone_pull_glyphs_use_plain_ink_at_the_same_column() {
         use ratatui::style::Color;
 
-        for (owner_time, member_time) in [("01", "03"), ("03", "01")] {
-            let mut console = Console::default();
-            let clock = |seconds| format!("2026-01-01T12:00:{seconds}Z");
-            for (seq, time, to, preview) in [
-                (1, owner_time, "external:owner", "Owner request"),
-                (2, member_time, "roads-west/owner", "Member update"),
-                (3, "02", "external:archive", "Archive copy"),
-            ] {
-                console.activity.record(
-                    "roads-west",
-                    &Record {
-                        from: "roads-west/crew-owl".into(),
-                        to: to.into(),
-                        ..request(seq, &clock(time), preview)
-                    },
-                );
+        let (mut console, _) = example();
+        let bridge = review("roads/bridges", "Repair the pier");
+        let ramp = review("roads/ramps", "Resurface the ramp");
+        let mut record = request(3, "2026-01-01T11:59:00Z", &bridge.target.url());
+        record.from = format!("{TEAM}/lead-owl");
+        console.needs.items.push(Need::Message(
+            Message {
+                tree: TEAM.into(),
+                record,
+            },
+            None,
+        ));
+        console.needs.sort_local();
+        complete_read(&mut console.reviews, vec![bridge, ramp], false);
+        console.refresh_reviews();
+        let mut terminal = Terminal::new(TestBackend::new(120, 36)).unwrap();
+        console.key(KeyCode::Tab.into(), &mut String::new(), || {});
+        paint(&mut terminal, |frame| {
+            console.draw(frame, &[], false, "", false, |_, _, _| None);
+        });
+        console.key(KeyCode::Down.into(), &mut String::new(), || {});
+        for colour in [true, false] {
+            let text = paint(&mut terminal, |frame| {
+                console.draw(frame, &[], false, "", colour, |_, _, _| None);
+            });
+            let buffer = terminal.backend().buffer();
+            for (repo, selected) in [("roads/bridges", true), ("roads/ramps", false)] {
+                let (y, row) = text
+                    .lines()
+                    .enumerate()
+                    .find(|(_, row)| row.contains(&format!("\u{f407} {repo} #42")))
+                    .unwrap_or_else(|| panic!("missing glyph for {repo}: {text}"));
+                assert_eq!(row.starts_with('>'), selected, "{text}");
+                let cell = &buffer[(7, y as u16)];
+                assert_eq!(cell.symbol(), "\u{f407}", "{text}");
+                assert_eq!((cell.fg, cell.bg), (Color::Reset, Color::Reset), "{text}");
             }
-            for colour in [true, false] {
-                for width in [34, 120] {
-                    let mut terminal = Terminal::new(TestBackend::new(width, 5)).unwrap();
-                    let text = paint(&mut terminal, |frame| {
-                        console.draw_activity(frame, frame.area(), colour);
-                    });
-                    let buffer = terminal.backend().buffer();
-                    for (time, preview, owner) in [
-                        (owner_time, "Ow", true),
-                        (member_time, "Me", false),
-                        ("02", "Ar", false),
-                    ] {
-                        let (y, line) = text
-                            .lines()
-                            .enumerate()
-                            .find(|(_, line)| line.starts_with(&format!("│ 12:00:{time} ")))
-                            .unwrap();
-                        let preview = line.find(preview).unwrap_or_else(|| panic!("{line}"));
-                        let preview = Span::raw(&line[..preview]).width() as u16;
-                        let cell = &buffer[(2, y as u16)];
-                        let faded = tone_style(Tone::Faded, colour).fg.unwrap_or(Color::Reset);
-                        assert_eq!(cell.fg, faded, "{line}");
-                        assert_eq!(cell.modifier, Modifier::empty(), "{line}");
-                        let route = if owner && width == 120 {
-                            Modifier::BOLD
-                        } else {
-                            Modifier::empty()
-                        };
-                        for x in 11..preview {
-                            let cell = &buffer[(x, y as u16)];
-                            if cell.symbol() != " " {
-                                assert_eq!(cell.fg, Color::Reset, "{line}");
-                                assert_eq!(cell.modifier, route, "{line}");
-                            }
-                        }
-                        let cell = &buffer[(preview, y as u16)];
-                        assert_eq!(cell.fg, Color::Reset, "{line}");
-                        assert_eq!(cell.modifier, Modifier::empty(), "{line}");
-                    }
+        }
+    }
+
+    #[test]
+    fn activity_separates_endpoint_colours_and_distinguishes_owner_in_monochrome() {
+        use ratatui::style::Color;
+
+        let mut console = Console::default();
+        for (seq, time, from, to, preview) in [
+            (
+                1,
+                "04",
+                "external:owner",
+                "roads-west/owner",
+                "Inspect the ramp",
+            ),
+            (
+                2,
+                "01",
+                "roads-west/owner",
+                "external:owner",
+                "Ramp inspected",
+            ),
+            (
+                3,
+                "03",
+                "roads-west/you",
+                "roads-west/owner",
+                "Open the ramp",
+            ),
+            (4, "02", "roads-west/owner", "roads-west/you", "Ramp opened"),
+        ] {
+            console.activity.record(
+                "roads-west",
+                &Record {
+                    from: from.into(),
+                    to: to.into(),
+                    ..request(seq, &format!("2026-01-01T12:00:{time}Z"), preview)
+                },
+            );
+        }
+        for colour in [true, false] {
+            let mut terminal = Terminal::new(TestBackend::new(80, 5)).unwrap();
+            let text = paint(&mut terminal, |frame| {
+                console.draw_activity(frame, frame.area(), colour);
+            });
+            let buffer = terminal.backend().buffer();
+            let expected = [
+                ("@owner", "owner", "Inspect the ramp"),
+                ("you", "owner", "Open the ramp"),
+                ("owner", "you", "Ramp opened"),
+                ("owner", "@owner", "Ramp inspected"),
+            ];
+            for (y, (from, to, preview)) in expected.iter().enumerate() {
+                let team = "roads-west";
+                let expected = format!("{team}  12:00  {from} -> {to}  {preview}");
+                assert_eq!(text.lines().nth(y).unwrap().trim_end(), expected);
+                let from_start = team.len() + "  12:00  ".len();
+                let arrow_start = from_start + from.len();
+                let to_start = arrow_start + " -> ".len();
+                let to_end = to_start + to.len();
+                let sender = &buffer[(from_start as u16, y as u16)];
+                let recipient = &buffer[(to_start as u16, y as u16)];
+                if colour {
+                    assert_ne!(sender.fg, Color::Reset);
+                    assert_ne!(recipient.fg, Color::Reset);
+                    assert_ne!(sender.fg, recipient.fg);
+                }
+                for x in 0..expected.len() {
+                    let cell = &buffer[(x as u16, y as u16)];
+                    let fg = if colour && (from_start..arrow_start).contains(&x) {
+                        sender.fg
+                    } else if colour && (to_start..to_end).contains(&x) {
+                        recipient.fg
+                    } else {
+                        Color::Reset
+                    };
+                    let modifier = if colour && x < team.len() {
+                        Modifier::BOLD
+                    } else {
+                        Modifier::empty()
+                    };
+                    assert_eq!((cell.fg, cell.modifier), (fg, modifier), "{expected}");
                 }
             }
         }
     }
 
     #[test]
-    fn activity_keeps_team_and_preview_readable_as_clock_and_route_drop() {
+    fn activity_keeps_child_routes_distinct_from_other_roots_without_their_sections() {
+        let (_, section) = example();
+        let mut console = Console::default();
+        for (i, (to, body)) in [
+            ("roads-east/span-fir/crew-ash", "Child crew"),
+            ("span-fir/crew-ash", "Other tree crew"),
+            ("roads-east/span-oak/crew-ash", "Oak crew"),
+            ("roads-east/roads-east/span-fir/crew-ash", "Deep crew"),
+            (
+                "roads-east/roads-west-bridge-inspection/crew-ash",
+                "Inspection crew",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            console.activity.record(
+                "roads-east",
+                &Record {
+                    from: "roads-east/lead-owl".into(),
+                    to: to.into(),
+                    ..request(i as u64 + 1, "2026-01-01T01:02:03Z", body)
+                },
+            );
+        }
+        // No span-fir section. Conversely, the inspection root only has a section.
+        console.activity.name_members(&[section]);
+        let mut terminal = Terminal::new(TestBackend::new(120, 5)).unwrap();
+        let screen = paint(&mut terminal, |frame| {
+            console.draw_activity(frame, frame.area(), false);
+        });
+        for route in [
+            "roads-east/span-fir/crew-ash  Child crew",
+            "span-fir/crew-ash  Other tree crew",
+            "span-oak/crew-ash  Oak crew",
+            "roads-east/roads-east/span-fir/crew-ash  Deep crew",
+            "roads-east/roads-west-bridge-inspection/crew-ash  Inspection crew",
+        ] {
+            let expected = format!("roads-east  01:02  lead-owl -> {route}");
+            assert!(
+                screen.lines().any(|row| row.trim_end() == expected),
+                "{screen}"
+            );
+        }
+    }
+
+    #[test]
+    fn activity_keeps_preview_space_when_long_paths_are_clipped() {
+        use ratatui::style::Color;
+
         let mut console = Console::default();
         let record = Record {
             ack_required: true,
@@ -906,14 +1314,14 @@ mod tests {
                 seq: 2,
                 from: "roads-west/river-crossing-span-oak/inspection-crew-westbound".into(),
                 to: "roads-west/river-crossing-span-oak/bridge-crew-eastbound".into(),
-                body: "West pier".into(),
+                body: "West pier reopened to traffic".into(),
                 ..record
             },
         );
-        for width in [1, 6, 16, 24, 27, 28, 41, 42, 60, 120, 200] {
+        for width in [1, 2, 4, 6, 7, 16, 24, 25, 26, 35, 36, 39, 40, 60, 120, 200] {
             let mut terminal = Terminal::new(TestBackend::new(width, 5)).unwrap();
             let screen = paint(&mut terminal, |frame| {
-                console.draw_activity(frame, frame.area(), false);
+                console.draw_activity(frame, frame.area(), width == 36);
             });
             let rows: Vec<_> = screen.lines().collect();
             assert_eq!(rows.len(), 5, "{screen}");
@@ -923,43 +1331,115 @@ mod tests {
                     .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{202e}'))),
                 "{screen}"
             );
-            if width > 1 {
-                for row in &rows[1..=2] {
-                    assert!(row.starts_with('│') && row.ends_with('│'), "{screen}");
-                }
-                assert!(rows[1].contains("We") && rows[2].contains("Pi"), "{screen}");
+            for row in &rows[..2] {
+                assert_eq!(row.contains("01:02  "), width >= 36, "{screen}");
+                assert_eq!(row.contains(" -> "), width >= 36, "{screen}");
             }
-            if width >= 16 {
-                for (row, child, preview) in [(rows[1], "oak", "West"), (rows[2], "fir", "Pier A")]
-                {
-                    let (identity, _) = row.split_once(preview).expect(&screen);
-                    assert!(identity.contains(child), "{screen}");
-                    assert_eq!(identity.contains("01:02:03"), width >= 28, "{screen}");
-                    assert_eq!(identity.contains('→'), width >= 42, "{screen}");
+            match width {
+                1 => assert_eq!(&rows[..2], &["…", "…"]),
+                2 | 4 | 6 => {
+                    assert!(
+                        rows[0].starts_with('W') && rows[1].starts_with('P'),
+                        "{screen}"
+                    );
                 }
-            }
-            if width == 60 {
-                assert!(
-                    rows[1].contains('…') && rows[2].contains("Pier A 橋"),
-                    "{screen}"
-                );
-                let sibling = rows[2].split_once('→').unwrap().1;
-                assert!(
-                    sibling.contains("oak/") && sibling.contains("lm"),
-                    "{screen}"
-                );
+                7 => assert_eq!(&rows[..2], &["…t  We…", "…t  Pi…"], "{screen}"),
+                16 | 24 | 25 => {
+                    assert!(
+                        rows[0].contains("West") && rows[1].contains("Pier"),
+                        "{screen}"
+                    );
+                }
+                26 | 35 => {
+                    assert!(
+                        rows[0].starts_with("roads-west  West pier ")
+                            && rows[0].ends_with('…')
+                            && rows[1].starts_with("roads-west  Pier A 橋"),
+                        "{screen}"
+                    );
+                }
+                36 => {
+                    assert!(rows[0].ends_with("  West pier r…"), "{screen}");
+                    assert!(rows[1].ends_with("  Pier A 橋  B…"), "{screen}");
+
+                    let buffer = terminal.backend().buffer();
+                    let clock = "01:02  ";
+                    let arrow = " -> ";
+                    let (team, route) = rows[0].split_once(clock).unwrap();
+                    let (sender, _) = route.split_once(arrow).unwrap();
+                    let from = Span::raw(team).width() + clock.len();
+                    let to = from + Span::raw(sender).width() + arrow.len();
+                    assert_ne!(buffer[(from as u16, 0)].fg, Color::Reset, "{screen}");
+                    assert_ne!(buffer[(to as u16, 0)].fg, Color::Reset, "{screen}");
+                    let cut = &buffer[(width - 1, 0)];
+                    assert_eq!(cut.symbol(), "…", "{screen}");
+                    assert_eq!((cut.fg, cut.bg), (Color::Reset, Color::Reset), "{screen}");
+                    assert_eq!(cut.modifier, Modifier::empty(), "{screen}");
+                }
+                60 => {
+                    assert!(
+                        rows[0].contains('…') && rows[1].contains("Pier A 橋"),
+                        "{screen}"
+                    );
+                }
+                _ => {}
             }
             if width == 200 {
                 assert!(
-                    rows[1].contains("→ bridge-crew-eastbound")
-                        && rows[2].contains("→ roads-west/river-crossing-span-oak/crew-elm")
-                        && rows[2].contains("Pier A 橋")
-                        && rows[2].contains("BC D"),
+                    rows[0].contains("-> river-crossing-span-oak/bridge-crew-eastbound")
+                        && rows[1].contains("-> river-crossing-span-oak/crew-elm")
+                        && rows[1].contains("Pier A 橋")
+                        && rows[1].contains("BC D"),
                     "{screen}"
                 );
             }
-            assert!(!rows[3].contains("橋"), "{screen}");
+            assert!(!rows[2].contains("橋"), "{screen}");
         }
+    }
+
+    #[test]
+    fn activity_marks_only_previews_cut_by_cells_or_the_byte_cap() {
+        let at = "2026-01-01T12:00:00Z";
+        let exact_limit = "橋".repeat(341) + "A";
+        let short_prefix = "Pier".to_owned() + &"\u{001b}".repeat(1017) + "e\u{301}";
+        let joined = "👩\u{200d}🔧";
+        for (width, body, expected) in [
+            (1, "Tie".to_owned(), "…"),
+            (1, "لا".to_owned(), "…"),
+            (2, "ｶﾞ".to_owned(), "…"),
+            // TestBackend stores a space in the second cell of each wide grapheme.
+            (3, "橋e\u{301}".to_owned(), "橋 e\u{301}"),
+            (3, "橋e\u{301}x".to_owned(), "橋 …"),
+            (3, "Ae\u{301}橋".to_owned(), "Ae\u{301}…"),
+            (3, format!("{joined}橋"), "👩\u{200d}🔧 …"),
+            (120, short_prefix.clone(), "Piere\u{301}"),
+            (120, short_prefix + "\u{301}", "Pier…"),
+            (3, "AB".to_owned() + &"橋".repeat(400), "AB…"),
+            (3, exact_limit.clone(), "橋 …"),
+        ] {
+            let mut console = Console::default();
+            console.activity.record(TEAM, &request(1, at, &body));
+            let mut terminal = Terminal::new(TestBackend::new(width, 4)).unwrap();
+            let text = paint(&mut terminal, |frame| {
+                console.draw_activity(frame, frame.area(), true);
+            });
+            let content = text.lines().next().unwrap();
+            let preview = if width >= 120 {
+                content.split_once("-> @owner  ").unwrap().1
+            } else {
+                content
+            };
+            assert_eq!(preview.trim_end(), expected, "{text}");
+            assert!(!text.chars().any(|c| c == '\u{001b}'), "{text}");
+        }
+        let mut console = Console::default();
+        console.activity.record(TEAM, &request(1, at, &exact_limit));
+        let mut terminal = Terminal::new(TestBackend::new(750, 4)).unwrap();
+        let text = paint(&mut terminal, |frame| {
+            console.draw_activity(frame, frame.area(), false);
+        });
+        let row = text.lines().next().unwrap().trim_end();
+        assert!(row.ends_with("橋 A") && !row.contains('…'), "{text}");
     }
 
     #[test]
@@ -989,17 +1469,17 @@ mod tests {
 
         let mut terminal = Terminal::new(TestBackend::new(90, 220)).unwrap();
         let screen = paint(&mut terminal, |frame| {
-            console.draw(frame, &[], false, "", false, |_, _| {});
+            console.draw(frame, &[], false, "", false, |_, _, _| None);
         });
-        let traffic: Vec<_> = screen.lines().filter(|row| row.contains(" → ")).collect();
+        let traffic: Vec<_> = screen.lines().filter(|row| row.contains(" -> ")).collect();
         assert_eq!(traffic.len(), 64);
         assert!(
-            traffic[0].contains("00:01:09 roads-west  crew-west → lead-owl  Pier survey 69"),
+            traffic[0].contains("roads-west  00:01  crew-west -> lead-owl  Pier survey 69"),
             "newest row: {}",
             traffic[0]
         );
         assert!(
-            traffic[63].contains("00:00:06 roads-east  crew-east → lead-owl  Pier survey 06"),
+            traffic[63].contains("roads-east  00:00  crew-east -> lead-owl  Pier survey 06"),
             "oldest row: {}",
             traffic[63]
         );

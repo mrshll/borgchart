@@ -45,6 +45,7 @@ impl Local {
         }
         needs.add_blocks(&sections, SystemTime::now());
         needs.sort_local();
+        activity.name_members(&sections);
         read.check()?;
         if let Some(inst) = one {
             // Needs and Activity always cover all trees, even for a named child.

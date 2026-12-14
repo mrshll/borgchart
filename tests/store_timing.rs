@@ -329,7 +329,11 @@ fn populated_frame(frame: &str, pending: usize, fresh: bool) -> bool {
         frame.contains(&format!("{pending} unacked"))
     };
     count_visible
-        && frame.contains("needs you 0")
+        && frame.starts_with("[Tree]  Needs you 0")
+        && frame
+            .lines()
+            .last()
+            .is_some_and(|row| row.ends_with("tab needs you  q quit"))
         && frame.contains(BODY)
         && frame.contains(SENT_BODY) == fresh
 }

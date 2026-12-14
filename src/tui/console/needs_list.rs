@@ -8,7 +8,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use super::draw::{panel, safe, wrap};
+use super::draw::{range_position, safe, wrap};
 use super::{Console, Movement, Need};
 use crate::tree::Tone;
 use crate::tui::{activity::label, needs::Group, relative_age, tone_style};
@@ -124,39 +124,13 @@ impl Viewport {
         }
     }
 
-    fn range_title(&self, width: usize) -> Option<String> {
-        let total = self.section_starts.len();
-        if self.visible.len() == total {
-            return None;
-        }
-        let range = if self.visible.is_empty() {
-            format!(" 0 of {total} ")
-        } else {
-            format!(
-                " {}–{} of {total} ",
-                self.visible.start + 1,
-                self.visible.end
-            )
-        };
-        let more = match (self.visible.start > 0, self.visible.end < total) {
-            _ if self.visible.is_empty() => "",
-            (true, true) => "· pgup/dn:more ",
-            (true, false) => "· pgup:more ",
-            (false, true) => "· pgdn:more ",
-            (false, false) => "",
-        };
-        if Span::raw(&range).width() + Span::raw(more).width() <= width {
-            Some(range + more)
-        } else {
-            (Span::raw(&range).width() <= width).then_some(range)
-        }
+    pub(super) fn range_title(&self, width: usize) -> Option<String> {
+        range_position(self.visible.clone(), self.section_starts.len(), width)
     }
 }
 
 impl Console {
-    pub(super) fn draw_needs(&mut self, frame: &mut Frame, area: Rect, colour: bool) {
-        let mut block = panel("Needs you", true, colour);
-        let inner = block.inner(area);
+    pub(super) fn draw_needs(&mut self, frame: &mut Frame, inner: Rect, colour: bool, stale: bool) {
         let panel_width = usize::from(inner.width);
         let measure = usize::from(inner.width.saturating_sub(GUTTER + 1)).min(110);
         let notice = self.reviews.notice;
@@ -173,12 +147,6 @@ impl Console {
         });
         let view = &mut self.needs_view;
         view.fit(height, section_starts, noticed_reviews, self.selected);
-        if area.height >= 2
-            && let Some(title) = view.range_title(panel_width)
-        {
-            block = block.title_bottom(title);
-        }
-        frame.render_widget(block, area);
         if inner.is_empty() {
             return;
         }
@@ -187,7 +155,16 @@ impl Console {
         let hidden_items = visible.is_empty() && !items.is_empty();
         let mut y = inner.y;
         if items.is_empty() && (inner.height > 1 || notice_only.is_none()) {
-            frame.render_widget(Paragraph::new(" Nothing needs you"), inner);
+            let empty = if stale
+                || notice.is_some()
+                || self.reviews.checking()
+                || !self.needs.unavailable.is_empty()
+            {
+                " No items found"
+            } else {
+                " Nothing needs you"
+            };
+            frame.render_widget(Paragraph::new(empty), inner);
             y += 1;
         }
         let mut start = 0;
@@ -298,18 +275,30 @@ fn heading(
     let Some(notice) = notice else {
         return Line::from(title);
     };
-    let notice = if title.width() + 3 + Span::raw(notice).width() <= width {
+    let remaining = width.saturating_sub(title.width() + 3);
+    if remaining == 0 {
+        return Line::from(title);
+    }
+    let notice = if Span::raw(notice).width() <= remaining {
         notice
     } else {
-        // The heading already names the subject. Keep room for the reason.
-        notice.strip_prefix("GitHub reviews ").unwrap_or(notice)
+        // The heading already names the subject. Keep room for the advice.
+        let brief = notice.strip_prefix("GitHub reviews ").unwrap_or(notice);
+        if Span::raw(brief).width() > remaining {
+            brief.strip_prefix("unavailable. ").unwrap_or(brief)
+        } else {
+            brief
+        }
     };
-    Line::from(vec![title, Span::raw(format!(" · {notice}"))])
+    Line::from(vec![
+        title,
+        Span::raw(format!(" · {}", label(notice, remaining))),
+    ])
 }
 
 fn preview(need: &Need, width: usize) -> [String; 2] {
     match need {
-        Need::Message(m) => {
+        Need::Message(m, None) => {
             let labelled = m.record.body.strip_prefix("NEED:");
             let text = safe(labelled.unwrap_or(&m.record.body))
                 .replace(['\n', '\u{2028}', '\u{2029}'], " ");
@@ -330,7 +319,7 @@ fn preview(need: &Need, width: usize) -> [String; 2] {
             address_label(&format!("{}/{}", b.team, b.member), width),
             capped_line(&wrap(&safe(&b.kind), width), width),
         ],
-        Need::Review(review) => [
+        Need::Message(_, Some(review)) | Need::Review(review) => [
             review_label(&review.target.repo, review.target.number, width),
             capped_line(&wrap(&review.title, width), width),
         ],
@@ -338,12 +327,18 @@ fn preview(need: &Need, width: usize) -> [String; 2] {
 }
 
 fn review_label(repo: &str, number: u64, width: usize) -> String {
+    const MARK: &str = "\u{f407} ";
     let number = format!("#{number}");
-    let repo_width = width.saturating_sub(number.len() + 1);
-    if repo_width == 0 {
+    let marked_width = Span::raw(MARK).width() + number.len();
+    if width < marked_width {
         label(&number, width)
+    } else if width <= marked_width + 1 {
+        format!("{MARK}{number}")
     } else {
-        format!("{} {number}", address_label(repo, repo_width))
+        format!(
+            "{MARK}{} {number}",
+            address_label(repo, width - marked_width - 1)
+        )
     }
 }
 

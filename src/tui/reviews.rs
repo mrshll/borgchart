@@ -82,8 +82,12 @@ impl Review {
         github::open_browser(&self.target)
     }
 
+    pub(super) fn allows_direct_merge(&self) -> bool {
+        !self.merge_queue
+    }
+
     pub(super) fn merge_method(&self) -> Result<ReviewMergeMethod, &'static str> {
-        if self.merge_queue {
+        if !self.allows_direct_merge() {
             return Err("Use GitHub for this PR's merge queue");
         }
         configured_method()
@@ -109,6 +113,7 @@ fn configured_method() -> Result<ReviewMergeMethod, &'static str> {
 pub(super) struct Inbox {
     pub(super) items: Vec<Review>,
     pub(super) notice: Option<&'static str>,
+    first_read_done: bool,
     next: Option<Instant>,
     pending: Option<Pending>,
     disabled: bool,
@@ -130,6 +135,25 @@ impl Drop for Pending {
 }
 
 impl Inbox {
+    pub(super) fn checking(&self) -> bool {
+        !self.first_read_done
+    }
+
+    fn record_result(&mut self, result: Result<github::Page, github::Unavailable>) {
+        self.first_read_done = true;
+        match result {
+            Ok(page) => {
+                self.items = page.items;
+                self.notice = page.limited.then_some("GitHub reviews may be missing");
+            }
+            Err(error) => {
+                self.items.clear();
+                self.notice = Some(error.notice());
+                self.disabled = error != github::Unavailable::Retry;
+            }
+        }
+    }
+
     /// Poll without blocking on gh. Only start a search when its own interval
     /// is due, and signal the console when there is a result to display.
     pub(super) fn refresh(&mut self) -> bool {
@@ -141,17 +165,7 @@ impl Inbox {
                 Err(TryRecvError::Disconnected) => Err(github::Unavailable::Retry),
             };
             self.pending = None;
-            match result {
-                Ok(page) => {
-                    self.items = page.items;
-                    self.notice = page.limited.then_some("GitHub reviews may be missing");
-                }
-                Err(error) => {
-                    self.items.clear();
-                    self.notice = Some(error.notice());
-                    self.disabled = error != github::Unavailable::Retry;
-                }
-            }
+            self.record_result(result);
             updated = true;
         }
         let now = Instant::now();
@@ -173,8 +187,7 @@ impl Inbox {
                 });
             }
             Err(_) => {
-                self.items.clear();
-                self.notice = Some(github::Unavailable::Retry.notice());
+                self.record_result(Err(github::Unavailable::Retry));
                 updated = true;
             }
         }

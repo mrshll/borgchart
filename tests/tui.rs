@@ -107,7 +107,7 @@ fn status_i_attaches_detaches_and_quits() {
     let clients = || tmux(&private, &inner, &["list-clients"]).lines().count();
     let dump = || format!("outer screen:\n{}", screen());
 
-    wait("Tree has focus", || screen().contains("> Tree"), dump);
+    wait("Tree has focus", || screen().starts_with("[Tree]"), dump);
     wait(
         "the status screen",
         || screen().contains(" folder ") && screen().contains("alpha"),
@@ -198,14 +198,18 @@ fn status_i_attaches_detaches_and_quits() {
 
     // The short pane has room for one Tree row. Move past alpha and attach
     // to the trust prompt from the row scrolled into view.
-    tmux(&private, &outer, &["resize-window", "-x", "60", "-y", "7"]);
+    tmux(&private, &outer, &["resize-window", "-x", "60", "-y", "5"]);
     wait(
         "only the selected alpha row fits",
         || {
             let tree = screen();
             tree.lines()
-                .any(|line| line.starts_with("│>") && line.contains("alpha"))
+                .any(|line| line.starts_with('>') && line.contains("alpha"))
                 && !tree.contains("beta")
+                && tree
+                    .lines()
+                    .last()
+                    .is_some_and(|row| row == format!("back from {alpha}"))
         },
         dump,
     );
@@ -213,11 +217,15 @@ fn status_i_attaches_detaches_and_quits() {
     wait(
         "the selected blocked beta row fits after scrolling",
         || {
-            screen().lines().any(|line| {
-                line.starts_with("│>")
+            let tree = screen();
+            tree.lines().any(|line| {
+                line.starts_with('>')
                     && line.contains("beta")
                     && line.contains("blocked (folder trust)")
-            })
+            }) && tree
+                .lines()
+                .last()
+                .is_some_and(|row| row.starts_with("enter attach"))
         },
         dump,
     );
@@ -257,7 +265,7 @@ fn status_i_attaches_detaches_and_quits() {
     let selected = || {
         screen()
             .lines()
-            .find(|l| l.starts_with("│> "))
+            .find(|l| l.starts_with("> "))
             .unwrap_or_default()
             .to_string()
     };
@@ -266,13 +274,13 @@ fn status_i_attaches_detaches_and_quits() {
         || selected().contains("watcher"),
         dump,
     );
-    tmux(&private, &outer, &["send-keys", "-t", "=o:", "+"]);
+    tmux(&private, &outer, &["send-keys", "-t", "=o:", "a"]);
     wait("the hidden role and stopped member shown", expanded, dump);
     // The 2 s refresh keeps it.
     std::thread::sleep(Duration::from_millis(2500));
     assert!(expanded(), "{}", dump());
     assert!(selected().contains("watcher"), "{}", dump());
-    tmux(&private, &outer, &["send-keys", "-t", "=o:", "-"]);
+    tmux(&private, &outer, &["send-keys", "-t", "=o:", "a"]);
     wait(
         "the role hidden and the stopped member folded",
         folded,
@@ -283,11 +291,35 @@ fn status_i_attaches_detaches_and_quits() {
     tmux(&private, &outer, &["send-keys", "-t", "=o:", "j", "j"]);
     wait(
         "the fold line selected",
-        || selected().contains("▸ 1 stopped"),
+        || {
+            selected().contains("▸ 1 stopped")
+                && screen()
+                    .lines()
+                    .last()
+                    .is_some_and(|row| row.starts_with("enter expand"))
+        },
         dump,
     );
     tmux(&private, &outer, &["send-keys", "-t", "=o:", "Enter"]);
     wait("Enter expands the folded rows", expanded, dump);
+    tmux(&private, &outer, &["send-keys", "-t", "=o:", "G"]);
+    wait(
+        "the stopped member has no Enter hint",
+        || {
+            selected().contains("spare-parked")
+                && screen()
+                    .lines()
+                    .last()
+                    .is_some_and(|row| row.starts_with("a fold"))
+        },
+        dump,
+    );
+    tmux(&private, &outer, &["send-keys", "-t", "=o:", "Enter"]);
+    wait(
+        "the stopped member refuses attachment",
+        || screen().contains("spare-parked is not running"),
+        dump,
+    );
 
     tmux(&private, &outer, &["send-keys", "-t", "=o:", "q"]);
     wait(
@@ -316,7 +348,7 @@ fn bare_status_i_shows_every_team_and_attaches_in_the_selected_one() {
     };
     write(
         "team/template.yaml",
-        "roles:\n  alpha: {prompt: alpha.md}\n",
+        "roles:\n  alpha: {prompt: alpha.md, start: false}\n",
     );
     write("team/alpha.md", "---\n---\nYou are alpha.\n");
     fs::create_dir_all(root.join("bin")).unwrap();
@@ -343,7 +375,12 @@ fn bare_status_i_shows_every_team_and_attaches_in_the_selected_one() {
     fs::write(
         &script,
         format!(
-            "#!/bin/sh\n{env_line}{brg} create {team} {work}/a >/dev/null || exit 9\n{brg} create {team} {work}/b >/dev/null || exit 9\nexec {brg} status -i\n",
+            "#!/bin/sh\n{env_line}\
+             {brg} create {team} {work}/a --name east >/dev/null || exit 9\n\
+             {brg} create team-east/alpha --name oak >/dev/null || exit 9\n\
+             {brg} create {team} {work}/b --name west >/dev/null || exit 9\n\
+             {brg} create team-west/alpha --name oak >/dev/null || exit 9\n\
+             exec {brg} status -i\n",
             team = root.join("team").display(),
             work = root.join("work").display(),
         ),
@@ -383,7 +420,7 @@ fn bare_status_i_shows_every_team_and_attaches_in_the_selected_one() {
     let ids = instances();
     wait(
         "owner status defaults to Tree",
-        || screen().contains("> Tree") && screen().contains("needs you 0"),
+        || screen().starts_with("[Tree]") && screen().contains("Needs you 0"),
         dump,
     );
     // Each team's header line, then its tree with alpha idle.
@@ -403,13 +440,29 @@ fn bare_status_i_shows_every_team_and_attaches_in_the_selected_one() {
     let s = screen();
     let at = |id: &String| s.find(&format!("{id}  folder ")).unwrap();
     let second = ids.iter().max_by_key(|id| at(id)).unwrap().clone();
+    let first = ids.iter().min_by_key(|id| at(id)).unwrap();
+    assert!(!s.contains(" · row "), "{s}");
 
     // Rows: first header, its alpha, second header, its alpha.
-    tmux(
-        &private,
-        &outer,
-        &["send-keys", "-t", "=o:", "j", "j", "j", "Enter"],
+    tmux(&private, &outer, &["resize-window", "-x", "100", "-y", "6"]);
+    wait(
+        "the first header shows its position",
+        || screen().contains(" row 1/4 "),
+        dump,
     );
+    tmux(&private, &outer, &["send-keys", "-t", "=o:", "j"]);
+    wait(
+        "the first selected alpha shows its team",
+        || screen().contains(&format!("{first}/alpha-oak · row 2/4")),
+        dump,
+    );
+    tmux(&private, &outer, &["send-keys", "-t", "=o:", "j", "j"]);
+    wait(
+        "the second selected alpha shows its own team",
+        || screen().contains(&format!("{second}/alpha-oak · row 4/4")),
+        dump,
+    );
+    tmux(&private, &outer, &["send-keys", "-t", "=o:", "Enter"]);
     wait(
         "attached to the second team's alpha",
         || attached().trim() == format!("brg-{second}"),
@@ -418,7 +471,7 @@ fn bare_status_i_shows_every_team_and_attaches_in_the_selected_one() {
     tmux(&private, &outer, &["send-keys", "-t", "=o:", "C-b", "d"]);
     wait(
         "back in the status screen",
-        || attached().trim().is_empty() && screen().contains("back from alpha"),
+        || attached().trim().is_empty() && screen().contains("back from alpha-oak"),
         dump,
     );
 

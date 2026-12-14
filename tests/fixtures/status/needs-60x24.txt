@@ -1,24 +1,24 @@
-borgchart    needs you 8  nothing running
-Tree │ [Needs you]
-╭ > Needs you ─────────────────────────────────────────────╮
-│ Blocked · 1                                              │
-│> 20m  harbor-engineering-c3d4/impl-k7p2                  │
-│       folder trust                                       │
-│                                                          │
-│ harbor-design-a1b2 · 3                                   │
-│  21h  Deck funding slide: pick a plate                   │
-│       (example.test/artifact/7SrR) and band #111 or …+1  │
-│                                                          │
-╰ 1–2 of 8 · pgdn:more ────────────────────────────────────╯
-╭ Blocked member ──────────────────────────────────────────╮
-│harbor-engineering-c3d4/impl-k7p2                         │
-│Waiting at folder trust                                   │
-│Blocked since 2026-12-13T11:40:00.000Z                    │
-│                                                          │
-│brg attach harbor-engineering-c3d4/impl-k7p2              │
-│                                                          │
-│                                                          │
-│                                                          │
-╰──────────────────────────────────────────────────────────╯
-t:attach  y:copy  r:refresh  prefix+d:detach
-j/k:move  g/G  pgup/dn  ^u/^d  tab/shift-tab:switch  q:quit
+Tree  [Needs you 8]   nothing running
+ Blocked · 1
+> 20m  harbor-engineering-c3d4/impl-k7p2
+       folder trust
+
+ harbor-design-a1b2 · 3
+  21h  Deck funding slide: pick a plate
+       (example.test/artifact/7SrR) and band #111 or #000.
+  21h  Tee: pick a disc option D1.1-D1.9
+       (example.test/artifact/9Cwd). The two tee makers …+1
+
+── Blocked member ─────────────────── 1–3 of 8 · pgdn:more ─
+harbor-engineering-c3d4/impl-k7p2
+Waiting at folder trust
+Blocked since 2026-12-13T11:40:00.000Z
+
+brg attach harbor-engineering-c3d4/impl-k7p2
+
+
+
+
+
+
+t attach  y copy  r refresh  tab tree  q quit

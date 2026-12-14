@@ -23,6 +23,11 @@ pub(in crate::tui) fn review(repo: &str, title: &str) -> Review {
     }
 }
 
+pub(in crate::tui) fn queued(mut review: Review) -> Review {
+    review.merge_queue = true;
+    review
+}
+
 fn begin_read(inbox: &mut Inbox) -> SyncSender<Result<github::Page, github::Unavailable>> {
     let (sender, result) = mpsc::sync_channel(1);
     inbox.next = Some(Instant::now() + REFRESH);
@@ -40,6 +45,24 @@ pub(in crate::tui) fn complete_read(inbox: &mut Inbox, items: Vec<Review>, limit
             .send(Ok(github::Page { items, limited }))
             .is_ok()
     );
+}
+
+pub(in crate::tui) fn hold_empty_read(inbox: &mut Inbox) -> impl FnOnce() + use<> {
+    let pending = begin_read(inbox);
+    move || {
+        assert!(
+            pending
+                .send(Ok(github::Page {
+                    items: Vec::new(),
+                    limited: false,
+                }))
+                .is_ok()
+        );
+    }
+}
+
+pub(in crate::tui) fn disconnect_read(inbox: &mut Inbox) {
+    drop(begin_read(inbox));
 }
 
 #[test]

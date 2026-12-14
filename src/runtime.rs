@@ -5605,6 +5605,13 @@ pub fn status_look(r: &StatusRow) -> tree::Look {
 /// unacked messages. Counts of zero are left out; with nothing to count, it
 /// says so.
 pub fn summary_parts(rows: &[StatusRow]) -> Vec<(String, tree::Tone)> {
+    summary_parts_with_label(rows, |_| "need you")
+}
+
+fn summary_parts_with_label(
+    rows: &[StatusRow],
+    alert_label: impl FnOnce(usize) -> &'static str,
+) -> Vec<(String, tree::Tone)> {
     use tree::Tone;
     let members = || rows.iter().filter(|r| r.kind == "member");
     let working = members().filter(|r| r.state == "working").count();
@@ -5622,7 +5629,7 @@ pub fn summary_parts(rows: &[StatusRow]) -> Vec<(String, tree::Tone)> {
         parts.push((format!("· {idle} idle"), Tone::Faded));
     }
     if need > 0 {
-        parts.push((format!("! {need} need you"), Tone::Alert));
+        parts.push((format!("! {need} {}", alert_label(need)), Tone::Alert));
     }
     if unacked > 0 {
         parts.push((format!("{unacked} unacked"), Tone::Faded));
@@ -5641,7 +5648,14 @@ pub fn summary(rows: &[StatusRow], colour: bool) -> String {
 
 /// Attention first for the terminal band; pipe summaries retain their order.
 pub fn summary_band_parts(rows: &[StatusRow]) -> Vec<(String, tree::Tone)> {
-    let mut parts = summary_parts(rows);
+    summary_band_parts_with_label(rows, |_| "need you")
+}
+
+pub(crate) fn summary_band_parts_with_label(
+    rows: &[StatusRow],
+    alert_label: impl FnOnce(usize) -> &'static str,
+) -> Vec<(String, tree::Tone)> {
+    let mut parts = summary_parts_with_label(rows, alert_label);
     parts.sort_by_key(|(_, tone)| match tone {
         tree::Tone::Alert => 0,
         tree::Tone::Busy => 1,
