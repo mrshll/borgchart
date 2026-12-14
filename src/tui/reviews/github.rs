@@ -19,6 +19,9 @@ use super::{Checks, MergeOutcome, Review, Target, configured_method, refusal};
 const READ_TIMEOUT: Duration = Duration::from_secs(8);
 // gh can do its own reads before it submits the exact-head write.
 const MERGE_TIMEOUT: Duration = Duration::from_secs(20);
+pub(super) const MERGE_WAIT_LIMIT: Duration = READ_TIMEOUT
+    .saturating_add(MERGE_TIMEOUT)
+    .saturating_add(READ_TIMEOUT);
 
 const FIELDS: &str = r#"
 fragment ReviewDetails on PullRequest {

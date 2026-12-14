@@ -292,39 +292,34 @@ impl Inbox {
             .is_some_and(JoinHandle::is_finished)
     }
 
-    pub(super) fn finish_merge(&mut self) -> Option<String> {
-        let mut merge = self.merge.take()?;
-        // Discard any search begun before the outcome. A successful merge
-        // stays settled even if a later search serves an old result.
-        self.pending = None;
-        let outcome = merge.finish();
-        Some(self.settle_merge(&merge.review, outcome))
+    pub(super) fn merge_wait_notice(&self) -> Option<String> {
+        let target = self.merging()?;
+        let seconds = github::MERGE_WAIT_LIMIT.as_secs();
+        Some(format!(
+            "Waiting for merge of {} (up to {seconds} seconds)",
+            target.label()
+        ))
     }
 
-    fn settle_merge(&mut self, review: &Review, outcome: MergeOutcome) -> String {
-        let target = &review.target;
+    pub(super) fn finish_merge(&mut self) -> Option<String> {
+        let mut merge = self.merge.take()?;
+        let outcome = merge.finish();
+        let merged = matches!(outcome, MergeOutcome::Merged(_));
+        let target = &merge.review.target;
         match outcome {
-            MergeOutcome::Merged(notice) => {
+            MergeOutcome::Merged(notice) | MergeOutcome::Closed(notice) => {
+                // Discard a search that may predate the confirmed closure.
+                self.pending = None;
                 self.items
                     .retain(|review| !target.same_node(&review.target));
-                self.merged.push(target.clone());
-                notice
-            }
-            MergeOutcome::Closed(notice) => {
-                self.items
-                    .retain(|review| !target.same_node(&review.target));
-                notice
-            }
-            MergeOutcome::Failed(notice) => {
-                if !self
-                    .items
-                    .iter()
-                    .any(|review| review.target.conflicts(target))
-                {
-                    self.items.push(review.clone());
+                if merged {
+                    self.merged.push(target.clone());
                 }
-                notice
+                Some(notice)
             }
+            // A failure removes the pending overlay. The search still owns
+            // which review requests are current.
+            MergeOutcome::Failed(notice) => Some(notice),
         }
     }
 }

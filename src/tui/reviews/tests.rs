@@ -176,3 +176,62 @@ fn a_failed_refresh_clears_successful_rows_and_the_next_success_clears_its_notic
     assert_eq!(inbox.items[0].label(), "roads/bridges #42");
     assert!(inbox.notice.is_none());
 }
+
+#[test]
+fn a_failed_merge_lets_an_in_flight_search_remove_the_review_request() {
+    for search_finishes_first in [true, false] {
+        let original = review("roads/bridges", "Repair west pier");
+        let other = review("roads/tunnels", "Inspect east ramp");
+        let mut inbox = Inbox::default();
+        complete_read(&mut inbox, vec![original.clone(), other.clone()], false);
+        inbox.refresh();
+        inbox.merge = Some(Merge {
+            review: original,
+            worker: Some(std::thread::spawn(|| MergeOutcome::Failed(String::new()))),
+        });
+        let pending = begin_read(&mut inbox);
+        if !search_finishes_first {
+            inbox.finish_merge();
+        }
+        assert!(
+            pending
+                .send(Ok(github::Page {
+                    items: vec![other],
+                    limited: false,
+                }))
+                .is_ok()
+        );
+        inbox.refresh();
+        if search_finishes_first {
+            inbox.finish_merge();
+        }
+        assert_eq!(
+            inbox
+                .visible()
+                .iter()
+                .map(Review::label)
+                .collect::<Vec<_>>(),
+            ["roads/tunnels #42"]
+        );
+    }
+}
+
+#[test]
+fn a_search_started_before_confirmed_closure_cannot_restore_the_review() {
+    let original = review("roads/bridges", "Repair west pier");
+    let mut inbox = Inbox::default();
+    complete_read(&mut inbox, vec![original.clone()], false);
+    inbox.refresh();
+    inbox.merge = Some(Merge {
+        review: original.clone(),
+        worker: Some(std::thread::spawn(|| MergeOutcome::Closed(String::new()))),
+    });
+    complete_read(&mut inbox, vec![original.clone()], false);
+    inbox.finish_merge();
+    inbox.refresh();
+    assert!(inbox.visible().is_empty());
+
+    complete_read(&mut inbox, vec![original], false);
+    inbox.refresh();
+    assert_eq!(inbox.visible()[0].label(), "roads/bridges #42");
+}

@@ -59,9 +59,16 @@ case "$1 $2" in
             case "$mode" in
                 signal) kill -TERM "$$" ;;
                 overflow) exec /bin/dd if=/dev/zero bs=1048576 count=3 2>/dev/null ;;
-                transport) printf 'Post https://github.com/api/graphql: unexpected EOF\n' >&2; exit 1 ;;
+                transport) printf 'Post https://github.com/api/graphql: unexpected EOF\n\377\n' >&2; exit 1 ;;
+                dns) printf 'error connecting to github.com\nCheck your internet connection\n' >&2; exit 1 ;;
+                already) printf '! Pull request roads/bridges#42 was already merged\n' >&2; exit 1 ;;
+                empty) exit 1 ;;
+                invalid) printf '\377\n' >&2; exit 1 ;;
                 unsafe) printf 'Authorization: Bearer ghp_fictional\nDebug: ghp_fictional\n' >&2; exit 1 ;;
                 blank) printf '\033]52;c;fake\007\033[0m\n' >&2; exit 1 ;;
+                policy) printf 'gh: X GraphQL: The base branch policy prohibits the merge (mergePullRequest)\n\377\n' >&2; exit 1 ;;
+                auth) printf 'HTTP 401: Bad credentials (https://api.github.com/graphql)\nTry authenticating with: gh auth login\n' >&2; exit 1 ;;
+                auth-scope) printf 'GraphQL: Resource not accessible by personal access token (mergePullRequest)\n' >&2; exit 1 ;;
             esac
         fi
         if [ "$2" = merge ] && [ -f "$root/refuse" ]; then
@@ -438,11 +445,14 @@ fn a_message_arriving_after_its_review_keeps_both_exact_action_targets() {
     screen.wait("y merge");
     screen.keys(&["y"]);
     let merged = screen.wait_for("merge leaves the selected message open", |text| {
-        needs_list_bottom(text, 120, 36).is_some()
-            && text.contains("Merged roads/bridges #42")
+        text.contains("Merged roads/bridges #42")
             && needs_rows(text)
                 .any(|row| row.starts_with('>') && row.contains("Older drawing request"))
             && detail_rows(text, "Message").any(|row| row.contains("roads-west m1"))
+            && text
+                .lines()
+                .last()
+                .is_some_and(|footer| footer.starts_with("e done  R reply  y copy"))
     });
     assert!(
         merged.contains("[Needs you 1]") && merged.contains("reviews partial"),
@@ -744,37 +754,57 @@ fn reviews_open_the_selected_repository_and_show_the_full_confirmation_at_both_s
     );
     assert_eq!(screen.call(&["show-buffer"]), "clipboard sentinel");
     open_and_yank("roads/tunnels");
-    screen.keys(&["k", "m"]);
-    let wide_confirm = screen.wait("y merge");
-    screen.call(&["resize-window", "-x", "60", "-y", "24"]);
-    let narrow_confirm = screen.wait_for("60-column merge confirmation", |text| {
-        text.contains("y merge")
-            && text.lines().any(|line| line.chars().count() == 60)
-            && text.lines().count() == 24
-    });
-    for (frame, width, height) in [(wide_confirm, 120, 36), (narrow_confirm, 60, 24)] {
-        let lines: Vec<_> = frame.lines().collect();
-        let (top, border) = lines
+    let complete_confirmation = |frame: &str, width: usize, height: usize| {
+        let lines: Vec<Vec<_>> = frame.lines().map(|line| line.chars().collect()).collect();
+        let (top, border) = frame
+            .lines()
+            .enumerate()
+            .find(|(_, line)| line.contains("Merge pull request?"))?;
+        let left = border.chars().position(|c| c == '╭')?;
+        let right = border.chars().position(|c| c == '╮')?;
+        let bottom = lines
             .iter()
             .enumerate()
-            .find(|(_, line)| line.contains("Merge pull request?"))
-            .unwrap_or_else(|| panic!("missing confirmation over Needs you\n{frame}"));
-        let left = border.chars().position(|c| c == '╭').unwrap();
-        let right = border.chars().position(|c| c == '╮').unwrap();
-        assert!(
-            left > 0 && (left + right).abs_diff(width - 1) <= 1,
-            "{frame}"
-        );
-        assert!(top > 4 && top < height / 2, "{frame}");
-        for shown in [
-            "roads/bridges #42",
-            "Repair west pier",
-            HEAD,
-            "Checks passing",
-            "Method: merge",
-        ] {
-            assert!(lines.iter().any(|line| line.contains(shown)), "{frame}");
-        }
+            .skip(top + 1)
+            .find_map(|(i, row)| {
+                (row.get(left) == Some(&'╰') && row.get(right) == Some(&'╯')).then_some(i)
+            })?;
+        let inside: Vec<String> = lines[top + 1..bottom]
+            .iter()
+            .map(|row| {
+                (row.get(left) == Some(&'│') && row.get(right) == Some(&'│'))
+                    .then(|| row[left + 1..right].iter().collect())
+            })
+            .collect::<Option<_>>()?;
+        (lines.len() == height
+            && left > 0
+            && (left + right).abs_diff(width - 1) <= 1
+            && top > 4
+            && top < height / 2
+            && frame
+                .lines()
+                .last()
+                .is_some_and(|footer| footer.contains("y merge"))
+            && [
+                "roads/bridges #42",
+                "Repair west pier",
+                HEAD,
+                "Checks passing",
+                "Method: merge",
+            ]
+            .iter()
+            .all(|shown| inside.iter().any(|row| row.contains(shown))))
+        .then_some(())
+    };
+    screen.keys(&["k", "m"]);
+    let wide_confirm = screen.wait_for("complete 120-column merge confirmation", |frame| {
+        complete_confirmation(frame, 120, 36).is_some()
+    });
+    screen.call(&["resize-window", "-x", "60", "-y", "24"]);
+    let narrow_confirm = screen.wait_for("complete 60-column merge confirmation", |frame| {
+        complete_confirmation(frame, 60, 24).is_some()
+    });
+    for frame in [wide_confirm, narrow_confirm] {
         assert!(
             needs_rows(&frame).any(|row| row.contains("roads/tunnels #42")),
             "{frame}"
@@ -1730,12 +1760,30 @@ fn a_pending_merge_stays_on_its_review_through_navigation_and_message_refresh() 
     let pending = screen.wait("Merging…");
     assert!(!pending.contains("Merge pull request?"), "{pending}");
 
-    screen.keys(&["m", "y", "m", "y", "r", "G", "m"]);
-    let navigated = screen.wait_for("other review selected during verification", |text| {
+    screen.keys(&["m", "y", "m", "y", "r", "G"]);
+    let other_selected = |text: &str| {
         needs_rows(text).any(|row| row.starts_with('>') && row.contains("roads/tunnels #42"))
-    });
-    assert!(!navigated.contains("m merge"), "{navigated}");
-    assert!(needs_rows(&navigated).any(|row| row.contains("Merging…  Repair west pier")));
+            && needs_rows(text).any(|row| row.contains("Merging…  Repair west pier"))
+    };
+    screen.wait_for(
+        "other review selected with no merge hint during verification",
+        |text| {
+            other_selected(text)
+                && text
+                    .lines()
+                    .last()
+                    .is_some_and(|footer| footer.contains("o open") && !footer.contains("m merge"))
+        },
+    );
+    screen.keys(&["m"]);
+    screen.wait_for(
+        "other review selected with the merge in progress notice",
+        |text| {
+            other_selected(text)
+                && text.lines().last() == Some("A merge is already in progress")
+                && !text.contains("Merge pull request?")
+        },
+    );
     assert!(rustix::process::test_kill_process(preflight).is_ok());
     assert!(gh.calls("actions").is_empty());
 
@@ -1790,8 +1838,29 @@ fn a_pending_merge_stays_on_its_review_through_navigation_and_message_refresh() 
 
     let failed = screen.wait("Branch protection requires another approval");
     assert!(failed.contains("Keep the ramp open"), "{failed}");
+    screen.keys(&["."]);
+    let typing = screen.wait("Keep the ramp open.");
+    assert!(
+        typing.contains("Branch protection requires another approval"),
+        "{typing}"
+    );
+    assert!(typing.contains("enter send  esc cancel"), "{typing}");
     screen.keys(&["Escape"]);
-    let restored = screen.wait("R reply  o open  y copy  m merge");
+    screen.wait("R reply  o open  y copy  m merge");
+    screen.keys(&["G"]);
+    screen.wait_for(
+        "other review selected with the refusal still visible",
+        |text| {
+            needs_rows(text).any(|row| row.starts_with('>') && row.contains("roads/tunnels #42"))
+                && text.contains("Branch protection requires another approval")
+        },
+    );
+    screen.keys(&["g"]);
+    let restored = screen.wait_for("restored paired review, merge hint and refusal", |text| {
+        needs_rows(text).any(|row| row.starts_with('>') && row.contains("roads/bridges #42"))
+            && text.contains("Branch protection requires another approval")
+            && text.contains("R reply  o open  y copy  m merge")
+    });
     assert!(
         needs_rows(&restored).any(|row| row.starts_with('>') && row.contains("roads/bridges #42"))
     );
@@ -1803,6 +1872,9 @@ fn a_pending_merge_stays_on_its_review_through_navigation_and_message_refresh() 
         gh.calls("actions"),
         format!("pr merge 42 --repo github.com/roads/bridges --merge --match-head-commit {HEAD}\n")
     );
+    screen.keys(&["m"]);
+    screen.wait("y merge");
+    screen.keys(&["Escape"]);
     screen.close();
 }
 
@@ -1831,10 +1903,16 @@ fn a_method_change_during_verification_prevents_the_merge() {
 #[test]
 fn a_lost_merge_result_rechecks_exact_state_without_writing_again() {
     for (mode, state, footer, removed) in [
+        ("transport", "CLOSED", "PR closed without a merge", true),
+        ("dns", "OPEN", "PR still open on GitHub", false),
+        ("already", "MERGED", "PR merged (head changed)", true),
+        ("empty", "OPEN", "PR still open on GitHub", false),
+        ("blank", "OPEN", "PR still open on GitHub", false),
+        ("invalid", "OPEN", "PR still open on GitHub", false),
+        ("unsafe", "OPEN", "PR still open on GitHub", false),
         ("signal", "MERGED", "PR merged (head changed)", true),
         ("signal", "OPEN", "PR still open on GitHub", false),
         ("overflow", "OPEN", "PR still open on GitHub", false),
-        ("transport", "CLOSED", "PR closed without a merge", true),
         ("signal", "wrong-target", "Merge outcome unknown", false),
         ("signal", "unavailable", "Merge outcome unknown", false),
     ] {
@@ -1865,7 +1943,11 @@ fn a_lost_merge_result_rechecks_exact_state_without_writing_again() {
             "{settled}"
         );
         assert!(
-            !settled.contains("Merging…") && !settled.contains("upstream error"),
+            !settled.contains("Merging…")
+                && !settled.contains("upstream error")
+                && !settled.contains("52;c;fake")
+                && !settled.contains("Authorization")
+                && !settled.contains("ghp_fictional"),
             "{settled}"
         );
         assert_eq!(
@@ -1888,7 +1970,7 @@ fn a_lost_merge_result_rechecks_exact_state_without_writing_again() {
 }
 
 #[test]
-fn unsafe_or_blank_merge_errors_never_expose_subprocess_text() {
+fn concrete_merge_refusals_show_safe_guidance_without_a_recheck() {
     let env = Env::new();
     let gh = Reviews::install(&env);
     let pr = pull("roads/bridges", "Repair west pier", passing());
@@ -1899,20 +1981,33 @@ fn unsafe_or_blank_merge_errors_never_expose_subprocess_text() {
     let screen = Screen::open(&env, &command, "120", "36");
     screen.show_needs();
     screen.wait("m merge");
-    for mode in ["unsafe", "blank"] {
+    for (mode, guidance) in [
+        (
+            "policy",
+            "Merge refused. The base branch policy prohibits the merge",
+        ),
+        ("auth", "Merge refused. Sign in to gh with gh auth login"),
+        (
+            "auth-scope",
+            "Merge refused. Sign in to gh with gh auth login",
+        ),
+    ] {
         env.write("home/reviews/merge-mode", &format!("{mode}\n"));
         screen.keys(&["m"]);
         screen.wait("y merge");
         screen.keys(&["y"]);
-        let refused = screen.wait("Merge refused by gh");
+        let refused = screen.wait(guidance);
         assert!(
             !refused.contains("Authorization")
                 && !refused.contains("fictional")
-                && !refused.contains("fake"),
+                && !refused.contains("fake")
+                && !refused.contains("Bad credentials")
+                && !refused.contains("personal access token")
+                && !refused.contains("mergePullRequest"),
             "{refused}"
         );
     }
-    assert_eq!(gh.calls("actions").lines().count(), 2);
+    assert_eq!(gh.calls("actions").lines().count(), 3);
     assert!(!gh.calls("reads").contains("recheck "));
     screen.close();
 }
@@ -1968,12 +2063,18 @@ fn quitting_waits_for_the_confirmed_merge_and_reaps_its_process() {
         .args([
             "-c",
             r#"
+before=$(stty -g)
+trap 'printf "shell caught SIGINT\n"' INT
 /bin/sh -c '
     printf "%s\n" "$$" > "$HOME/reviews/status-child"
     exec "$@"
 ' status "$@"
 printf 'status exited with %s\n' "$?"
-read -r release
+if [ "$(stty -g)" = "$before" ]; then printf 'terminal restored\n'; fi
+while IFS= read -r release; do
+    printf 'shell read <%s>\n' "$release"
+    [ "$release" != done ] || break
+done
 "#,
             "status-harness",
         ])
@@ -1993,9 +2094,11 @@ read -r release
         "1\n"
     );
     screen.keys(&["q"]);
-    env.wait_for("terminal restored while waiting for the merge", || {
+    screen.wait("Waiting for merge of roads/bridges #42 (up to 36 seconds)");
+    env.wait_for("normal screen while waiting for the merge", || {
         screen.call(&["display-message", "-p", "#{alternate_on}"]) == "0\n"
     });
+    screen.keys(&["C-c", "C-c", "l", "e", "a", "k", "Enter"]);
     assert!(rustix::process::test_kill_process(console).is_ok());
     assert!(rustix::process::test_kill_process(writer).is_ok());
     fs::rename(
@@ -2003,14 +2106,22 @@ read -r release
         env.path("home/reviews/merge-release"),
     )
     .unwrap();
-    let outcome = screen.wait("status exited with ");
+    let outcome = screen.wait("terminal restored");
     assert!(outcome.contains("status exited with 0\n"), "{outcome}");
     assert!(outcome.contains("Merged roads/bridges #42"), "{outcome}");
+    assert!(
+        !outcome.contains("shell caught SIGINT") && !outcome.contains("leak"),
+        "{outcome}"
+    );
     assert_eq!(
         rustix::process::test_kill_process(writer),
         Err(rustix::io::Errno::SRCH)
     );
     assert_eq!(gh.calls("actions").lines().count(), 1);
+    screen.keys(&["v", "e", "r", "i", "f", "y", "Enter"]);
+    let shell = screen.wait("shell read <verify>");
+    assert_eq!(shell.matches("shell read <").count(), 1, "{shell}");
+    screen.keys(&["d", "o", "n", "e"]);
     screen.exit_with("Enter");
 }
 

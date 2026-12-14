@@ -153,12 +153,22 @@ be set with [`review_merge_method`](format.md#configyaml).
 GitHub commands run without prompts. Verification and other reads each have
 eight seconds. The merge command has a separate twenty-second deadline.
 Reads and merges capture up to 2 MiB of stdout and 16 KiB of stderr.
-The browser action waits up to eight seconds for its launcher. The footer
-shows the result or the reason gh refused. If the result is uncertain, the
-console reads the exact pull request again with its own eight-second deadline.
-Check the pull request on GitHub if the outcome remains unknown. Quitting
-while a confirmed merge is pending waits for the bounded operation and
-prints its result after leaving the interactive screen.
+The browser action waits up to eight seconds for its launcher. The merge
+result appears above the footer and stays visible while you navigate or type
+a reply. Press Esc outside a reply to dismiss it, or open another merge
+confirmation.
+
+A clear refusal shows a safe first-line reason. After a lost result, an
+ambiguous transport error, an already-merged response or an error without
+a usable reason, the console reads the exact pull request again with its
+own eight-second deadline. It reports whether GitHub shows the PR as merged,
+still open or closed without a merge. Check the pull request on GitHub if
+the outcome remains unknown. Each confirmation submits at most one merge.
+
+Quitting during a confirmed merge leaves the interactive screen and names
+the PR and wait limit. The console discards terminal input, including
+Ctrl-C, until the operation finishes. It then restores normal terminal
+input and prints the result.
 
 ## Owner console Activity
 

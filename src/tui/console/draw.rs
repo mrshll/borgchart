@@ -38,9 +38,16 @@ impl Console {
         let stale_age = self.stale_age(Instant::now());
         let warning = self.warning_line(stale_age, usize::from(area.width), colour);
         let has_warning = warning.is_some();
-        let [band, body, footer] = Layout::vertical([
+        let outcome = self
+            .merge_notice
+            .as_deref()
+            .map_or_else(Vec::new, |text| wrap(text, usize::from(area.width)));
+        let outcome_height =
+            (outcome.len() as u16).min(area.height.saturating_sub(3 + u16::from(has_warning)));
+        let [band, body, outcome_area, footer] = Layout::vertical([
             Constraint::Length(1 + u16::from(has_warning)),
             Constraint::Min(0),
+            Constraint::Length(outcome_height),
             Constraint::Length(1),
         ])
         .areas(area);
@@ -48,6 +55,10 @@ impl Console {
         frame.render_widget(
             Paragraph::new(std::iter::once(summary).chain(warning).collect::<Vec<_>>()),
             band,
+        );
+        frame.render_widget(
+            Paragraph::new(outcome.into_iter().map(Line::raw).collect::<Vec<_>>()),
+            outcome_area,
         );
         let mut enter = None;
         match (&mut self.reply, self.focus) {

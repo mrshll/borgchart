@@ -1228,8 +1228,7 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
     let result = 'interactive: loop {
         if let Some(owner) = &mut owner {
             redraw |= owner.refresh_reviews();
-            if let Some(outcome) = owner.poll_merge() {
-                message = outcome;
+            if owner.poll_merge() {
                 refresh.request();
                 redraw = true;
             }
@@ -1497,9 +1496,26 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
         }
     };
     refresh.stop();
-    restore_interactive(owner_mode);
-    if let Some(outcome) = owner.as_mut().and_then(console::Console::finish_merge) {
-        let _ = writeln!(std::io::stdout(), "{outcome}");
+    if let Some(owner) = &mut owner
+        && let Some(wait) = owner.merge_wait_notice()
+    {
+        let mut stdout = std::io::stdout();
+        // Keep Ctrl-C as terminal input until the confirmed operation finishes.
+        let _ = crossterm::execute!(
+            stdout,
+            DisableBracketedPaste,
+            crossterm::terminal::LeaveAlternateScreen,
+            crossterm::cursor::Show,
+            crossterm::style::Print(format!("{wait}\r\n")),
+        );
+        let outcome = owner.finish_merge();
+        let _ = rustix::termios::tcflush(&stdout, rustix::termios::QueueSelector::IFlush);
+        let _ = crossterm::terminal::disable_raw_mode();
+        if let Some(outcome) = outcome {
+            let _ = writeln!(stdout, "{outcome}");
+        }
+    } else {
+        restore_interactive(owner_mode);
     }
     result
 }

@@ -2,15 +2,17 @@
 
 use crate::tui::{activity::label, safe_chars};
 
-const FALLBACK: &str = "Merge refused by gh. Check the PR on GitHub";
-
-/// Transport failures can happen after GitHub receives a write.
+/// Return a safe refusal reason when the output establishes one.
 pub(super) fn notice(stderr: &[u8]) -> Option<String> {
-    let Some(line) = first_line(stderr) else {
-        return Some(FALLBACK.into());
-    };
-    let line = line.trim();
-    let lower = line.to_ascii_lowercase();
+    let line = first_line(stderr)?;
+    let mut reason = line.trim();
+    while let Some(rest) = ["gh:", "GraphQL:", "X ", "! ", "✓ ", "✗ ", "✖ "]
+        .iter()
+        .find_map(|prefix| reason.strip_prefix(prefix))
+    {
+        reason = rest.trim_start();
+    }
+    let lower = reason.to_ascii_lowercase();
     if lower.split_ascii_whitespace().any(|word| {
         matches!(
             word.trim_matches(|c: char| c.is_ascii_punctuation()),
@@ -20,7 +22,13 @@ pub(super) fn notice(stderr: &[u8]) -> Option<String> {
         "timed out",
         "deadline exceeded",
         "context canceled",
+        "context cancelled",
         "connection ",
+        "error connecting",
+        "failed to connect",
+        "unable to connect",
+        "could not resolve",
+        "failure in name resolution",
         "network ",
         "broken pipe",
         "tls ",
@@ -33,6 +41,8 @@ pub(super) fn notice(stderr: &[u8]) -> Option<String> {
         "internal server error",
         "unexpected end of json",
         "something went wrong while executing your query",
+        "already merged",
+        "already been merged",
     ]
     .iter()
     .any(|marker| lower.contains(marker))
@@ -40,13 +50,32 @@ pub(super) fn notice(stderr: &[u8]) -> Option<String> {
         return None;
     }
 
-    let reason = line.strip_prefix("gh: ").unwrap_or(line).trim();
+    if lower == "http 401"
+        || lower.starts_with("http 401:")
+        || [
+            "bad credentials",
+            "authentication failed",
+            "authentication required",
+            "requires authentication",
+            "gh auth login",
+            "resource not accessible by personal access token",
+        ]
+        .iter()
+        .any(|marker| lower.contains(marker))
+    {
+        return Some("Merge refused. Sign in to gh with gh auth login".into());
+    }
+
     // gh can append the API URL to a refusal. Keep the message before it.
     let reason = reason
         .split_once(" (https://")
         .filter(|(_, url)| url.ends_with(')'))
         .map_or(reason, |(message, _)| message.trim());
-    if reason.is_empty()
+    let reason = reason
+        .strip_suffix(" (mergePullRequest)")
+        .unwrap_or(reason)
+        .trim();
+    if matches!(reason, "" | "X" | "!" | "✓" | "✗" | "✖")
         || reason.starts_with(['*', '>', '<', '{', '['])
         || [
             "debug",
@@ -77,18 +106,23 @@ pub(super) fn notice(stderr: &[u8]) -> Option<String> {
         .filter_map(|name| std::env::var(name).ok())
         .any(|token| !token.is_empty() && line.contains(&token))
     {
-        return Some(FALLBACK.into());
+        return None;
     }
     Some(format!("Merge refused. {}", label(reason, 110)))
 }
 
 fn first_line(stderr: &[u8]) -> Option<String> {
-    let mut chars = std::str::from_utf8(stderr).ok()?.chars();
+    let end = (0..stderr.len())
+        .find(|&i| {
+            matches!(
+                stderr[i..],
+                [b'\r' | b'\n', ..] | [0xc2, 0x85, ..] | [0xe2, 0x80, 0xa8 | 0xa9, ..]
+            )
+        })
+        .unwrap_or(stderr.len());
+    let mut chars = std::str::from_utf8(&stderr[..end]).ok()?.chars();
     let mut line = String::new();
     while let Some(c) = chars.next() {
-        if line_break(c) {
-            break;
-        }
         let escape = if c == '\x1b' {
             Some(chars.next()?)
         } else {
@@ -118,15 +152,9 @@ fn first_line(stderr: &[u8]) -> Option<String> {
                 continue;
             }
         };
-        if kind.skip(&mut chars)? {
-            break;
-        }
+        kind.skip(&mut chars)?;
     }
     Some(safe_chars(&line).collect())
-}
-
-fn line_break(c: char) -> bool {
-    matches!(c, '\r' | '\n' | '\u{0085}' | '\u{2028}' | '\u{2029}')
 }
 
 enum Sequence {
@@ -135,19 +163,16 @@ enum Sequence {
 }
 
 impl Sequence {
-    // Return whether the sequence crossed the first line.
-    fn skip(self, chars: &mut impl Iterator<Item = char>) -> Option<bool> {
-        let mut crossed_line = false;
+    fn skip(self, chars: &mut impl Iterator<Item = char>) -> Option<()> {
         let mut escaped = false;
         for c in chars {
-            crossed_line |= line_break(c);
             match self {
-                Self::Csi if ('@'..='~').contains(&c) => return Some(crossed_line),
+                Self::Csi if ('@'..='~').contains(&c) => return Some(()),
                 Self::Csi if !(' '..='?').contains(&c) => return None,
                 Self::String { osc }
                     if c == '\u{009c}' || (osc && c == '\x07') || (escaped && c == '\\') =>
                 {
-                    return Some(crossed_line);
+                    return Some(());
                 }
                 _ => {}
             }
@@ -163,11 +188,24 @@ mod tests {
 
     #[test]
     fn escape_string_payloads_never_become_visible_lines() {
-        let text = "gh: \u{009d}52;c;hidden\u{009c}\x1bPprivate\x1b\\Request\x1bOP refused\u{202e}\x1b]payload\ncontinued\x07other line";
+        let text = "gh: \u{009d}52;c;hidden\u{009c}\x1bPprivate\x1b\\Request\x1bOP refused\u{202e}\nother line";
         assert_eq!(
             first_line(text.as_bytes()).as_deref(),
             Some("gh: Request refused")
         );
         assert!(first_line(b"gh: bad\x1b]unterminated").is_none());
+        assert!(first_line(b"gh: bad\x1b]payload\ncontinued\x07other line").is_none());
+    }
+
+    #[test]
+    fn invalid_bytes_after_the_first_logical_line_do_not_hide_the_reason() {
+        for separator in ["\r", "\n", "\u{0085}", "\u{2028}", "\u{2029}"] {
+            let mut stderr = format!("Branch protection{separator}").into_bytes();
+            stderr.push(0xff);
+            assert_eq!(
+                notice(&stderr).as_deref(),
+                Some("Merge refused. Branch protection")
+            );
+        }
     }
 }
