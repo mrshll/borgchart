@@ -226,13 +226,15 @@ impl Console {
 fn preview(need: &Need, width: usize) -> ([String; 2], Tone) {
     match need {
         Need::Message(m) => {
-            let body = m
-                .record
-                .body
-                .strip_prefix("NEED:")
-                .map_or(m.record.body.as_str(), |text| text.trim_start_matches(' '));
-            let text = safe(body).replace(['\n', '\u{2028}', '\u{2029}'], " ");
-            let lines = wrap(&text, width);
+            let labelled = m.record.body.strip_prefix("NEED:");
+            let text = safe(labelled.unwrap_or(&m.record.body))
+                .replace(['\n', '\u{2028}', '\u{2029}'], " ");
+            let text = if labelled.is_some() {
+                text.trim_start_matches(' ')
+            } else {
+                &text
+            };
+            let lines = wrap(text, width);
             let second = if lines.len() > 1 {
                 capped_line(&lines[1..], width)
             } else {

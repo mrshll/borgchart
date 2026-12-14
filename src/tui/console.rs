@@ -185,7 +185,15 @@ impl Console {
         self.empty_note = empty_note;
         next.replace_reviews(&self.reviews.items);
         self.activity = activity;
-        let index = self.selected().and_then(|selected| next.position(selected));
+        let index = self.selected().and_then(|selected| {
+            next.position(selected).or_else(|| {
+                let (before, from_selected) = self.needs.items.split_at(self.selected);
+                from_selected[1..]
+                    .iter()
+                    .chain(before.iter().rev())
+                    .find_map(|need| next.position(need))
+            })
+        });
         self.needs = next;
         self.select_need(index.unwrap_or(self.selected));
         sections

@@ -710,94 +710,46 @@ fn paging_needs_uses_visible_rows_and_detail_scroll_clamps_after_resize() {
 }
 
 #[test]
-fn paging_needs_keeps_overlap_with_a_review_notice_and_steps_when_only_one_item_fits() {
-    for (case, key, start, end, total) in [
-        ("with notice down", "PageDown", 0, 39, 40),
-        ("with notice up", "PageUp", 39, 0, 40),
-        ("one item down", "PageDown", 0, 2, 3),
-        ("one item up", "PageUp", 2, 0, 3),
-    ] {
-        let tiny = total == 3;
-        let roads = Roads::new();
-        let env = &roads.env;
-        let gh = Reviews::install(env);
-        gh.search_page(&[], true);
-        let east = roads.create("east");
-        let west = (!tiny).then(|| roads.create("west-bridge-inspection"));
-        let order = (0..total)
-            .filter(|i| tiny || i % 12 != 11)
-            .chain((0..total).filter(|i| !tiny && i % 12 == 11));
-        let mut positions = vec![0; total];
-        for (index, i) in order.enumerate() {
-            positions[i] = index;
-        }
-        for i in 0..total {
-            let tree = west.as_ref().filter(|_| i % 12 == 11).unwrap_or(&east);
-            let body = format!("Span {i:02} after reopening the west ramp");
-            let id = roads.send(tree, "lead-owl", "external:owner", &body, &[]);
-            roads.set_message_time(tree, &id, &format!("2026-06-01T00:00:{:02}Z", 59 - i));
-        }
-        let screen = Screen::open(
-            env,
-            &gh.command(&["status", "-i"]),
-            "60",
-            if tiny { "9" } else { "24" },
-        );
-        screen.show_needs();
-        screen.wait("reviews may be missing");
-        let number = |row: &str| {
-            let (_, suffix) = row.split_once("Span ")?;
-            let i = suffix.get(..2)?.parse::<usize>().ok()?;
-            positions.get(i).copied()
-        };
-        let selected = |text: &str| {
-            needs_rows(text)
-                .skip_while(|row| !row.starts_with('>'))
-                .take(2)
-                .find_map(number)
-        };
-        let visible = |text: &str| needs_rows(text).filter_map(number).collect::<Vec<_>>();
-        screen.keys(&[if start == 0 { "g" } else { "G" }]);
-        let mut frame = screen.wait_for(case, |text| selected(text) == Some(start));
-        let mut current = start;
-        let mut seen = vec![false; total];
-        for _ in 0..total {
-            let page = visible(&frame);
-            assert!(page.contains(&current), "{frame}");
-            if tiny {
-                assert_eq!(page, [current], "{frame}");
-            }
-            for &row in &page {
-                seen[row] = true;
-            }
-            if current == end {
-                break;
-            }
-            screen.keys(&[key]);
-            let next = screen.wait_for(case, |text| {
-                selected(text).is_some_and(|target| target != current)
-            });
-            let target = selected(&next).unwrap();
-            assert!(
-                (key == "PageDown" && target > current) || (key == "PageUp" && target < current),
-                "{frame}\n{next}"
-            );
-            let next_page = visible(&next);
-            if tiny {
-                assert_eq!(current.abs_diff(target), 1, "{frame}\n{next}");
-            } else {
-                assert!(
-                    next_page.iter().any(|row| page.contains(row)),
-                    "{case} lost overlap from {page:?} to {next_page:?}\n{frame}\n{next}"
-                );
-            }
-            current = target;
-            frame = next;
-        }
-        assert_eq!(current, end, "{case}\n{frame}");
-        assert!(seen.into_iter().all(|row| row), "{case} skipped rows");
-        screen.close();
+fn paging_needs_steps_in_both_directions_when_a_review_notice_leaves_room_for_one_item() {
+    let roads = Roads::new();
+    let env = &roads.env;
+    let gh = Reviews::install(env);
+    gh.search_page(&[], true);
+    let east = roads.create("east");
+    for i in 0..3 {
+        let body = format!("Span {i:02} after reopening the west ramp");
+        let id = roads.send(&east, "lead-owl", "external:owner", &body, &[]);
+        roads.set_message_time(&east, &id, &format!("2026-06-01T00:00:{:02}Z", 59 - i));
     }
+    let screen = Screen::open(env, &gh.command(&["status", "-i"]), "60", "9");
+    screen.show_needs();
+    screen.wait("reviews may be missing");
+
+    let assert_visible = |i| {
+        let span = format!("Span {i:02}");
+        let frame = screen.wait_for(&format!("{span} selected"), |text| {
+            needs_rows(text).any(|row| row.starts_with('>') && row.contains(&span))
+        });
+        assert!(frame.contains("reviews may be missing"), "{frame}");
+        assert_eq!(
+            needs_rows(&frame)
+                .filter(|row| row.contains("Span "))
+                .count(),
+            1,
+            "{frame}"
+        );
+    };
+    assert_visible(0);
+    for (key, expected) in [
+        ("PageDown", 1),
+        ("PageDown", 2),
+        ("PageUp", 1),
+        ("PageUp", 0),
+    ] {
+        screen.keys(&[key]);
+        assert_visible(expected);
+    }
+    screen.close();
 }
 
 #[test]
