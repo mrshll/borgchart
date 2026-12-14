@@ -1618,11 +1618,9 @@ exec {guard} "$@"
             guard = borgchart::state::shell_quote(env.tmux.guard().to_str().unwrap()),
         ),
     );
+    let path = std::env::join_paths([bin, "/usr/bin".into(), "/bin".into()]).unwrap();
     let mut command = env.cmd(&["status", &tree, "-i"]);
-    command.env(
-        "PATH",
-        std::env::join_paths([bin, "/usr/bin".into(), "/bin".into()]).unwrap(),
-    );
+    command.env("PATH", &path);
     let screen = Screen::open(env, &command, "60", "24");
     screen.wait("[Tree]");
     screen.keys(&["Tab"]);
@@ -1652,8 +1650,13 @@ exec {guard} "$@"
         let keys: Vec<_> = keys.iter().copied().chain(["r"]).collect();
         screen.keys(&keys);
         screen.wait_for("prior feedback cleared by the key sequence", |text| {
-            text.lines().count() == height && text.contains("r refresh") && !text.contains(feedback)
-        });
+            text.lines().count() == height
+                && text
+                    .lines()
+                    .last()
+                    .is_some_and(|row| row.contains("r refresh") && row.ends_with("q quit"))
+                && !text.contains(feedback)
+        })
     };
     prime_clipboard();
     resize("5");
@@ -1696,17 +1699,61 @@ exec {guard} "$@"
                 .last()
                 .is_some_and(|row| row.contains("back from crew-oak"))
     });
-    refresh_after(&["Enter", "G"], 2, "back from crew-oak");
+    let hidden = refresh_after(&["Enter", "G"], 2, "back from crew-oak");
+    assert!(
+        !hidden.lines().last().unwrap().contains("enter "),
+        "{hidden}"
+    );
     resize("24");
-    let tree = screen.wait_for("Tree restores the selected crew", |text| {
+    let restored = screen.wait_for("Tree restores the selected crew", |text| {
         crew_selected(text)
             && text
                 .lines()
                 .last()
                 .is_some_and(|row| row.starts_with("enter attach"))
     });
-    assert!(!tree.contains("back from"), "{tree}");
+    assert!(!restored.contains("back from"), "{restored}");
     assert!(!attach.exists(), "hidden Tree invoked attach");
+    screen.close();
+
+    let mut command = roads.as_member(&tree, "lead-owl", &["status", &tree, "-i"]);
+    command.env("PATH", &path);
+    let screen = Screen::open(env, &command, "60", "24");
+    screen.wait_for("attachable member selected in the in-team Tree", |text| {
+        text.lines()
+            .any(|row| row.starts_with("│>") && row.contains("lead-owl"))
+            && text
+                .lines()
+                .last()
+                .is_some_and(|row| row.starts_with("enter attach  a all"))
+    });
+    screen.keys(&["Enter"]);
+    screen.wait("back from lead-owl");
+    assert_eq!(fs::read_to_string(&attach).unwrap(), "attach\n");
+    fs::remove_file(&attach).unwrap();
+
+    screen.call(&["resize-window", "-x", "60", "-y", "3"]);
+    screen.wait_for(
+        "in-team feedback repainted with no visible Tree rows",
+        |text| {
+            text.lines().count() == 3
+                && !text.lines().any(|row| row.starts_with("│>"))
+                && text.lines().last() == Some("back from lead-owl")
+        },
+    );
+    screen.keys(&["Enter", "a"]);
+    let hidden = screen.wait_for("fold toggle processed after hidden Enter", |text| {
+        text.lines().count() == 3
+            && text
+                .lines()
+                .last()
+                .is_some_and(|row| row.ends_with("a fold  r refresh  q quit"))
+    });
+    assert!(
+        !hidden.lines().last().unwrap().contains("enter "),
+        "{hidden}"
+    );
+    assert!(!attach.exists(), "hidden in-team Tree invoked attach");
     screen.close();
 }
 

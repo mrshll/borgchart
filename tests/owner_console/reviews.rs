@@ -495,10 +495,9 @@ fn a_review_in_a_merge_queue_only_offers_open_and_copy() {
     screen.show_needs();
     let review_footer = |text: &str| {
         needs_rows(text).any(|row| row.starts_with('>') && row.contains("roads/bridges"))
-            && text
-                .lines()
-                .last()
-                .is_some_and(|row| row.contains("q quit"))
+            && text.lines().last().is_some_and(|row| {
+                row.starts_with("o open  ") && row.trim_end().ends_with("  q quit")
+            })
     };
     let selected = screen.wait_for("the selected queued review and its footer", review_footer);
     assert_eq!(
@@ -510,16 +509,25 @@ fn a_review_in_a_merge_queue_only_offers_open_and_copy() {
     assert!(!refused.contains("Merge pull request?"), "{refused}");
     assert!(gh.calls("actions").is_empty());
 
-    screen.call(&["resize-window", "-x", "34", "-y", "24"]);
-    screen.wait_for("the refusal survives redraw", |text| {
+    // Changing height moves the detail rule. A width-only crop would keep
+    // the old rule's prefix and the refusal in place.
+    let reflowed = |text: &str| {
         text.starts_with("Tree  [Needs you 1]")
+            && needs_list_bottom(text, 34, 18)
+                .is_some_and(|row| row.starts_with("── Pull request "))
+    };
+    screen.call(&["resize-window", "-x", "34", "-y", "18"]);
+    screen.wait_for("the refusal survives redraw at 34×18", |text| {
+        reflowed(text)
             && text
                 .lines()
                 .last()
                 .is_some_and(|row| row.starts_with("Use GitHub for this"))
     });
     screen.keys(&["x"]);
-    let narrow = screen.wait_for("complete key pairs after the next key", review_footer);
+    let narrow = screen.wait_for("complete key pairs after the next key", |text| {
+        reflowed(text) && review_footer(text)
+    });
     assert_eq!(
         narrow.lines().last().unwrap().trim_end(),
         "o open  y copy  r refresh  q quit"
