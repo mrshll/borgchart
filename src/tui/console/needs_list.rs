@@ -1,192 +1,345 @@
-//! Cell widths and scrolling for the Needs you list.
+//! Layout and drawing for the sectioned Needs you list.
+
+use std::ops::Range;
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
-use ratatui::text::Span;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::Paragraph;
 
-use super::draw::{age, safe};
-use super::{Console, Need};
+use super::draw::{age, panel, safe, wrap};
+use super::{Console, Movement, Need};
 use crate::tree::Tone;
 use crate::tui::{activity::label, tone_style};
 
-const LABEL_HEADING: &str = "tree / repo";
+const GUTTER: u16 = 7;
+const ITEM_HEIGHT: u16 = 2;
 
-impl Console {
-    pub(super) fn draw_need_rows(&mut self, frame: &mut Frame, area: Rect, colour: bool) {
-        let height = usize::from(area.height.saturating_sub(1));
-        let width = usize::from(area.width);
-        if height == 0 || width < 5 {
+#[derive(Default)]
+pub(super) struct Viewport {
+    pub(super) offset: usize,
+    pub(super) visible: Range<usize>,
+    height: usize,
+    section_starts: Vec<bool>,
+    noticed_reviews: Option<usize>,
+}
+
+impl Viewport {
+    fn fit(
+        &mut self,
+        height: u16,
+        section_starts: Vec<bool>,
+        noticed_reviews: Option<usize>,
+        selected: usize,
+    ) {
+        self.height = usize::from(height);
+        self.section_starts = section_starts;
+        self.noticed_reviews = noticed_reviews;
+        self.visible = 0..0;
+        if height < ITEM_HEIGHT || self.section_starts.is_empty() {
             return;
         }
-        let age_width = (width / 5).min(7);
-        let kind_width = (width / 4).min(10);
-        let label_cap = width / 3;
-        let gap = 2;
-        let text_end = width - age_width - kind_width - gap;
-        // Only build previews for rows within reach of this viewport.
-        let first = self.selected.saturating_sub(height - 1);
-        let end = (self.selected + height).min(self.needs.items.len());
-        let rows: Vec<_> = self.needs.items[first..end]
-            .iter()
-            .map(NeedRow::new)
-            .collect();
-        let selected = self.selected - first;
-        let mut offset = self.offset.clamp(first, self.selected) - first;
-        let fit = |offset: usize| fitting(rows[offset..].iter(), height, label_cap, text_end);
-        let (mut count, mut label_width) = fit(offset);
-        let (above, _) = fitting(rows[..=selected].iter().rev(), height, label_cap, text_end);
-        let (below, _) = fit(selected);
-        // Start each fit at the current selection so it can overlap the next
-        // page. Take one step when the selection uses the entire page.
-        self.needs_page_up = self.selected.saturating_sub((above - 1).max(1));
-        self.needs_page_down = (self.selected + (below - 1).max(1)).min(self.needs.items.len() - 1);
-        if selected >= offset + count {
-            offset = selected + 1 - above;
-            (count, label_width) = fit(offset);
-        } else if end == self.needs.items.len() && offset + count == rows.len() {
-            // Fill from above when a resize leaves unused rows at the end.
-            let (from_end, _) = fitting(rows.iter().rev(), height, label_cap, text_end);
-            if from_end > count {
-                offset = rows.len() - from_end;
-                (count, label_width) = fit(offset);
-            }
-        }
-        self.offset = first + offset;
-        self.needs_page = count;
-
-        let text_width = text_end - label_width;
-        let columns = [age_width, kind_width, label_width + gap, text_width];
-        let mut line = Rect { height: 1, ..area };
-        write_row(
-            frame,
-            line,
-            columns,
-            [" age", "kind", &label(LABEL_HEADING, label_width), "text"],
-            tone_style(Tone::Faded, colour),
-        );
-        line.y += 1;
-        for (i, row) in rows.iter().enumerate().skip(offset).take(count) {
-            let selected = i == selected;
-            let mut style = tone_style(row.tone, colour);
-            if selected {
-                style = style.add_modifier(Modifier::REVERSED);
-            }
-            let wrapped = height > 1 && row.width > text_width;
-            let number_fits = row.number.len() <= text_width;
-            let text = match (wrapped, number_fits) {
-                (false, _) => label(&row.full_text(), text_width),
-                (true, true) => row.number.clone(),
-                (true, false) => String::new(),
-            };
-            let addr = address_label(row.need.team(), label_width);
-            let mark = if selected { ">" } else { " " };
-            write_row(
-                frame,
-                line,
-                columns,
-                [
-                    &format!("{mark}{}", age(row.need, self.refreshed)),
-                    row.kind,
-                    &addr,
-                    &text,
-                ],
-                style,
-            );
-            line.y += 1;
-            if wrapped {
-                let text = if number_fits {
-                    row.preview.clone()
-                } else {
-                    row.full_text()
-                };
-                let buffer = frame.buffer_mut();
-                buffer.set_style(line, style);
-                buffer.set_string(line.x + 2, line.y, label(&text, width - 2), style);
-                line.y += 1;
-            }
-        }
-    }
-}
-
-struct NeedRow<'a> {
-    need: &'a Need,
-    kind: &'static str,
-    tone: Tone,
-    number: String,
-    preview: String,
-    width: usize,
-    label_width: usize,
-}
-
-impl<'a> NeedRow<'a> {
-    fn new(need: &'a Need) -> Self {
-        let (kind, tone, number, preview) = match need {
-            Need::Message(m) => (
-                "message",
-                Tone::Plain,
-                String::new(),
-                safe(m.record.body.lines().next().unwrap_or_default()),
-            ),
-            Need::Blocked(b) => (
-                "blocked",
-                Tone::Alert,
-                String::new(),
-                safe(&format!("{} · {}", b.member, b.kind)),
-            ),
-            Need::Review(review) => (
-                "review",
-                Tone::Team,
-                format!("#{}", review.target.number),
-                review.title.clone(),
-            ),
-        };
-        let width = Span::raw(&preview).width() + number.len() + usize::from(!number.is_empty());
-        Self {
-            need,
-            kind,
-            tone,
-            number,
-            preview,
-            width,
-            label_width: Span::raw(need.team()).width(),
-        }
-    }
-
-    fn full_text(&self) -> String {
-        if self.number.is_empty() {
-            self.preview.clone()
+        let start = self
+            .offset
+            .clamp(self.start_at(selected, self.height), selected);
+        let end = self.end_from(start, self.height);
+        // Fill from above when the viewport reaches the last item.
+        let start = if end == self.section_starts.len() {
+            self.start_at(end - 1, self.height)
         } else {
-            format!("{} {}", self.number, self.preview)
+            start
+        };
+        self.offset = start;
+        self.visible = start..end;
+    }
+
+    fn standalone_notice(&self, end: usize) -> bool {
+        self.noticed_reviews
+            .is_some_and(|reviews| end <= reviews || self.height <= usize::from(ITEM_HEIGHT))
+    }
+
+    fn shows_heading(&self, index: usize, first: bool) -> bool {
+        (first || self.section_starts[index])
+            && self.height
+                > usize::from(ITEM_HEIGHT) + usize::from(self.standalone_notice(index + 1))
+    }
+
+    fn item_rows(&self, index: usize, first: bool) -> usize {
+        let heading_rows = if self.shows_heading(index, first) {
+            1 + usize::from(!first)
+        } else {
+            0
+        };
+        usize::from(ITEM_HEIGHT) + heading_rows
+    }
+
+    fn end_from(&self, start: usize, budget: usize) -> usize {
+        let mut used = 0;
+        for index in start..self.section_starts.len() {
+            used += self.item_rows(index, index == start);
+            if used + usize::from(self.standalone_notice(index + 1)) > budget {
+                return index;
+            }
+        }
+        self.section_starts.len()
+    }
+
+    fn start_at(&self, end: usize, budget: usize) -> usize {
+        let mut start = end;
+        let mut used = self.item_rows(end, true) + usize::from(self.standalone_notice(end + 1));
+        while let Some(previous) = start.checked_sub(1) {
+            let additional = self.item_rows(previous, true) + self.item_rows(start, false)
+                - self.item_rows(start, true);
+            if used + additional > budget {
+                break;
+            }
+            used += additional;
+            start = previous;
+        }
+        start
+    }
+
+    pub(super) fn target(&self, movement: Movement, selected: usize) -> usize {
+        if self.visible.is_empty() {
+            return selected;
+        }
+        let last = self.section_starts.len() - 1;
+        let (direction, budget) = match movement {
+            Movement::Page(direction) => (direction, self.height),
+            Movement::HalfPage(direction) => (direction, self.height / 2 + 1),
+            _ => return movement.target(selected, last, self.height),
+        };
+        // Keep the selected item in the page budget for overlap. Step once
+        // when a second item cannot fit, including across a section boundary.
+        if direction > 0 {
+            self.end_from(selected, budget)
+                .saturating_sub(1)
+                .max((selected + 1).min(last))
+        } else {
+            self.start_at(selected, budget)
+                .min(selected.saturating_sub(1))
+        }
+    }
+
+    fn range_title(&self, width: usize) -> Option<String> {
+        let total = self.section_starts.len();
+        if self.visible.len() == total {
+            return None;
+        }
+        let range = if self.visible.is_empty() {
+            format!(" 0 of {total} ")
+        } else {
+            format!(
+                " {}–{} of {total} ",
+                self.visible.start + 1,
+                self.visible.end
+            )
+        };
+        let more = match (self.visible.start > 0, self.visible.end < total) {
+            _ if self.visible.is_empty() => "",
+            (true, true) => "· pgup/dn:more ",
+            (true, false) => "· pgup:more ",
+            (false, true) => "· pgdn:more ",
+            (false, false) => "",
+        };
+        if Span::raw(&range).width() + Span::raw(more).width() <= width {
+            Some(range + more)
+        } else {
+            (Span::raw(&range).width() <= width).then_some(range)
         }
     }
 }
 
-/// Widening the label for another row can push earlier previews to a second
-/// line. Count those lines before admitting the row to the viewport.
-fn fitting<'a>(
-    rows: impl Iterator<Item = &'a NeedRow<'a>>,
-    height: usize,
-    cap: usize,
-    text_end: usize,
-) -> (usize, usize) {
-    let mut label_width = LABEL_HEADING.len().min(cap);
-    let mut widths = Vec::new();
-    let mut lines = 0;
-    for row in rows {
-        let next = label_width.max(row.label_width.min(cap));
-        let text_width = text_end - next;
-        if next != label_width {
-            lines = widths.len() + widths.iter().filter(|&&w| w > text_width).count();
+impl Console {
+    pub(super) fn draw_needs(&mut self, frame: &mut Frame, area: Rect, colour: bool) {
+        let mut block = panel("Needs you", true, colour);
+        let inner = block.inner(area);
+        let panel_width = usize::from(inner.width);
+        let measure = usize::from(inner.width.saturating_sub(GUTTER + 1)).min(110);
+        let notice = self.reviews.notice;
+        let height = if measure >= 4 { inner.height } else { 0 };
+        let items = &self.needs.items;
+        let section_starts = (0..items.len())
+            .map(|i| i == 0 || items[i - 1].group() != items[i].group())
+            .collect();
+        let noticed_reviews = notice.map(|_| {
+            items
+                .iter()
+                .position(|need| matches!(need, Need::Review(_)))
+                .unwrap_or(items.len())
+        });
+        let view = &mut self.needs_view;
+        view.fit(height, section_starts, noticed_reviews, self.selected);
+        if area.height >= 2
+            && let Some(title) = view.range_title(panel_width)
+        {
+            block = block.title_bottom(title);
         }
-        lines += 1 + usize::from(height > 1 && row.width > text_width);
-        if lines > height {
-            break;
+        frame.render_widget(block, area);
+        if inner.is_empty() {
+            return;
         }
-        label_width = next;
-        widths.push(row.width);
+        let visible = &view.visible;
+        let notice_only = notice.filter(|_| view.standalone_notice(visible.end));
+        let mut y = inner.y;
+        if items.is_empty() && (inner.height > 1 || notice_only.is_none()) {
+            frame.render_widget(Paragraph::new(" Nothing needs you"), inner);
+            y += 1;
+        }
+        let mut start = 0;
+        for group in items.chunk_by(|a, b| a.group() == b.group()) {
+            let end = start + group.len();
+            let first = start.max(visible.start);
+            let last = end.min(visible.end);
+            if first < last {
+                let first_section = first == visible.start;
+                if view.shows_heading(first, first_section) {
+                    y += u16::from(!first_section);
+                    let review_notice = notice.filter(|_| matches!(group[0], Need::Review(_)));
+                    frame.render_widget(
+                        Paragraph::new(heading(
+                            group[0].group().name(),
+                            Some(group.len()),
+                            review_notice,
+                            panel_width,
+                        )),
+                        Rect {
+                            y,
+                            height: 1,
+                            ..inner
+                        },
+                    );
+                    y += 1;
+                }
+                for i in first..last {
+                    let need = &self.needs.items[i];
+                    let (lines, tone) = preview(need, measure);
+                    let mut style = tone_style(tone, colour);
+                    let mark = if i == self.selected {
+                        style = style.add_modifier(Modifier::REVERSED);
+                        '>'
+                    } else {
+                        ' '
+                    };
+                    let buffer = frame.buffer_mut();
+                    buffer.set_string(
+                        inner.x,
+                        y,
+                        format!("{mark}{:>4}  ", age(need, self.refreshed)),
+                        style,
+                    );
+                    for (dy, line) in (0..ITEM_HEIGHT).zip(lines) {
+                        buffer.set_stringn(inner.x + GUTTER, y + dy, line, measure, style);
+                    }
+                    buffer.set_style(
+                        Rect {
+                            y,
+                            height: ITEM_HEIGHT,
+                            ..inner
+                        },
+                        style,
+                    );
+                    y += ITEM_HEIGHT;
+                }
+            }
+            start = end;
+        }
+        if let Some(notice) = notice_only {
+            frame.render_widget(
+                Paragraph::new(heading("Reviews", None, Some(notice), panel_width)),
+                Rect {
+                    y,
+                    height: 1,
+                    ..inner
+                },
+            );
+        }
     }
-    (widths.len(), label_width)
+}
+
+fn heading(
+    name: &str,
+    count: Option<usize>,
+    notice: Option<&'static str>,
+    width: usize,
+) -> Line<'static> {
+    let count = count.map_or_else(String::new, |count| format!(" · {count}"));
+    let name = address_label(name, width.saturating_sub(Span::raw(&count).width() + 1));
+    let title = Span::styled(format!(" {name}{count}"), Modifier::BOLD);
+    let Some(notice) = notice else {
+        return Line::from(title);
+    };
+    let notice = if title.width() + 3 + Span::raw(notice).width() <= width {
+        notice
+    } else {
+        // The heading already names the subject. Keep room for the reason.
+        notice.strip_prefix("GitHub reviews ").unwrap_or(notice)
+    };
+    Line::from(vec![title, Span::raw(format!(" · {notice}"))])
+}
+
+fn preview(need: &Need, width: usize) -> ([String; 2], Tone) {
+    match need {
+        Need::Message(m) => {
+            let labelled = m.record.body.strip_prefix("NEED:");
+            let text = safe(labelled.unwrap_or(&m.record.body))
+                .replace(['\n', '\u{2028}', '\u{2029}'], " ");
+            let text = if labelled.is_some() {
+                text.trim_start_matches(' ')
+            } else {
+                &text
+            };
+            let lines = wrap(text, width);
+            let second = if lines.len() > 1 {
+                capped_line(&lines[1..], width)
+            } else {
+                String::new()
+            };
+            ([lines[0].to_owned(), second], Tone::Plain)
+        }
+        Need::Blocked(b) => (
+            [
+                address_label(&format!("{}/{}", b.team, b.member), width),
+                capped_line(&wrap(&safe(&b.kind), width), width),
+            ],
+            Tone::Alert,
+        ),
+        Need::Review(review) => (
+            [
+                review_label(&review.target.repo, review.target.number, width),
+                capped_line(&wrap(&review.title, width), width),
+            ],
+            Tone::Team,
+        ),
+    }
+}
+
+fn review_label(repo: &str, number: u64, width: usize) -> String {
+    let number = format!("#{number}");
+    let repo_width = width.saturating_sub(number.len() + 1);
+    if repo_width == 0 {
+        label(&number, width)
+    } else {
+        format!("{} {number}", address_label(repo, repo_width))
+    }
+}
+
+fn capped_line(lines: &[&str], width: usize) -> String {
+    if lines.len() == 1 {
+        return lines[0].to_owned();
+    }
+    let marker = format!(" …+{}", lines.len() - 1);
+    let cells = Span::raw(&marker).width();
+    if cells > width {
+        return "…".into();
+    }
+    let span = Span::raw(lines[0]);
+    let bytes = fitting_bytes(
+        span.styled_graphemes(Style::default()).map(|g| g.symbol),
+        width - cells,
+    );
+    format!("{}{marker}", lines[0][..bytes].trim_end_matches(' '))
 }
 
 fn address_label(address: &str, width: usize) -> String {
@@ -198,35 +351,21 @@ fn address_label(address: &str, width: usize) -> String {
         .styled_graphemes(Style::default())
         .map(|g| g.symbol)
         .collect();
-    let fit = |cells: &mut usize, symbol| {
-        let size = Span::raw(symbol).width();
-        if size > *cells {
-            return false;
-        }
-        *cells -= size;
-        true
-    };
-    let mut left = (width - 1) / 2;
-    let mut right = width - 1 - left;
-    let prefix = graphemes.iter().take_while(|&&s| fit(&mut left, s)).count();
-    let suffix = graphemes
-        .iter()
-        .rev()
-        .take_while(|&&s| fit(&mut right, s))
-        .count();
+    let left = (width - 1) / 2;
+    let prefix = fitting_bytes(graphemes.iter().copied(), left);
+    let suffix = fitting_bytes(graphemes.into_iter().rev(), width - 1 - left);
     format!(
         "{}…{}",
-        graphemes[..prefix].concat(),
-        graphemes[graphemes.len() - suffix..].concat()
+        &address[..prefix],
+        &address[address.len() - suffix..]
     )
 }
 
-fn write_row(frame: &mut Frame, area: Rect, widths: [usize; 4], cells: [&str; 4], style: Style) {
-    let buffer = frame.buffer_mut();
-    buffer.set_style(area, style);
-    let mut x = area.x;
-    for (width, text) in widths.into_iter().zip(cells) {
-        buffer.set_stringn(x, area.y, text, width, style);
-        x += width as u16;
-    }
+fn fitting_bytes<'a>(graphemes: impl Iterator<Item = &'a str>, mut width: usize) -> usize {
+    graphemes
+        .map_while(|symbol| {
+            width = width.checked_sub(Span::raw(symbol).width())?;
+            Some(symbol.len())
+        })
+        .sum()
 }

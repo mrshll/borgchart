@@ -13,6 +13,7 @@ use super::activity::Activity;
 use super::needs::{Blocked, Message, Need, Needs};
 use super::reviews::{Inbox as ReviewInbox, Review};
 use super::{REFRESH, Section};
+use needs_list::Viewport;
 
 mod draw;
 mod local;
@@ -31,10 +32,7 @@ pub(super) struct Console {
     needs: Needs,
     reviews: ReviewInbox,
     selected: usize,
-    offset: usize,
-    needs_page: usize,
-    needs_page_up: usize,
-    needs_page_down: usize,
+    needs_view: Viewport,
     detail_page: usize,
     detail_last: usize,
     modal: Option<Modal>,
@@ -157,10 +155,7 @@ impl Default for Console {
             needs: Needs::default(),
             reviews: ReviewInbox::default(),
             selected: 0,
-            offset: 0,
-            needs_page: 0,
-            needs_page_up: 0,
-            needs_page_down: 0,
+            needs_view: Viewport::default(),
             detail_page: 0,
             detail_last: 0,
             modal: None,
@@ -190,7 +185,15 @@ impl Console {
         self.empty_note = empty_note;
         next.replace_reviews(&self.reviews.items);
         self.activity = activity;
-        let index = self.selected().and_then(|selected| next.position(selected));
+        let index = self.selected().and_then(|selected| {
+            next.position(selected).or_else(|| {
+                let (before, from_selected) = self.needs.items.split_at(self.selected);
+                from_selected[1..]
+                    .iter()
+                    .chain(before.iter().rev())
+                    .find_map(|need| next.position(need))
+            })
+        });
         self.needs = next;
         self.select_need(index.unwrap_or(self.selected));
         sections
@@ -247,13 +250,13 @@ impl Console {
 
     fn select_need(&mut self, index: usize) {
         self.selected = index.min(self.needs.items.len().saturating_sub(1));
-        self.offset = self.offset.min(self.selected);
+        self.needs_view.offset = self.needs_view.offset.min(self.selected);
     }
 
     fn remove_need(&mut self, index: Option<usize>) {
         if let Some(index) = index {
-            self.needs.items.remove(index);
-            self.select_need(self.selected - usize::from(index < self.selected));
+            let next = self.needs.remove(index, self.selected);
+            self.select_need(next);
         }
     }
 
@@ -335,17 +338,7 @@ impl Console {
                 };
                 *scroll = movement.target(*scroll, self.detail_last, self.detail_page);
             } else {
-                let last = self.needs.items.len().saturating_sub(1);
-                self.selected = match movement {
-                    Movement::Page(direction) if self.needs_page > 0 => {
-                        if direction < 0 {
-                            self.needs_page_up
-                        } else {
-                            self.needs_page_down
-                        }
-                    }
-                    other => other.target(self.selected, last, self.needs_page),
-                };
+                self.select_need(self.needs_view.target(movement, self.selected));
             }
             notice.clear();
             return Input::Handled;
@@ -367,7 +360,7 @@ impl Console {
         let visible = if in_detail {
             self.detail_page
         } else {
-            self.needs_page
+            self.needs_view.visible.len()
         };
         match code {
             KeyCode::Esc | KeyCode::Char('q') if in_detail => {

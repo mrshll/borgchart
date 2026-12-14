@@ -63,9 +63,11 @@ brg create <root>/dev --repo gadgets --branch fix-rounding
 ## Owner console keys
 
 Needs you, Tree and details use vim-style navigation. Press j/k or the arrow
-keys to move one row or line and g/G to go to the first or last. Page Up and
-Page Down move by a page with one overlapping row when space permits in
-the lists and by half a page in details.
+keys to move one item, row or line and g/G to go to the first or last. Page Up
+and Page Down move by a page in the lists, with overlap when space permits,
+and by half a page in details. In Needs you, headings and the blank line
+between visible item sections take up space in the page. Movement always
+selects a whole item.
 Ctrl-u and Ctrl-d move by half a page.
 In Tree, press - to fold quiet rows or + or = to show all rows. Enter
 expands a fold or attaches to a member. Detach with the tmux prefix, then d.
@@ -90,10 +92,11 @@ background on entry and at most once a minute while open. Each search examines
 up to 20 matches, 50 current reviewers, the latest 50 request or removal
 events, and 50 check results per PR. Only rows with complete evidence of
 eligibility appear. If the search or any of those pages are truncated,
-Needs you shows a notice that reviews may be missing. A transient read
-failure clears review rows until the next successful read. If `gh` is
-missing or signed out, Needs you shows how to restore reviews. Reopen the
-console after installing or signing in to `gh`.
+the Reviews heading shows a notice that reviews may be missing. A transient
+read failure clears review rows until the next successful read. If `gh` is
+missing or signed out, the heading shows how to restore reviews. The heading
+with its notice stays visible when review rows are off screen or unavailable.
+Reopen the console after installing or signing in to `gh`.
 
 In Needs you, Enter or Space shows the description and check state. Press o
 to open the pull request in a browser or y to copy its link from the list or

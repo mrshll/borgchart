@@ -1,31 +1,31 @@
-borgchart    needs you 3  ! 1 alert  · 1 idle
+borgchart    needs you 8  nothing running
 Tree │ [Needs you]
 ╭ > Needs you ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
-│ age   kind      tree / repo                                                    text                                                                                                                  │
-│>10m   review    westbound-bridge-repair-crew-a/green-river-upper-deck-repairs  #1234 Replace the deck before the first frost on the westbound bridge                                                 │
-│ 20m   blocked   roads-west-bridge-inspection                                   crew-oak · folder trust                                                                                               │
-│ 38m   message   roads-west-bridge-inspection                                   Approve bridge detour?                                                                                                │
+│ Blocked · 1                                                                                                                                                                                          │
+│> 20m  harbor-engineering-c3d4/impl-k7p2                                                                                                                                                              │
+│       folder trust                                                                                                                                                                                   │
 │                                                                                                                                                                                                      │
+│ harbor-design-a1b2 · 3                                                                                                                                                                               │
+│  21h  Deck funding slide: pick a plate (example.test/artifact/7SrR) and band #111 or #000.                                                                                                           │
 │                                                                                                                                                                                                      │
+│  21h  Tee: pick a disc option D1.1-D1.9 (example.test/artifact/9Cwd). The two tee makers quote 9 and 12 days; say                                                                                    │
+│       which if speed matters.                                                                                                                                                                        │
+│  21h  Deck benchmark slide: keep boxes beside text (shipped), or switch to box over plate                                                                                                            │
+│       (out/2026-12-09-deck/alt.pdf)?                                                                                                                                                                 │
 │                                                                                                                                                                                                      │
+│ harbor-engineering-c3d4 · 1                                                                                                                                                                          │
+│  21h  Open the catalog pin PR from your fork (run in order): gh repo fork example/catalog --clone=false && gh pr                                                                                     │
+│       create --repo example/catalog --head you:pin-2026-12 --title "Pin December catalog"                                                                                                            │
 │                                                                                                                                                                                                      │
+│ roads-engineering-general · 1                                                                                                                                                                        │
+│   1d  Fresh-start this lead for the new role text (handoff: notes/handoff-2026-12-11.md): brg stop                                                                                                   │
+│       roads-engineering-general/lead-ab12 && brg start roads-engineering-general/lead-ab12                                                                                                           │
 │                                                                                                                                                                                                      │
-│                                                                                                                                                                                                      │
-│                                                                                                                                                                                                      │
-│                                                                                                                                                                                                      │
-│                                                                                                                                                                                                      │
-│                                                                                                                                                                                                      │
-│                                                                                                                                                                                                      │
-│                                                                                                                                                                                                      │
-│                                                                                                                                                                                                      │
-│                                                                                                                                                                                                      │
-│                                                                                                                                                                                                      │
-│                                                                                                                                                                                                      │
-│                                                                                                                                                                                                      │
-│                                                                                                                                                                                                      │
-│                                                                                                                                                                                                      │
-│                                                                                                                                                                                                      │
-│                                                                                                                                                                                                      │
+│ Reviews · 2                                                                                                                                                                                          │
+│   2d  example-org/example.org #354                                                                                                                                                                   │
+│       December update: new subsets and the extended archive                                                                                                                                          │
+│  43d  example-org/example.org #305                                                                                                                                                                   │
+│       Draft lab note: latency-adjusted skill for virtual datasets and upstream sources                                                                                                               │
 │                                                                                                                                                                                                      │
 │                                                                                                                                                                                                      │
 │                                                                                                                                                                                                      │
@@ -56,5 +56,5 @@ Tree │ [Needs you]
 │                                                                                                                                                                                                      │
 │                                                                                                                                                                                                      │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-enter:details  o:open  y:copy  m:merge  r:refresh
+enter:details  t:attach  y:copy  r:refresh  prefix+d:detach
 j/k:move  g/G  pgup/dn  ^u/^d  tab/shift-tab:switch  q:quit
