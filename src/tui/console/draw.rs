@@ -492,7 +492,7 @@ fn draw_confirmation(
         review.title,
         review.head,
         review.checks(),
-        confirmation.method.flag().trim_start_matches('-'),
+        confirmation.method.as_str(),
     );
     let width = area.width.saturating_sub(4).min(72);
     // Preserve the available text measure at the narrow end of the screen.

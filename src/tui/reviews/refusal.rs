@@ -1,54 +1,15 @@
-//! Present a bounded first line from gh without replaying terminal or debug output.
+//! Present a bounded refusal reason without replaying terminal or debug output.
 
 use crate::tui::{activity::label, safe_chars};
 
-/// Return a safe refusal reason when the output establishes one.
-pub(super) fn notice(stderr: &[u8]) -> Option<String> {
-    let line = first_line(stderr)?;
+/// Present the reason from a confirmed refusal.
+pub(super) fn notice(message: &[u8]) -> Option<String> {
+    let line = first_line(message)?;
     let mut reason = line.trim();
-    while let Some(rest) = ["gh:", "GraphQL:", "X ", "! ", "✓ ", "✗ ", "✖ "]
-        .iter()
-        .find_map(|prefix| reason.strip_prefix(prefix))
-    {
+    while let Some(rest) = reason.strip_prefix("gh:") {
         reason = rest.trim_start();
     }
     let lower = reason.to_ascii_lowercase();
-    if lower.split_ascii_whitespace().any(|word| {
-        matches!(
-            word.trim_matches(|c: char| c.is_ascii_punctuation()),
-            "eof" | "timeout"
-        )
-    }) || [
-        "timed out",
-        "deadline exceeded",
-        "context canceled",
-        "context cancelled",
-        "connection ",
-        "error connecting",
-        "failed to connect",
-        "unable to connect",
-        "could not resolve",
-        "failure in name resolution",
-        "network ",
-        "broken pipe",
-        "tls ",
-        "proxy error",
-        "no such host",
-        "stream error",
-        "http 408",
-        "http 5",
-        "http/2",
-        "internal server error",
-        "unexpected end of json",
-        "something went wrong while executing your query",
-        "already merged",
-        "already been merged",
-    ]
-    .iter()
-    .any(|marker| lower.contains(marker))
-    {
-        return None;
-    }
 
     if lower == "http 401"
         || lower.starts_with("http 401:")
@@ -71,10 +32,6 @@ pub(super) fn notice(stderr: &[u8]) -> Option<String> {
         .split_once(" (https://")
         .filter(|(_, url)| url.ends_with(')'))
         .map_or(reason, |(message, _)| message.trim());
-    let reason = reason
-        .strip_suffix(" (mergePullRequest)")
-        .unwrap_or(reason)
-        .trim();
     if matches!(reason, "" | "X" | "!" | "✓" | "✗" | "✖")
         || reason.starts_with(['*', '>', '<', '{', '['])
         || [

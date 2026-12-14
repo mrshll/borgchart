@@ -234,6 +234,7 @@ impl Console {
     }
 
     pub(super) fn finish_merge(&mut self) -> Option<String> {
+        self.reviews.stop_merge_polling();
         self.reviews.finish_merge()
     }
 

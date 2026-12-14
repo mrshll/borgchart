@@ -150,25 +150,37 @@ confirmation. Use GitHub to merge pull requests that require a merge
 queue. The merge method defaults to a merge commit and can
 be set with [`review_merge_method`](format.md#configyaml).
 
-GitHub commands run without prompts. Verification and other reads each have
-eight seconds. The merge command has a separate twenty-second deadline.
+GitHub's asynchronous merge API can merge other open pull requests lower
+in a stack. The console checks the complete stack before submitting and
+asks you to merge open pull requests below the confirmed one first. The
+API guards the confirmed head SHA. Stack membership can still change
+between verification and execution.
+
+GitHub commands run without prompts. Verification and each result read have
+eight seconds. Submission has a separate twenty-second deadline.
+After GitHub accepts the request, the console checks its result after one
+second, then two seconds, then every five seconds while it stays pending.
+It stops after three consecutive read failures. A pending request that
+already exists is followed only when it matches the confirmed head,
+method and direct-merge settings.
 Reads and merges capture up to 2 MiB of stdout and 16 KiB of stderr.
 The browser action waits up to eight seconds for its launcher. The merge
 result appears above the footer and stays visible while you navigate or type
 a reply. Press Esc outside a reply to dismiss it, or open another merge
 confirmation.
 
-A clear refusal shows a safe first-line reason. After a lost result, an
-ambiguous transport error, an already-merged response or an error without
-a usable reason, the console reads the exact pull request again with its
-own eight-second deadline. It reports whether GitHub shows the PR as merged,
-still open or closed without a merge. Check the pull request on GitHub if
-the outcome remains unknown. Each confirmation submits at most one merge.
+A refusal or failure from GitHub shows a safe first-line reason. For a
+queued or uncertain result the console reads the exact pull request again
+with its own eight-second deadline. It reports whether GitHub shows the PR
+as merged, still open or closed without a merge. A still-open PR could be
+queued or processing. Check the pull request on GitHub if the outcome
+remains unknown. Each confirmation submits at most one merge.
 
 Quitting during a confirmed merge leaves the interactive screen and names
-the PR and wait limit. The console discards terminal input, including
-Ctrl-C, until the operation finishes. It then restores normal terminal
-input and prints the result.
+the PR and wait limit. The console lets verification and submission finish
+and stops polling for the result. It discards queued terminal input,
+including Ctrl-C, before restoring normal input and printing the result.
+If the merge may still be processing, it names the PR to check on GitHub.
 
 ## Owner console Activity
 

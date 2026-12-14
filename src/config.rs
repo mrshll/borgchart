@@ -70,11 +70,11 @@ pub enum ReviewMergeMethod {
 }
 
 impl ReviewMergeMethod {
-    pub fn flag(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
-            Self::Merge => "--merge",
-            Self::Squash => "--squash",
-            Self::Rebase => "--rebase",
+            Self::Merge => "merge",
+            Self::Squash => "squash",
+            Self::Rebase => "rebase",
         }
     }
 }

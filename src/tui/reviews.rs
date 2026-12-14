@@ -129,27 +129,35 @@ enum MergeOutcome {
     Merged(String),
     Closed(String),
     Failed(String),
+    Unsettled(String),
 }
 
 struct Merge {
     review: Review,
     worker: Option<JoinHandle<MergeOutcome>>,
+    stop_polling: Arc<AtomicBool>,
 }
 
 impl Merge {
+    fn stop_polling(&self) {
+        self.stop_polling.store(true, Ordering::Relaxed);
+        if let Some(worker) = &self.worker {
+            worker.thread().unpark();
+        }
+    }
+
     fn finish(&mut self) -> MergeOutcome {
         self.worker
             .take()
             .and_then(|worker| worker.join().ok())
-            .unwrap_or_else(|| {
-                MergeOutcome::Failed("Merge outcome unknown. Check the PR on GitHub".into())
-            })
+            .unwrap_or_else(|| MergeOutcome::Unsettled("Merge outcome unknown".into()))
     }
 }
 
 impl Drop for Merge {
     fn drop(&mut self) {
         if self.worker.is_some() {
+            self.stop_polling();
             self.finish();
         }
     }
@@ -275,12 +283,15 @@ impl Inbox {
             return Err("A merge is already in progress");
         }
         let confirmed = review.clone();
+        let stop_polling = Arc::new(AtomicBool::new(false));
+        let cancelled = Arc::clone(&stop_polling);
         let worker = std::thread::Builder::new()
-            .spawn(move || github::merge(&confirmed, method))
+            .spawn(move || github::merge(&confirmed, method, &cancelled))
             .map_err(|_| "Cannot start merge. Try again")?;
         self.merge = Some(Merge {
             review,
             worker: Some(worker),
+            stop_polling,
         });
         Ok(())
     }
@@ -301,6 +312,12 @@ impl Inbox {
         ))
     }
 
+    pub(super) fn stop_merge_polling(&self) {
+        if let Some(merge) = &self.merge {
+            merge.stop_polling();
+        }
+    }
+
     pub(super) fn finish_merge(&mut self) -> Option<String> {
         let mut merge = self.merge.take()?;
         let outcome = merge.finish();
@@ -317,8 +334,16 @@ impl Inbox {
                 }
                 Some(notice)
             }
-            // A failure removes the pending overlay. The search still owns
-            // which review requests are current.
+            MergeOutcome::Unsettled(notice) if merge.stop_polling.load(Ordering::Relaxed) => {
+                Some(format!(
+                    "{notice}\nGitHub may still be processing the merge. Check {} on GitHub",
+                    target.label()
+                ))
+            }
+            MergeOutcome::Unsettled(notice) => {
+                Some(format!("{notice}. Check {} on GitHub", target.label()))
+            }
+            // The search still owns which review requests are current.
             MergeOutcome::Failed(notice) => Some(notice),
         }
     }

@@ -14,10 +14,12 @@ use crate::bus::time::parse_utc;
 use crate::config::ReviewMergeMethod;
 use crate::tui::safe_chars;
 
-use super::{Checks, MergeOutcome, Review, Target, configured_method, refusal};
+use super::{Checks, MergeOutcome, Review, Target, configured_method};
+
+mod async_merge;
+mod stack;
 
 const READ_TIMEOUT: Duration = Duration::from_secs(8);
-// gh can do its own reads before it submits the exact-head write.
 const MERGE_TIMEOUT: Duration = Duration::from_secs(20);
 pub(super) const MERGE_WAIT_LIMIT: Duration = READ_TIMEOUT
     .saturating_add(MERGE_TIMEOUT)
@@ -65,7 +67,22 @@ const SEARCH: &str = r#"query {
     nodes { ...ReviewDetails }
   }
 }"#;
-const VERIFY: &str = "query($id: ID!) { viewer { id } node(id: $id) { ...ReviewDetails } }";
+const VERIFY: &str = "query($id: ID!) {
+  viewer { id }
+  node(id: $id) {
+    ...ReviewDetails
+    ... on PullRequest {
+      stackEntry { position }
+      stack {
+        size
+        entries(first: 100) {
+          pageInfo { hasNextPage hasPreviousPage }
+          nodes { position pullRequest { id number state } }
+        }
+      }
+    }
+  }
+}";
 const RECHECK: &str = "query($id: ID!) {
   viewer { id }
   node(id: $id) {
@@ -276,47 +293,15 @@ pub(super) fn open_browser(target: &Target) -> String {
     }
 }
 
-pub(super) fn merge(shown: &Review, method: ReviewMergeMethod) -> MergeOutcome {
+pub(super) fn merge(
+    shown: &Review,
+    method: ReviewMergeMethod,
+    stop_polling: &AtomicBool,
+) -> MergeOutcome {
     if let Err(reason) = verify(shown, method) {
         return MergeOutcome::Failed(reason.into());
     }
-    let gh = Gh {
-        host: shown.target.host.clone(),
-        deadline: Instant::now() + MERGE_TIMEOUT,
-    };
-    let output = gh.run(
-        &[
-            "pr",
-            "merge",
-            &shown.target.number.to_string(),
-            "--repo",
-            &shown.target.gh_repo(),
-            method.flag(),
-            "--match-head-commit",
-            &shown.head,
-        ],
-        None,
-    );
-    match output {
-        Ok(out) if out.status.success() => {
-            MergeOutcome::Merged(format!("Merged {}", shown.label()))
-        }
-        Err(Error::Spawn(_)) => {
-            MergeOutcome::Failed("Cannot start gh. Check the PR on GitHub".into())
-        }
-        Ok(out)
-            if out
-                .status
-                .code()
-                .is_some_and(|code| (1..128).contains(&code)) =>
-        {
-            match refusal::notice(&out.stderr) {
-                Some(notice) => MergeOutcome::Failed(notice),
-                None => recheck(shown),
-            }
-        }
-        Ok(_) | Err(_) => recheck(shown),
-    }
+    async_merge::submit(shown, method, stop_polling)
 }
 
 fn verify(shown: &Review, method: ReviewMergeMethod) -> Result<(), &'static str> {
@@ -340,14 +325,15 @@ fn verify(shown: &Review, method: ReviewMergeMethod) -> Result<(), &'static str>
     if !shown.same_confirmation(&current) || current.merge_queue {
         return Err("PR changed. Wait for the review list to refresh");
     }
+    stack::verify(&data["node"], &shown.target)?;
     if configured_method()? != method {
         return Err("Merge method changed. Open confirmation again");
     }
     Ok(())
 }
 
-fn recheck(shown: &Review) -> MergeOutcome {
-    let unknown = || MergeOutcome::Failed("Merge outcome unknown. Check the PR on GitHub".into());
+fn recheck(shown: &Review, notice: &str) -> MergeOutcome {
+    let unknown = || MergeOutcome::Unsettled(notice.into());
     let gh = Gh {
         host: shown.target.host.clone(),
         deadline: Instant::now() + READ_TIMEOUT,
@@ -373,9 +359,13 @@ fn recheck(shown: &Review) -> MergeOutcome {
                 shown.label()
             ))
         }
-        Some("OPEN") => {
-            MergeOutcome::Failed(format!("PR still open on GitHub · {}", shown.label()))
-        }
+        Some("OPEN") => match pr["headRefOid"].as_str().filter(|head| valid_head(head)) {
+            Some(head) if head == shown.head => {
+                MergeOutcome::Unsettled(format!("{notice}. PR still open"))
+            }
+            Some(_) => MergeOutcome::Unsettled(format!("{notice}. PR head changed")),
+            None => unknown(),
+        },
         Some("CLOSED") => {
             MergeOutcome::Closed(format!("PR closed without a merge · {}", shown.label()))
         }
@@ -492,10 +482,7 @@ fn target(host: &str, pr: &Value) -> Option<Target> {
     let repo = pr["repository"]["nameWithOwner"].as_str()?;
     let (owner, name) = repo.split_once('/')?;
     let number = pr["number"].as_u64()?;
-    if id.is_empty()
-        || !id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"_-+/=".contains(&b))
+    if !valid_id(id)
         || number == 0
         || owner.is_empty()
         || name.is_empty()
@@ -515,6 +502,13 @@ fn target(host: &str, pr: &Value) -> Option<Target> {
         number,
         id: id.into(),
     })
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-+/=".contains(&b))
 }
 
 fn eligible(host: &str, viewer: &str, pr: &Value) -> Option<Review> {

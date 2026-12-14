@@ -77,6 +77,7 @@ fn a_read_started_before_merge_cannot_restore_the_merged_review() {
     inbox.merge = Some(Merge {
         review: original.clone(),
         worker: Some(std::thread::spawn(|| MergeOutcome::Merged(String::new()))),
+        stop_polling: Arc::new(AtomicBool::new(false)),
     });
     inbox.finish_merge();
     let _ = pending.send(Ok(github::Page {
@@ -125,6 +126,7 @@ fn a_pending_review_survives_search_omission_and_failure_keeps_a_fresher_head() 
     inbox.merge = Some(Merge {
         review: original.clone(),
         worker: Some(std::thread::spawn(|| MergeOutcome::Failed(String::new()))),
+        stop_polling: Arc::new(AtomicBool::new(false)),
     });
 
     complete_read(&mut inbox, Vec::new(), false);
@@ -188,6 +190,7 @@ fn a_failed_merge_lets_an_in_flight_search_remove_the_review_request() {
         inbox.merge = Some(Merge {
             review: original,
             worker: Some(std::thread::spawn(|| MergeOutcome::Failed(String::new()))),
+            stop_polling: Arc::new(AtomicBool::new(false)),
         });
         let pending = begin_read(&mut inbox);
         if !search_finishes_first {
@@ -225,6 +228,7 @@ fn a_search_started_before_confirmed_closure_cannot_restore_the_review() {
     inbox.merge = Some(Merge {
         review: original.clone(),
         worker: Some(std::thread::spawn(|| MergeOutcome::Closed(String::new()))),
+        stop_polling: Arc::new(AtomicBool::new(false)),
     });
     complete_read(&mut inbox, vec![original.clone()], false);
     inbox.finish_merge();
