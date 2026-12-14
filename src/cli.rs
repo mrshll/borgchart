@@ -298,11 +298,13 @@ enum Command {
         interval: u64,
         /// Interactive status. The outside console opens on Tree with live
         /// Activity below it. Tab and Shift-Tab switch between Tree and
-        /// Needs you, which lists the newest needs first.
+        /// Needs you. The list shows blocked members, owner messages grouped
+        /// by tree, then reviews. Items are newest first within each section.
         ///
         /// In the outside console's Needs you, Tree and details, j/k or arrows
-        /// move and g/G go to the ends. Page Up/Down moves by a page in lists
-        /// and half a page in details. Ctrl-u/Ctrl-d always moves by half a page.
+        /// move and g/G go to the ends. Needs you moves by whole items.
+        /// Page Up/Down moves by a page in lists and half a page in details.
+        /// Ctrl-u/Ctrl-d always moves by half a page.
         /// In Tree, - folds quiet rows, + or = shows all, and Enter expands a
         /// fold or attaches. In Needs you, Enter or Space shows details, y
         /// copies via OSC 52, R replies, and t attaches to a blocked member.

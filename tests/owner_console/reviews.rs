@@ -158,8 +158,8 @@ fn github_results_and_merge_update_needs_while_local_reads_fail() {
     let review_at = needs_rows(&wide).position(|row| row.contains("Repair west pier"));
     let message_at = needs_rows(&wide).position(|row| row.contains("Survey the pier?"));
     assert!(
-        matches!((review_at, message_at), (Some(review), Some(message)) if review < message),
-        "expected the review before the message within Needs you\n{wide}"
+        matches!((review_at, message_at), (Some(review), Some(message)) if message < review),
+        "expected the message before the review within Needs you\n{wide}"
     );
     assert!(rustix::process::test_kill_process(held).is_ok());
     screen.call(&["resize-window", "-x", "60", "-y", "24"]);
@@ -173,7 +173,7 @@ fn github_results_and_merge_update_needs_while_local_reads_fail() {
                 && text.contains("enter:details")
         },
     );
-    screen.keys(&["r", "r", "g", "m"]);
+    screen.keys(&["r", "r", "G", "m"]);
     screen.wait("y:merge");
     screen.keys(&["y"]);
     let merged = screen.wait("Merged roads/bridges #42");
@@ -186,7 +186,7 @@ fn github_results_and_merge_update_needs_while_local_reads_fail() {
         "{merged}"
     );
     assert!(
-        needs_rows(&merged).any(|row| row.starts_with('>') && row.contains(&tree)),
+        needs_rows(&merged).any(|row| row.starts_with('>') && row.contains("Survey the pier?")),
         "{merged}"
     );
     assert_eq!(
@@ -254,17 +254,16 @@ fn first_needs_visit_starts_at_the_top_after_reviews_and_local_updates_in_tree()
 
         screen.keys(&[key]);
         let first = screen.wait("enter:details");
-        println!("{key} first visit\n{first}");
         let first_need = needs_rows(&first).nth(1);
         assert!(
-            first_need.is_some_and(|row| row.starts_with('>') && row.contains("roads/span-00")),
+            first_need.is_some_and(|row| row.starts_with('>') && row.contains("Check the deck?")),
             "{first}"
         );
 
         let selected_second = |text: &str| {
             needs_rows(text).any(|row| row.starts_with('>') && row.contains("roads/span-01"))
         };
-        screen.keys(&["Down"]);
+        screen.keys(&["Down", "Down", "Down"]);
         screen.wait_for("second newest review selected", selected_second);
         screen.keys(&["Tab"]);
         tree_ready(1 + pulls.len() + 1);
@@ -274,7 +273,6 @@ fn first_needs_visit_starts_at_the_top_after_reviews_and_local_updates_in_tree()
         tree_ready(1 + pulls.len() + 2);
         screen.keys(&[key]);
         let resumed = screen.wait("enter:details");
-        println!("{key} return\n{resumed}");
         assert!(selected_second(&resumed), "{resumed}");
         assert!(
             needs_rows(&resumed)
@@ -343,7 +341,7 @@ fn reviews_open_the_selected_repository_and_show_the_full_confirmation_at_both_s
     assert_eq!(screen.call(&["show-buffer"]), "clipboard sentinel");
     open_and_yank("roads/tunnels");
     screen.keys(&["q"]);
-    screen.wait("tree / repo");
+    screen.wait("enter:details");
     screen.keys(&["k", "m"]);
     let wide_confirm = screen.wait("y:merge");
     assert_eq!(
@@ -626,12 +624,12 @@ fn paging_needs_uses_visible_rows_and_detail_scroll_clamps_after_resize() {
                     .any(|line| line.starts_with("│>") && line.contains(&repo))
             })
         };
-        // The first page fits sixteen lines, with two lines per long title at 60 columns.
-        let page = if width == "120" { 16 } else { 8 };
+        // Eighteen interior lines leave one for the notice and one for the heading.
+        let page = 8;
         screen.keys(&["PageDown"]);
         selected(page - 1);
         screen.keys(&["C-d"]);
-        selected((page - 1 + page / 2).min(19));
+        selected(10);
         screen.keys(&["g", "PageDown"]);
         selected(page - 1);
         screen.keys(&["PageUp"]);
@@ -712,32 +710,30 @@ fn paging_needs_uses_visible_rows_and_detail_scroll_clamps_after_resize() {
 }
 
 #[test]
-fn paging_needs_keeps_overlap_when_rows_wrap_or_a_label_widens() {
+fn paging_needs_keeps_overlap_with_a_review_notice_and_steps_when_only_one_item_fits() {
     for (case, key, start, end, total) in [
-        ("mixed down", "PageDown", 0, 32, 33),
-        ("mixed up", "PageUp", 32, 0, 33),
-        ("wide labels down", "PageDown", 0, 39, 40),
-        ("wide labels up", "PageUp", 39, 0, 40),
-        ("one row down", "PageDown", 0, 2, 3),
-        ("one row up", "PageUp", 2, 0, 3),
+        ("with notice down", "PageDown", 0, 39, 40),
+        ("with notice up", "PageUp", 39, 0, 40),
+        ("one item down", "PageDown", 0, 2, 3),
+        ("one item up", "PageUp", 2, 0, 3),
     ] {
-        let reflow = case.starts_with("wide labels");
         let tiny = total == 3;
         let roads = Roads::new();
         let env = &roads.env;
         let gh = Reviews::install(env);
-        gh.search_page(&[], reflow);
+        gh.search_page(&[], true);
         let east = roads.create("east");
-        let west = reflow.then(|| roads.create("west-bridge-inspection"));
+        let west = (!tiny).then(|| roads.create("west-bridge-inspection"));
+        let order = (0..total)
+            .filter(|i| tiny || i % 12 != 11)
+            .chain((0..total).filter(|i| !tiny && i % 12 == 11));
+        let mut positions = vec![0; total];
+        for (index, i) in order.enumerate() {
+            positions[i] = index;
+        }
         for i in 0..total {
             let tree = west.as_ref().filter(|_| i % 12 == 11).unwrap_or(&east);
-            let body = if reflow {
-                format!("Span {i:02} check the deck ramp")
-            } else if tiny || (key == "PageDown" && i >= 17) || (key == "PageUp" && i < 16) {
-                format!("Span {i:02} after reopening the west ramp")
-            } else {
-                format!("Span {i:02}")
-            };
+            let body = format!("Span {i:02} after reopening the west ramp");
             let id = roads.send(tree, "lead-owl", "external:owner", &body, &[]);
             roads.set_message_time(tree, &id, &format!("2026-06-01T00:00:{:02}Z", 59 - i));
         }
@@ -748,12 +744,11 @@ fn paging_needs_keeps_overlap_when_rows_wrap_or_a_label_widens() {
             if tiny { "9" } else { "24" },
         );
         screen.show_needs();
-        if reflow {
-            screen.wait("reviews may be missing");
-        }
+        screen.wait("reviews may be missing");
         let number = |row: &str| {
             let (_, suffix) = row.split_once("Span ")?;
-            suffix.get(..2)?.parse::<usize>().ok()
+            let i = suffix.get(..2)?.parse::<usize>().ok()?;
+            positions.get(i).copied()
         };
         let selected = |text: &str| {
             needs_rows(text)
@@ -768,7 +763,6 @@ fn paging_needs_keeps_overlap_when_rows_wrap_or_a_label_widens() {
         let mut seen = vec![false; total];
         for _ in 0..total {
             let page = visible(&frame);
-            println!("{case}: selected {current:02}, visible {page:?}");
             assert!(page.contains(&current), "{frame}");
             if tiny {
                 assert_eq!(page, [current], "{frame}");
@@ -976,7 +970,7 @@ fn browser_launcher_errors_are_safe_and_a_timed_out_launcher_is_reaped() {
     fs::remove_file(env.path("home/reviews/browser")).unwrap();
     eprintln!("stalled launcher reaped after {:?}", start.elapsed());
     screen.keys(&["q"]);
-    screen.wait("tree / repo");
+    screen.wait("enter:details");
     screen.close();
 }
 
@@ -1043,7 +1037,11 @@ fn search_omits_drafts_pending_failed_unknown_and_incomplete_review_evidence() {
 fn merge_needs_a_visible_confirmation_and_uses_only_an_allowed_method() {
     let env = Env::new();
     let gh = Reviews::install(&env);
-    let pr = pull("roads/bridges", "Repair west pier\u{1b}\u{202e}", passing());
+    let title = format!(
+        "Repair west pier\u{1b}\u{202e} after {}inspection",
+        "the deck and ramp undergo ".repeat(4)
+    );
+    let pr = pull("roads/bridges", &title, passing());
     gh.search(std::slice::from_ref(&pr));
     gh.exact(&pr);
     let screen = Screen::open(&env, &gh.command(&["status", "-i"]), "60", "24");
@@ -1084,6 +1082,10 @@ fn merge_needs_a_visible_confirmation_and_uses_only_an_allowed_method() {
     screen.wait("Merge cancelled");
     screen.keys(&["m"]);
     screen.wait("y:merge");
+    screen.call(&["resize-window", "-x", "60", "-y", "11"]);
+    screen.wait("Widen or enlarge to confirm");
+    screen.keys(&["y"]);
+    assert!(gh.calls("actions").is_empty());
     screen.call(&["resize-window", "-x", "38", "-y", "9"]);
     screen.wait("Widen or enlarge to confirm");
     screen.keys(&["y"]);

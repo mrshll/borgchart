@@ -180,11 +180,17 @@ An unreadable message used only for Activity leaves a gap in the panel.
 Damage to open work or the records needed to validate it can leave Needs you
 incomplete and delay automatic acknowledgements. A full audit can find damage
 throughout settled history.
-Rows are newest first, with unknown times last. Age starts at message
-publication, the blocked observation, or the latest review request.
-Equal times keep their order within each source, with local needs before
-reviews. Amber identifies reviews and red identifies blocked members.
-Each row names its kind and the selected row has a `>` marker.
+Blocked members come first, followed by one section per tree with owner
+messages and then Reviews. Each heading shows its item count. A tree's
+newest message sets its section's position. Items are newest first within a
+section, with unknown times last. Age starts at message publication, the
+blocked observation, or the latest review request.
+Every item takes two lines and the selected item has a `>` marker. Message
+previews join lines with spaces and omit an initial `NEED:`. A pull request
+shows its repository and number above its title, and a blocked member shows
+its address above the prompt kind. `…+N` marks omitted wrapped lines. When
+some items are off screen, the bottom border shows the visible range and total.
+Amber identifies reviews and red identifies blocked members.
 A named team limits only Tree. In Needs you, Enter or Space shows
 details for the selected need. Esc returns from Tree to the
 selected need and clears feedback. Esc or q returns from details, and Esc in

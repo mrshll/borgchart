@@ -153,23 +153,26 @@ impl Console {
                     movement(),
                 )
             }
-            None => self.selected().filter(|_| self.needs_page > 0).map_or_else(
-                || ("r:refresh".into(), PANE_KEYS.into()),
-                |need| {
-                    (
-                        format!(
-                            "enter:details  {}  r:refresh{}",
-                            action_hint(need),
-                            if matches!(need, Need::Blocked(_)) {
-                                "  prefix+d:detach"
-                            } else {
-                                ""
-                            }
-                        ),
-                        movement(),
-                    )
-                },
-            ),
+            None => self
+                .selected()
+                .filter(|_| !self.needs_view.visible.is_empty())
+                .map_or_else(
+                    || ("r:refresh".into(), PANE_KEYS.into()),
+                    |need| {
+                        (
+                            format!(
+                                "enter:details  {}  r:refresh{}",
+                                action_hint(need),
+                                if matches!(need, Need::Blocked(_)) {
+                                    "  prefix+d:detach"
+                                } else {
+                                    ""
+                                }
+                            ),
+                            movement(),
+                        )
+                    },
+                ),
         };
         let second = if !notice.is_empty() {
             safe(notice).lines().next().unwrap_or_default().to_owned()
@@ -180,31 +183,6 @@ impl Console {
             Paragraph::new(vec![Line::raw(keys), Line::raw(second)]),
             footer,
         );
-    }
-
-    fn draw_needs(&mut self, frame: &mut Frame, area: Rect, colour: bool) {
-        let block = panel("Needs you", true, colour);
-        let mut inner = block.inner(area);
-        self.needs_page = 0;
-        frame.render_widget(block, area);
-        if let Some(notice) = self.reviews.notice
-            && !inner.is_empty()
-        {
-            inner.height -= 1;
-            frame.render_widget(
-                Paragraph::new(format!(" {notice}")),
-                Rect {
-                    y: inner.bottom(),
-                    height: 1,
-                    ..inner
-                },
-            );
-        }
-        if self.needs.items.is_empty() {
-            frame.render_widget(Paragraph::new(" Nothing needs you"), inner);
-            return;
-        }
-        self.draw_need_rows(frame, inner, colour);
     }
 
     fn draw_activity(&self, frame: &mut Frame, area: Rect, colour: bool) {
@@ -218,7 +196,7 @@ impl Console {
     }
 }
 
-fn panel(title: &str, focused: bool, colour: bool) -> Block<'static> {
+pub(super) fn panel(title: &str, focused: bool, colour: bool) -> Block<'static> {
     Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(tone_style(
@@ -308,7 +286,12 @@ fn draw_modal(frame: &mut Frame, area: Rect, modal: &mut Modal, colour: bool) ->
         }
         None => limit,
     };
-    let visible: Vec<_> = lines.into_iter().skip(offset).take(height).collect();
+    let visible: Vec<_> = lines
+        .into_iter()
+        .skip(offset)
+        .take(height)
+        .map(Line::raw)
+        .collect();
     frame.render_widget(Paragraph::new(visible), inner);
     (height, limit)
 }
@@ -334,24 +317,43 @@ fn draw_confirmation(frame: &mut Frame, area: Rect, confirmation: &mut Confirmat
     confirmation.drawn_at =
         (lines.len() <= usize::from(inner.height) && inner.width >= 46 && !confirmation.stale)
             .then_some((screen.width, screen.height));
-    frame.render_widget(Paragraph::new(lines), inner);
+    frame.render_widget(
+        Paragraph::new(lines.into_iter().map(Line::raw).collect::<Vec<_>>()),
+        inner,
+    );
 }
 
-fn wrap(text: &str, width: usize) -> Vec<Line<'static>> {
+pub(super) fn wrap(text: &str, width: usize) -> Vec<&str> {
     let mut lines = Vec::new();
-    for line in text.split('\n') {
-        let mut current = String::new();
-        let mut columns = 0;
-        for g in Span::raw(line).styled_graphemes(Style::default()) {
-            let w = Span::raw(g.symbol).width();
-            if columns > 0 && columns + w > width {
-                lines.push(Line::raw(std::mem::take(&mut current)));
-                columns = 0;
+    for mut rest in text.split('\n') {
+        loop {
+            let mut bytes = 0;
+            let mut columns = 0;
+            let mut space = None;
+            for g in Span::raw(rest).styled_graphemes(Style::default()) {
+                let cells = Span::raw(g.symbol).width();
+                if g.symbol == " " && bytes > 0 {
+                    space = Some(bytes);
+                }
+                if bytes > 0 && columns + cells > width {
+                    break;
+                }
+                bytes += g.symbol.len();
+                columns += cells;
             }
-            current.push_str(g.symbol);
-            columns += w;
+            if bytes == rest.len() {
+                lines.push(rest);
+                break;
+            }
+            // A soft break takes the place of its separating space. Preserve
+            // other whitespace and all explicit line breaks.
+            let (end, next) = space.map_or((bytes, bytes), |space| (space, space + 1));
+            lines.push(&rest[..end]);
+            rest = &rest[next..];
+            if rest.is_empty() {
+                break;
+            }
         }
-        lines.push(Line::raw(current));
     }
     lines
 }
@@ -365,7 +367,8 @@ pub(super) fn age(need: &Need, now: SystemTime) -> String {
         0..60 => format!("{secs}s"),
         60..3600 => format!("{}m", secs / 60),
         3600..86400 => format!("{}h", secs / 3600),
-        _ => format!("{}d", (secs / 86400).min(9999)),
+        _ if secs / 86400 <= 999 => format!("{}d", secs / 86400),
+        _ => "999+".into(),
     }
 }
 
@@ -517,54 +520,29 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n")
         };
-        for (width, height, expected_tree, expected_needs) in [
+        for (width, height, expected_tree) in [
             (
                 60,
                 24,
                 include_str!("../../../tests/fixtures/status/tree-60x24.txt"),
-                include_str!("../../../tests/fixtures/status/needs-60x24.txt"),
             ),
             (
                 120,
                 36,
                 include_str!("../../../tests/fixtures/status/tree-120x36.txt"),
-                include_str!("../../../tests/fixtures/status/needs-120x36.txt"),
             ),
             (
                 200,
                 60,
                 include_str!("../../../tests/fixtures/status/tree-200x60.txt"),
-                include_str!("../../../tests/fixtures/status/needs-200x60.txt"),
             ),
         ] {
             terminal.backend_mut().resize(width, height);
             let tree = render(&mut terminal, &mut console);
-            console.key(KeyCode::Tab.into(), &mut String::new(), || {});
-            let needs = render(&mut terminal, &mut console);
-            console.key(KeyCode::BackTab.into(), &mut String::new(), || {});
             assert_eq!(tree.trim_end(), expected_tree.trim_end());
-            assert_eq!(needs.trim_end(), expected_needs.trim_end());
-            let heading = needs
-                .lines()
-                .find(|line| line.contains("tree / repo"))
-                .unwrap();
-            let review = needs.lines().find(|line| line.contains("#1234")).unwrap();
-            let cells_before =
-                |line: &str, token: &str| Span::raw(&line[..line.find(token).unwrap()]).width();
-            assert_eq!(
-                cells_before(heading, "text"),
-                cells_before(review, "#1234"),
-                "{needs}"
-            );
-            assert!(review.contains("  #1234"), "{needs}");
-            if width == 60 {
-                assert!(review.contains('…') && !review.contains(REPO), "{needs}");
-            } else if width == 200 {
+            if width == 200 {
                 let lead_in = LONG_TRAFFIC.rsplit_once(' ').unwrap().0;
-                assert!(
-                    review.contains(REPO) && tree.contains(lead_in),
-                    "{needs}\n{tree}"
-                );
+                assert!(tree.contains(lead_in), "{tree}");
             }
         }
         terminal.backend_mut().resize(60, 10);
@@ -577,6 +555,142 @@ mod tests {
             short,
             include_str!("../../../tests/fixtures/status/tree-60x10.txt").trim_end()
         );
+    }
+
+    fn sectioned_example() -> Console {
+        const DESIGN: &str = "harbor-design-a1b2";
+        const ENGINEERING: &str = "harbor-engineering-c3d4";
+        let now = parse_utc("2026-12-13T12:00:00Z").unwrap();
+        let mut blocked = row(ENGINEERING, "impl-k7p2", Some("lead-owl"));
+        blocked.state = "blocked".into();
+        blocked.start_id = Some("impl-k7p2.1".into());
+        blocked.rule = Some("trust-dialog".into());
+        blocked.blocked_since = Some(format_utc(now - Duration::from_secs(1200)));
+        let mut console = Console {
+            refreshed: now,
+            ..Console::default()
+        };
+        for (i, (tree, hours, body)) in [
+            (DESIGN, 21, "NEED: Deck funding slide: pick a plate (example.test/artifact/7SrR) and band #111 or #000."),
+            (DESIGN, 21, "NEED: Tee: pick a disc option D1.1-D1.9 (example.test/artifact/9Cwd). The two tee makers quote 9 and 12 days; say which if speed matters."),
+            (DESIGN, 21, "NEED: Deck benchmark slide: keep boxes beside text (shipped), or switch to box over plate (out/2026-12-09-deck/alt.pdf)?"),
+            (ENGINEERING, 21, "Open the catalog pin PR from your fork (run in order): gh repo fork example/catalog --clone=false && gh pr create --repo example/catalog --head you:pin-2026-12 --title \"Pin December catalog\""),
+            ("roads-engineering-general", 24, "Fresh-start this lead for the new role text (handoff: notes/handoff-2026-12-11.md): brg stop roads-engineering-general/lead-ab12 && brg start roads-engineering-general/lead-ab12"),
+        ].into_iter().enumerate() {
+            let at = format_utc(now - Duration::from_secs(hours * 3600));
+            let mut record = request((i + 1) as u64, &at, body);
+            record.from = format!("{tree}/lead-owl");
+            console.needs.items.push(Need::Message(Message { tree: tree.into(), record }));
+        }
+        console
+            .needs
+            .items
+            .push(Need::Blocked(Blocked::observed(&blocked, now).unwrap()));
+        let pull = |number, days: u64, title| {
+            let mut pull = review("example-org/example.org", title);
+            pull.target.number = number;
+            pull.since = now - Duration::from_secs(days * 86400);
+            pull
+        };
+        console.needs.sort_local();
+        console.needs.replace_reviews(&[
+            pull(
+                305,
+                43,
+                "Draft lab note: latency-adjusted skill for virtual datasets and upstream sources",
+            ),
+            pull(
+                354,
+                2,
+                "December update: new subsets and the extended archive",
+            ),
+        ]);
+        console.key(KeyCode::Tab.into(), &mut String::new(), || {});
+        console
+    }
+
+    #[test]
+    fn sectioned_needs_keeps_two_rows_and_the_same_text_column_at_three_widths() {
+        for (width, height, expected) in [
+            (
+                60,
+                24,
+                include_str!("../../../tests/fixtures/status/needs-60x24.txt"),
+            ),
+            (
+                120,
+                36,
+                include_str!("../../../tests/fixtures/status/needs-120x36.txt"),
+            ),
+            (
+                200,
+                60,
+                include_str!("../../../tests/fixtures/status/needs-200x60.txt"),
+            ),
+        ] {
+            let mut console = sectioned_example();
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            let mut render = |console: &mut Console, colour| {
+                paint(&mut terminal, |frame| {
+                    console.draw(frame, &[], false, "", colour, |_, _| {});
+                })
+                .lines()
+                .map(str::trim_end)
+                .collect::<Vec<_>>()
+                .join("\n")
+            };
+            let frame = render(&mut console, false);
+            assert_eq!(frame, render(&mut console, true));
+            for text in [
+                "harbor-engineering-c3d4/impl-k7p2",
+                "folder trust",
+                "Deck funding slide",
+                "Tee: pick",
+                "Deck benchmark slide",
+                "Open the catalog",
+                "Fresh-start this lead",
+            ] {
+                let line = frame.lines().find(|line| line.contains(text)).unwrap();
+                assert_eq!(
+                    Span::raw(&line[..line.find(text).unwrap()]).width(),
+                    8,
+                    "{line}"
+                );
+            }
+            assert_eq!(frame, expected.trim_end(), "{width}×{height}");
+            if width == 60 {
+                assert!(
+                    frame.contains("1–6 of 8 · pgdn:more") && !frame.contains("Reviews · 2"),
+                    "{frame}"
+                );
+                assert!(frame.contains("…+1") && frame.contains("…+2"), "{frame}");
+                console.key(KeyCode::Char('G').into(), &mut String::new(), || {});
+                let reviews = render(&mut console, false);
+                assert!(
+                    reviews.contains("Reviews · 2") && reviews.contains("Draft lab note:"),
+                    "{reviews}"
+                );
+                assert!(
+                    reviews
+                        .lines()
+                        .any(|line| line.contains("Draft lab note:") && line.contains(" …+1")),
+                    "{reviews}"
+                );
+                assert!(
+                    reviews
+                        .lines()
+                        .any(|line| line.starts_with("│>") && line.contains("#305")),
+                    "{reviews}"
+                );
+            } else {
+                assert!(
+                    frame.contains("Reviews · 2")
+                        && !frame.contains("…+")
+                        && !frame.contains("of 8"),
+                    "{frame}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -592,10 +706,10 @@ mod tests {
                     console.draw(frame, &[], false, "", colour, |_, _| {});
                 });
                 let buffer = terminal.backend().buffer();
-                for (index, (kind, tone)) in [
-                    ("review", Tone::Team),
-                    ("blocked", Tone::Alert),
-                    ("message", Tone::Plain),
+                for (index, (start, tone)) in [
+                    ("crew-oak", Tone::Alert),
+                    ("Approve bridge detour?", Tone::Plain),
+                    ("#1234", Tone::Team),
                 ]
                 .into_iter()
                 .enumerate()
@@ -603,28 +717,47 @@ mod tests {
                     let (y, line) = text
                         .lines()
                         .enumerate()
-                        .find(|(_, line)| {
-                            line.starts_with('│') && line.contains(&format!(" {kind} "))
-                        })
+                        .find(|(_, line)| line.starts_with('│') && line.contains(start))
                         .unwrap();
-                    let x = Span::raw(&line[..line.find(kind).unwrap()]).width();
-                    let cell = &buffer[(x as u16, y as u16)];
                     let style = tone_style(tone, colour);
-                    assert_eq!(cell.fg, style.fg.unwrap_or(Color::Reset), "{kind}: {text}");
-                    assert_eq!(
-                        cell.modifier.contains(Modifier::BOLD),
-                        style.add_modifier.contains(Modifier::BOLD)
-                    );
-                    assert_eq!(
-                        cell.modifier.contains(Modifier::REVERSED),
-                        index == selection
-                    );
+                    for y in [y, y + 1] {
+                        let cell = &buffer[(8, y as u16)];
+                        assert_eq!(cell.fg, style.fg.unwrap_or(Color::Reset), "{start}: {text}");
+                        assert_eq!(
+                            cell.modifier.contains(Modifier::BOLD),
+                            style.add_modifier.contains(Modifier::BOLD)
+                        );
+                        assert_eq!(
+                            cell.modifier.contains(Modifier::REVERSED),
+                            index == selection
+                        );
+                    }
                     assert_eq!(line.starts_with("│>"), index == selection, "{text}");
                 }
+                let review = text.lines().find(|line| line.contains("#1234")).unwrap();
+                assert!(
+                    review.contains("westbound") && review.contains("…") && !review.contains(REPO),
+                    "{text}"
+                );
                 console.key(KeyCode::Down.into(), &mut String::new(), || {});
             }
             console.key(KeyCode::Char('g').into(), &mut String::new(), || {});
         }
+
+        terminal.backend_mut().resize(200, 60);
+        let wide = paint(&mut terminal, |frame| {
+            console.draw(frame, &[], false, "", false, |_, _| {});
+        });
+        assert!(wide.contains(&format!("{REPO} #1234")), "{wide}");
+        console.key(KeyCode::Char('G').into(), &mut String::new(), || {});
+        console.key(KeyCode::Enter.into(), &mut String::new(), || {});
+        let detail = paint(&mut terminal, |frame| {
+            console.draw(frame, &[], false, "", false, |_, _| {});
+        });
+        assert!(
+            detail.contains("╭ > Pull request") && detail.contains(&format!("{REPO} #1234")),
+            "{detail}"
+        );
     }
 
     #[test]

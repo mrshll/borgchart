@@ -1,0 +1,237 @@
+//! Navigate and act on the sectioned Needs you list in a private terminal.
+
+use super::refresh::{ReadGate, needs_rows};
+use super::*;
+
+fn selected(text: &str) -> &str {
+    needs_rows(text)
+        .find(|row| row.starts_with('>'))
+        .unwrap_or("")
+}
+
+#[test]
+fn tree_sections_follow_their_newest_message_without_losing_the_selected_request() {
+    let roads = Roads::new();
+    let east = roads.create("east");
+    let west = roads.create("west");
+    let send = |tree, body, at| {
+        let id = roads.send(tree, "lead-owl", "external:owner", body, &[]);
+        roads.set_message_time(tree, &id, at);
+        id
+    };
+    send(&east, "Inspect the east pier", "2026-01-01T12:00:00Z");
+    send(&west, "Survey the west pier", "2026-01-02T12:00:00Z");
+    let (gate, screen) = ReadGate::with_command(&roads.env, roads.env.cmd(&["status", "-i"]));
+    screen.show_needs();
+    let initial = screen.wait("Inspect the east pier");
+    assert_eq!(
+        needs_rows(&initial).next().unwrap().trim(),
+        "roads-west · 1",
+        "{initial}"
+    );
+    assert!(
+        selected(&initial).contains("Survey the west pier"),
+        "{initial}"
+    );
+
+    let newest = send(&east, "Approve the east ramp", "2026-01-03T12:00:00Z");
+    screen.keys(&["r"]);
+    let moved = screen.wait_for("east section moved up", |text| {
+        needs_rows(text)
+            .next()
+            .is_some_and(|row| row.contains("roads-east · 2"))
+    });
+    assert!(selected(&moved).contains("Survey the west pier"), "{moved}");
+    assert!(
+        moved.find("Inspect the east pier") < moved.find("roads-west · 1"),
+        "{moved}"
+    );
+
+    // Acknowledge from the detail while local rereads are gated.
+    screen.keys(&["g", "Enter"]);
+    screen.wait("╭ > Message");
+    gate.arm("before-ack", "list-windows");
+    screen.keys(&["r"]);
+    gate.entered("before-ack");
+    gate.arm("after-ack", "list-windows");
+    screen.keys(&["e"]);
+    gate.entered("after-ack");
+    let removed = screen.wait("acknowledged roads-east");
+    assert_eq!(
+        needs_rows(&removed).next().unwrap().trim(),
+        "roads-west · 1",
+        "{removed}"
+    );
+    assert!(!removed.contains("Approve the east ramp"), "{removed}");
+    assert!(
+        selected(&removed).contains("Inspect the east pier"),
+        "{removed}"
+    );
+    assert_eq!(roads.record(&east, &newest)["acked"], true);
+    gate.release("after-ack");
+    screen.close();
+}
+
+fn items(text: &str) -> Vec<usize> {
+    needs_rows(text)
+        .filter_map(|row| row.split_once("Survey marker ")?.1.get(..2)?.parse().ok())
+        .collect()
+}
+
+#[test]
+fn previews_keep_labels_and_cells_while_details_and_reply_keep_explicit_lines() {
+    let roads = Roads::new();
+    let tree = roads.create("east");
+    let wide_word = "橋".repeat(31);
+    let narrow_word = "e\u{301}".repeat(47);
+    let body = format!("NEED:   {narrow_word} next\n\n{wide_word}\nTail");
+    for (i, text) in [&*body, "NEED:", "need: lower case", "Review: west deck"]
+        .into_iter()
+        .enumerate()
+    {
+        let id = roads.send(&tree, "lead-owl", "external:owner", text, &[]);
+        roads.set_message_time(&tree, &id, &format!("2020-01-01T12:00:{:02}Z", 59 - i));
+    }
+    let mut command = roads.env.cmd(&["status", "-i"]);
+    command.env("NO_COLOR", "1");
+    let screen = Screen::open(&roads.env, &command, "60", "24");
+    screen.show_needs();
+    let list = screen.wait("Review: west deck");
+    let rows: Vec<_> = needs_rows(&list).collect();
+    assert_eq!(
+        rows[1].trim_end(),
+        format!(">999+  {narrow_word}"),
+        "{list}"
+    );
+    assert_eq!(rows[2].trim(), "next …+2", "{list}");
+    assert_eq!(rows[3].trim(), "999+", "{list}");
+    assert!(rows[4].trim().is_empty(), "{list}");
+    assert!(
+        rows[5].contains("need: lower case") && rows[7].contains("Review: west deck"),
+        "{list}"
+    );
+
+    screen.keys(&["Enter"]);
+    let detail = screen.wait_for("full message with the last explicit line", |text| {
+        text.contains("╭ > Message") && text.lines().any(|row| row.starts_with("│Tail"))
+    });
+    let detail_rows: Vec<_> = detail
+        .lines()
+        .map(|row| row.trim_matches('│').trim_end())
+        .collect();
+    let wide_line = detail_rows
+        .iter()
+        .position(|row| *row == "橋".repeat(29))
+        .unwrap();
+    assert_eq!(
+        detail_rows[wide_line - 1..wide_line + 3],
+        ["", &"橋".repeat(29), "橋橋", "Tail"],
+        "{detail}"
+    );
+    assert!(detail.contains("NEED:   "), "{detail}");
+
+    screen.keys(&["R"]);
+    screen.wait("╭ > Reply");
+    screen.paste(&format!("{wide_word}\n\nDraft"));
+    let reply = screen.wait("Draft▏");
+    let reply_rows: Vec<_> = reply
+        .lines()
+        .map(|row| row.trim_matches('│').trim_end())
+        .collect();
+    let draft = reply_rows.iter().position(|row| *row == "Draft▏").unwrap();
+    assert_eq!(
+        reply_rows[draft - 3..draft],
+        [&"橋".repeat(29), "橋橋", ""],
+        "{reply}"
+    );
+    screen.keys(&["Escape"]);
+    screen.wait("╭ > Message");
+    screen.keys(&["Escape"]);
+    screen.wait("enter:details");
+    screen.close();
+}
+
+#[test]
+fn forty_needs_stay_reachable_with_overlapping_pages_across_sections_and_resize() {
+    let roads = Roads::new();
+    for (index, name) in ["east", "west", "north", "south"].into_iter().enumerate() {
+        let tree = roads.create(name);
+        for n in index * 10..index * 10 + 10 {
+            let id = roads.send(
+                &tree,
+                "lead-owl",
+                "external:owner",
+                &format!("Survey marker {n:02}"),
+                &[],
+            );
+            roads.set_message_time(&tree, &id, &format!("2026-01-01T12:00:{:02}Z", 59 - n));
+        }
+    }
+    let screen = Screen::open(&roads.env, &roads.env.cmd(&["status", "-i"]), "60", "24");
+    screen.show_needs();
+    let first = screen.wait("Survey marker 00");
+    assert!(selected(&first).contains("Survey marker 00"), "{first}");
+    assert!(first.contains("1–8 of 40"), "{first}");
+
+    let wait_selected = |n| {
+        screen.wait_for(&format!("marker {n:02} selected"), |text| {
+            selected(text).contains(&format!("Survey marker {n:02}"))
+        })
+    };
+    let mut current = first;
+    for (key, end) in [("PageDown", 39), ("PageUp", 0)] {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut reached_end = false;
+        for _ in 0..40 {
+            let visible = items(&current);
+            seen.extend(visible.iter().copied());
+            let mark = selected(&current);
+            if mark.contains(&format!("Survey marker {end:02}")) {
+                reached_end = true;
+                break;
+            }
+            screen.keys(&[key]);
+            let next = screen.wait_for("page selection advances", |text| {
+                !selected(text).is_empty() && selected(text) != mark
+            });
+            assert!(
+                items(&next).iter().any(|n| visible.contains(n)),
+                "{current}\n{next}"
+            );
+            current = next;
+        }
+        assert!(reached_end, "{current}");
+        assert_eq!(
+            seen.into_iter().collect::<Vec<_>>(),
+            (0..40).collect::<Vec<_>>()
+        );
+    }
+
+    screen.keys(&["G"]);
+    wait_selected(39);
+    screen.keys(&["C-u"]);
+    wait_selected(35);
+    screen.keys(&["C-d"]);
+    wait_selected(39);
+    screen.keys(&["k"]);
+    wait_selected(38);
+    screen.call(&["resize-window", "-x", "60", "-y", "8"]);
+    let short = screen.wait_for("selection in a two-line viewport", |text| {
+        text.lines().count() == 8 && selected(text).contains("Survey marker 38")
+    });
+    assert_eq!(items(&short), [38], "{short}");
+    screen.keys(&["PageDown"]);
+    wait_selected(39);
+    screen.call(&["resize-window", "-x", "200", "-y", "60"]);
+    let wide = screen.wait_for("selection after growing the terminal", |text| {
+        needs_panel_fills_frame(text, 200, 60) && selected(text).contains("Survey marker 39")
+    });
+    assert!(
+        wide.contains("roads-south · 10") && wide.contains("16–40 of 40"),
+        "{wide}"
+    );
+    screen.keys(&["g"]);
+    let top = wait_selected(0);
+    assert!(top.contains("1–25 of 40"), "{top}");
+    screen.close();
+}

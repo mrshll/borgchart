@@ -63,9 +63,10 @@ brg create <root>/dev --repo gadgets --branch fix-rounding
 ## Owner console keys
 
 Needs you, Tree and details use vim-style navigation. Press j/k or the arrow
-keys to move one row or line and g/G to go to the first or last. Page Up and
-Page Down move by a page with one overlapping row when space permits in
-the lists and by half a page in details.
+keys to move one item, row or line and g/G to go to the first or last. Page Up
+and Page Down move by a page in the lists, with overlap when space permits,
+and by half a page in details. In Needs you, headings take up space in the
+page and movement always selects a whole item.
 Ctrl-u and Ctrl-d move by half a page.
 In Tree, press - to fold quiet rows or + or = to show all rows. Enter
 expands a fold or attaches to a member. Detach with the tmux prefix, then d.

@@ -1,6 +1,7 @@
 //! Owner inbox, sustained member blocks and pull request reviews.
 
 use std::cmp::Reverse;
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::address::{self, Instance};
@@ -109,12 +110,29 @@ pub(super) enum Need {
     Review(Box<Review>),
 }
 
-impl Need {
-    pub(super) fn team(&self) -> &str {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Group<'a> {
+    Blocked,
+    Tree(&'a str),
+    Reviews,
+}
+
+impl<'a> Group<'a> {
+    pub(super) fn name(self) -> &'a str {
         match self {
-            Self::Message(m) => &m.tree,
-            Self::Blocked(b) => &b.team,
-            Self::Review(review) => &review.target.repo,
+            Self::Blocked => "Blocked",
+            Self::Tree(tree) => tree,
+            Self::Reviews => "Reviews",
+        }
+    }
+}
+
+impl Need {
+    pub(super) fn group(&self) -> Group<'_> {
+        match self {
+            Self::Message(m) => Group::Tree(&m.tree),
+            Self::Blocked(_) => Group::Blocked,
+            Self::Review(_) => Group::Reviews,
         }
     }
 
@@ -181,20 +199,51 @@ impl Needs {
     }
 
     pub(super) fn sort_local(&mut self) {
-        // Stable ties retain the order from collection. Unknown times come last.
-        self.items.sort_by_cached_key(|need| Reverse(need.since()));
+        let mut newest = BTreeMap::new();
+        for need in &self.items {
+            if let Need::Message(message) = need {
+                let time = newest.entry(message.tree.clone()).or_insert(None);
+                *time = (*time).max(need.since());
+            }
+        }
+        // Tree IDs break section ties. The stable sort keeps local sequence
+        // within a section, including ties between unknown times.
+        self.items.sort_by_cached_key(|need| match need.group() {
+            Group::Blocked => (0, Reverse(None), String::new(), Reverse(need.since())),
+            Group::Tree(tree) => (
+                1,
+                Reverse(newest[tree]),
+                tree.to_owned(),
+                Reverse(need.since()),
+            ),
+            Group::Reviews => (2, Reverse(None), String::new(), Reverse(need.since())),
+        });
     }
 
     pub(super) fn replace_reviews(&mut self, reviews: &[Review]) {
         self.items.retain(|need| !matches!(need, Need::Review(_)));
-        for review in reviews {
-            // Keep local rows and earlier reviews ahead at equal times.
-            let index = self
-                .items
-                .partition_point(|need| need.since() >= Some(review.since));
-            self.items
-                .insert(index, Need::Review(Box::new(review.clone())));
+        let first = self.items.len();
+        self.items.extend(
+            reviews
+                .iter()
+                .map(|review| Need::Review(Box::new(review.clone()))),
+        );
+        self.items[first..].sort_by_cached_key(|need| Reverse(need.since()));
+    }
+
+    pub(super) fn remove(&mut self, index: usize, selected: usize) -> usize {
+        let removed = self.items.remove(index);
+        let next =
+            (selected - usize::from(index < selected)).min(self.items.len().saturating_sub(1));
+        if !matches!(removed, Need::Message(_)) {
+            return next;
         }
+        let target = self.items.get(next).cloned();
+        self.sort_local();
+        target
+            .as_ref()
+            .and_then(|need| self.position(need))
+            .unwrap_or(next)
     }
 }
 
@@ -280,24 +329,26 @@ mod tests {
     }
 
     #[test]
-    fn needs_sort_newest_first_and_keep_the_local_sequence_at_equal_or_unknown_times() {
+    fn sections_sort_by_newest_and_keep_the_local_sequence_at_equal_or_unknown_times() {
         let at = "2026-01-01T12:00:00.000Z";
-        let message = |seq, at: &str| {
+        let message = |tree: &str, seq, at: &str| {
             let mut record = record(seq, &[]);
             record.at = at.into();
             Need::Message(Message {
-                tree: "roads-east".into(),
+                tree: tree.into(),
                 record,
             })
         };
         let mut inbox = Needs::default();
         inbox.items.extend([
-            message(1, "unknown"),
-            message(2, at),
-            message(3, "2026-01-01T12:00:01.000Z"),
-            message(4, at),
-            message(5, "unknown"),
-            message(6, "2026-01-01T11:59:59.000Z"),
+            message("roads-ash", 7, "unknown"),
+            message("roads-west", 8, "2026-01-01T12:00:01.000Z"),
+            message("roads-east", 1, "unknown"),
+            message("roads-east", 2, at),
+            message("roads-east", 3, "2026-01-01T12:00:01.000Z"),
+            message("roads-east", 4, at),
+            message("roads-east", 5, "unknown"),
+            message("roads-east", 6, "2026-01-01T11:59:59.000Z"),
         ]);
         let mut review = crate::tui::reviews::tests::review("roads/bridges", "Inspect the ramp");
         review.since = parse_utc(at).unwrap();
@@ -313,7 +364,17 @@ mod tests {
                     Need::Blocked(_) => unreachable!(),
                 })
                 .collect::<Vec<_>>(),
-            ["m3", "m2", "m4", "Inspect the ramp", "m6", "m1", "m5"]
+            [
+                "m3",
+                "m2",
+                "m4",
+                "m6",
+                "m1",
+                "m5",
+                "m8",
+                "m7",
+                "Inspect the ramp"
+            ]
         );
     }
 }

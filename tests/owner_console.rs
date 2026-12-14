@@ -1227,7 +1227,7 @@ fn owner_console_preserves_action_target_over_resize_and_refresh() {
         &west,
         "lead-owl",
         "external:owner",
-        "Close north tunnel?\nAfter the night test.",
+        "NEED: Close north tunnel?\nAfter the night test.",
         &[],
     );
     let east_request = roads.send(
@@ -1274,9 +1274,9 @@ fn owner_console_preserves_action_target_over_resize_and_refresh() {
     screen.wait("> Needs you");
     screen.call(&["set-option", "-s", "set-clipboard", "on"]);
 
-    // The older block sorts last. Attaching via the detail must use the
+    // The sustained block comes first. Attaching via the detail must use the
     // selected tree even though the other tree has a member with the same ID.
-    screen.keys(&["G", "y"]);
+    screen.keys(&["g", "y"]);
     screen.wait("clipboard copy requested");
     assert_eq!(
         screen.call(&["show-buffer"]),
@@ -1292,13 +1292,13 @@ fn owner_console_preserves_action_target_over_resize_and_refresh() {
     );
     screen.keys(&["Escape"]);
     screen.wait("enter:details");
-    screen.keys(&["Up", "Enter"]);
+    screen.keys(&["G", "Enter"]);
     screen.wait("After the night test.");
     screen.keys(&["y"]);
     screen.wait("clipboard copy requested");
     assert_eq!(
         screen.call(&["show-buffer"]),
-        "Close north tunnel?\nAfter the night test."
+        "NEED: Close north tunnel?\nAfter the night test."
     );
     screen.keys(&["R"]);
     screen.wait("To roads-west/lead-owl");
@@ -1318,7 +1318,9 @@ fn owner_console_preserves_action_target_over_resize_and_refresh() {
         narrow.contains("needs you 3")
             && narrow
                 .lines()
-                .any(|row| row.contains(&west) && row.contains("Close north tunnel")),
+                .skip_while(|row| !row.starts_with("╭ Activity "))
+                .take_while(|row| !row.starts_with('╰'))
+                .any(|row| row.contains(&west) && row.contains("NEED: Close north")),
         "{narrow}"
     );
     screen.keys(&["="]);
@@ -1326,7 +1328,9 @@ fn owner_console_preserves_action_target_over_resize_and_refresh() {
     screen.keys(&["BTab"]);
     let narrow = screen.wait("Tree │ [Needs you]");
     assert!(
-        narrow.contains("Close north tunnel?") && !narrow.contains("> Tree"),
+        narrow.contains("Close north tunnel?")
+            && !narrow.contains("NEED: Close north")
+            && !narrow.contains("> Tree"),
         "{narrow}"
     );
 
@@ -1334,7 +1338,7 @@ fn owner_console_preserves_action_target_over_resize_and_refresh() {
     screen.wait("clipboard copy requested");
     assert_eq!(
         screen.call(&["show-buffer"]),
-        "Close north tunnel?\nAfter the night test."
+        "NEED: Close north tunnel?\nAfter the night test."
     );
     screen.keys(&["r"]);
     screen.wait_for("refresh returns to the Needs list", |text| {
@@ -1368,7 +1372,7 @@ fn owner_console_preserves_action_target_over_resize_and_refresh() {
     assert_eq!(roads.env.row(&east, "lead")["unacked"], 0);
 
     // Both trees have a crew-oak. The sustained block belongs to the west.
-    screen.keys(&["G", "Enter"]);
+    screen.keys(&["g", "Enter"]);
     screen.wait("brg attach roads-west/crew-oak");
     screen.keys(&["t"]);
     screen.wait("Trust and continue");
@@ -1697,3 +1701,6 @@ mod reviews;
 
 #[path = "owner_console/refresh.rs"]
 mod refresh;
+
+#[path = "owner_console/needs.rs"]
+mod needs;

@@ -1,24 +1,24 @@
-borgchart    needs you 3  ! 1 alert  · 1 idle
+borgchart    needs you 8  nothing running
 Tree │ [Needs you]
 ╭ > Needs you ─────────────────────────────────────────────╮
-│ age   kind      tree / repo          text                │
-│>10m   review    westbound…k-repairs  #1234               │
-│  Replace the deck before the first frost on the westboun…│
-│ 20m   blocked   roads-wes…nspection                      │
-│  crew-oak · folder trust                                 │
-│ 38m   message   roads-wes…nspection                      │
-│  Approve bridge detour?                                  │
+│ Blocked · 1                                              │
+│> 20m  harbor-engineering-c3d4/impl-k7p2                  │
+│       folder trust                                       │
+│ harbor-design-a1b2 · 3                                   │
+│  21h  Deck funding slide: pick a plate                   │
+│       (example.test/artifact/7SrR) and band #111 or …+1  │
+│  21h  Tee: pick a disc option D1.1-D1.9                  │
+│       (example.test/artifact/9Cwd). The two tee make …+1 │
+│  21h  Deck benchmark slide: keep boxes beside text       │
+│       (shipped), or switch to box over plate …+1         │
+│ harbor-engineering-c3d4 · 1                              │
+│  21h  Open the catalog pin PR from your fork (run in     │
+│       order): gh repo fork example/catalog --clone=f …+2 │
+│ roads-engineering-general · 1                            │
+│   1d  Fresh-start this lead for the new role text        │
+│       (handoff: notes/handoff-2026-12-11.md): brg st …+2 │
 │                                                          │
 │                                                          │
-│                                                          │
-│                                                          │
-│                                                          │
-│                                                          │
-│                                                          │
-│                                                          │
-│                                                          │
-│                                                          │
-│                                                          │
-╰──────────────────────────────────────────────────────────╯
-enter:details  o:open  y:copy  m:merge  r:refresh
+╰ 1–6 of 8 · pgdn:more ────────────────────────────────────╯
+enter:details  t:attach  y:copy  r:refresh  prefix+d:detach
 j/k:move  g/G  pgup/dn  ^u/^d  tab/shift-tab:switch  q:quit
