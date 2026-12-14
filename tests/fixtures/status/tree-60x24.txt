@@ -15,9 +15,9 @@ borgchart    needs you 3  ! 1 alert  · 1 idle
 │                                                          │
 ╰──────────────────────────────────────────────────────────╯
 ╭ Activity · UTC ──────────────────────────────────────────╮
-│ 11:59:57 roads…n-fir  cre…ash → crew-elm  The west pier s│
-│ 11:30:00 roads-west   lea…owl → …-east/l…wl  Inspect the │
-│ 11:22:00 roads…ction  cre…-01 → owner  Approve bridge det│
+│ 11:59:57 roads…n-fir  cre…ash → crew-elm  The west pier …│
+│ 11:30:00 roads-west   lea…owl → …-east/l…wl  Inspect the…│
+│ 11:22:00 roads…ction  cre…-01 → owner  Approve bridge de…│
 │                                                          │
 ╰──────────────────────────────────────────────────────────╯
 enter:attach/expand  +/=:expand  r:refresh  prefix+d:detach

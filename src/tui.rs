@@ -758,7 +758,7 @@ fn draw_tree(
     note: Option<&str>,
     colour: bool,
     spin: Option<usize>,
-    focused: bool,
+    owner_mode: bool,
     refreshed: SystemTime,
 ) -> (usize, Vec<u16>) {
     // The same tree and columns as `brg status`, each team's tree its own.
@@ -982,25 +982,46 @@ fn draw_tree(
             },
         )
         .collect();
+    let border_style = tone_style(
+        if owner_mode {
+            tree::Tone::Team
+        } else {
+            tree::Tone::Faded
+        },
+        colour,
+    );
+    let mut block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(border_style)
+        .title(Span::styled(
+            format!(" {title} "),
+            Style::default().add_modifier(Modifier::BOLD),
+        ));
+    if owner_mode
+        && !inner.is_empty()
+        && heights.iter().map(|&h| usize::from(h)).sum::<usize>() > usize::from(inner.height)
+        && let Some(i) = table_state.selected()
+        && let Some(&(s, r)) = lines.get(i)
+        && let Some(position) = tree_position(
+            r.map(|r| &sections[s].tree[r]),
+            i + 1,
+            lines.len(),
+            usize::from(inner.width.saturating_sub(4)),
+        )
+    {
+        // Keep a border cell and a space on each side of the cue.
+        block = block.title_bottom(
+            Line::from(vec![
+                Span::styled(format!(" {position} "), Style::reset()),
+                Span::styled("─", border_style),
+            ])
+            .right_aligned(),
+        );
+    }
     let table = Table::new(body, widths)
         .row_highlight_style(Style::default().add_modifier(Modifier::REVERSED))
         .highlight_symbol(SELECTION)
-        .block(
-            Block::bordered()
-                .border_type(BorderType::Rounded)
-                .border_style(tone_style(
-                    if focused {
-                        tree::Tone::Team
-                    } else {
-                        tree::Tone::Faded
-                    },
-                    colour,
-                ))
-                .title(Span::styled(
-                    format!(" {title} "),
-                    Style::default().add_modifier(Modifier::BOLD),
-                )),
-        );
+        .block(block);
     frame.render_stateful_widget(table, top, table_state);
     // Headers and fold labels span the row without affecting the column widths.
     // Every team, and there are none: say so, as `brg status` does.
@@ -1063,6 +1084,31 @@ fn draw_tree(
     }
     let height = if inner.is_empty() { 0 } else { inner.height };
     (usize::from(height), heights)
+}
+
+fn tree_position(
+    row: Option<&StatusRow>,
+    position: usize,
+    total: usize,
+    width: usize,
+) -> Option<String> {
+    let count = format!("row {position}/{total}");
+    if count.len() > width {
+        return None;
+    }
+    let address_width = width.saturating_sub(count.len() + Span::raw(" · ").width());
+    match row.filter(|row| row.kind == "member" && address_width >= 3) {
+        Some(row) => {
+            let address = runtime::status_key(row);
+            let address = activity::clipped(
+                &address,
+                address_width,
+                row.name.len().min(address_width - 3),
+            );
+            Some(format!("{address} · {count}"))
+        }
+        None => Some(count),
+    }
 }
 
 /// `brg status -i`. With no team, every team, each under its
@@ -2168,6 +2214,85 @@ mod fold_tests {
     }
 
     #[test]
+    fn owner_tree_shows_position_only_when_rows_overflow_and_the_cue_fits() {
+        use ratatui::style::Color;
+
+        let team = "roads/west/upper-deck-inspection";
+        let mut member = status(team, "crew-oak", None, "member", "idle");
+        let plain = [section(vec![member.clone()], true)];
+        member.state = "blocked".into();
+        member.rule = Some("trust-dialog".into());
+        member.detail = Some(
+            "waiting at folder trust: delivery blocked because another inspection report is still waiting in the input box"
+                .into(),
+        );
+        let wrapped = [section(vec![member], true)];
+        let mut terminal = Terminal::new(TestBackend::new(60, 4)).unwrap();
+        let mut render = |sections: &[Section], width, height, selected, owner| {
+            terminal.backend_mut().resize(width, height);
+            let screen = paint(&mut terminal, |frame| {
+                draw_tree(
+                    frame,
+                    frame.area(),
+                    "Tree",
+                    sections,
+                    &entries(sections, true),
+                    &mut TableState::default().with_selected(selected),
+                    None,
+                    true,
+                    None,
+                    owner,
+                    UNIX_EPOCH,
+                );
+            });
+            let bottom = screen.lines().last().unwrap();
+            if let Some(byte) = bottom.find("row ") {
+                let x = Span::raw(&bottom[..byte]).width() as u16;
+                let cell = &terminal.backend().buffer()[(x, height - 1)];
+                assert_eq!(cell.fg, Color::Reset, "{screen}");
+                assert_eq!(cell.modifier, Modifier::empty(), "{screen}");
+            }
+            screen
+        };
+        let address = format!("{team}/crew-oak · row 2/2 ─╯");
+        for (sections, height) in [(&plain, 3), (&wrapped, 4)] {
+            let overflow = render(sections, 60, height, Some(1), true);
+            assert!(overflow.ends_with(&address), "{overflow}");
+        }
+        for no_cue in [
+            render(&plain, 60, 4, Some(1), true),
+            render(&plain, 60, 3, Some(1), false),
+            render(&plain, 60, 3, None, true),
+            render(&plain, 12, 3, Some(1), true),
+            render(&plain, 60, 2, Some(1), true),
+            render(&plain, 1, 1, Some(1), true),
+        ] {
+            assert!(!no_cue.contains("row "), "{no_cue}");
+        }
+        let shortened = render(&plain, 28, 3, Some(1), true);
+        assert!(
+            shortened.ends_with("crew-oak · row 2/2 ─╯") && shortened.contains('…'),
+            "{shortened}"
+        );
+        let count = render(&plain, 13, 3, Some(1), true);
+        assert!(count.ends_with("─ row 2/2 ─╯"), "{count}");
+        let header = render(&plain, 60, 3, Some(0), true);
+        assert!(header.ends_with("─ row 1/2 ─╯"), "{header}");
+        let folded = [section(
+            vec![
+                status(team, "crew-oak", None, "member", "idle"),
+                status(team, "scout", Some("crew-oak"), "member", "stopped"),
+            ],
+            false,
+        )];
+        let fold = render(&folded, 60, 3, Some(2), true);
+        assert!(
+            fold.contains("1 stopped") && fold.ends_with("─ row 3/3 ─╯"),
+            "{fold}"
+        );
+    }
+
+    #[test]
     fn tree_paging_keeps_a_wrapped_block_just_beyond_the_first_page_in_view() {
         use console::Movement::{HalfPage, Page};
 
@@ -2224,13 +2349,17 @@ mod fold_tests {
             "{first}"
         );
         let boundary = press(&mut terminal, Some(Page(1)));
-        assert!(boundary.contains("> East depot"), "{boundary}");
+        assert!(
+            boundary.contains("> East depot") && boundary.ends_with("─ row 6/15 ─╯"),
+            "{boundary}"
+        );
         let next = press(&mut terminal, Some(Page(1)));
         assert!(
             next.contains("East depot")
                 && next.contains("delivery blocked since")
                 && next.contains("previous request is still waiting")
-                && !next.contains("brg attach"),
+                && !next.contains("brg attach")
+                && next.ends_with("demo/worker-1 · row 9/15 ─╯"),
             "{next}"
         );
         let back = press(&mut terminal, Some(Page(-1)));
@@ -2240,7 +2369,10 @@ mod fold_tests {
                 .any(|line| line.starts_with("│> ") && line.contains("crew-oak"))
         };
         let half = press(&mut terminal, Some(HalfPage(1)));
-        assert!(crew_selected(&half), "{half}");
+        assert!(
+            crew_selected(&half) && half.ends_with("demo/crew-oak · row 7/15 ─╯"),
+            "{half}"
+        );
         let back = press(&mut terminal, Some(HalfPage(-1)));
         assert!(back.contains("> East depot"), "{back}");
 

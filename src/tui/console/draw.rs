@@ -823,9 +823,19 @@ mod tests {
             let mut console = Console::default();
             let clock = |seconds| format!("2026-01-01T12:00:{seconds}Z");
             for (seq, time, to, preview) in [
-                (1, owner_time, "external:owner", "Owner request"),
-                (2, member_time, "roads-west/owner", "Member update"),
-                (3, "02", "external:archive", "Archive copy"),
+                (
+                    1,
+                    owner_time,
+                    "external:owner",
+                    "Owner request for the survey",
+                ),
+                (
+                    2,
+                    member_time,
+                    "roads-west/owner",
+                    "Member update on the north pier",
+                ),
+                (3, "02", "external:archive", "Archive copy of the report"),
             ] {
                 console.activity.record(
                     "roads-west",
@@ -874,6 +884,12 @@ mod tests {
                         let cell = &buffer[(preview, y as u16)];
                         assert_eq!(cell.fg, Color::Reset, "{line}");
                         assert_eq!(cell.modifier, Modifier::empty(), "{line}");
+                        if width == 34 {
+                            let marker = &buffer[(width - 2, y as u16)];
+                            assert_eq!(marker.symbol(), "…", "{line}");
+                            assert_eq!(marker.fg, Color::Reset, "{line}");
+                            assert_eq!(marker.modifier, Modifier::empty(), "{line}");
+                        }
                     }
                 }
             }
@@ -927,7 +943,12 @@ mod tests {
                 for row in &rows[1..=2] {
                     assert!(row.starts_with('│') && row.ends_with('│'), "{screen}");
                 }
-                assert!(rows[1].contains("We") && rows[2].contains("Pi"), "{screen}");
+                let (west, pier) = if width == 6 {
+                    ("W…", "P…")
+                } else {
+                    ("We", "Pi")
+                };
+                assert!(rows[1].contains(west) && rows[2].contains(pier), "{screen}");
             }
             if width >= 16 {
                 for (row, child, preview) in [(rows[1], "oak", "West"), (rows[2], "fir", "Pier A")]
@@ -960,6 +981,58 @@ mod tests {
             }
             assert!(!rows[3].contains("橋"), "{screen}");
         }
+    }
+
+    #[test]
+    fn activity_marks_only_previews_cut_by_cells_or_the_byte_cap() {
+        let at = "2026-01-01T12:00:00Z";
+        let exact_limit = "橋".repeat(341) + "A";
+        let short_prefix = "Pier".to_owned() + &"\u{001b}".repeat(1017) + "e\u{301}";
+        let joined = "👩\u{200d}🔧";
+        for (width, body, expected) in [
+            (2, "Tie".to_owned(), ""),
+            (3, "Tie".to_owned(), "…"),
+            (3, "لا".to_owned(), "…"),
+            (3, "ｶﾞ".to_owned(), "…"),
+            // TestBackend stores a space in the second cell of each wide grapheme.
+            (5, "橋e\u{301}".to_owned(), "橋 e\u{301}"),
+            (5, "橋e\u{301}x".to_owned(), "橋 …"),
+            (5, "Ae\u{301}橋".to_owned(), "Ae\u{301}…"),
+            (5, format!("{joined}橋"), "👩\u{200d}🔧 …"),
+            (120, short_prefix.clone(), "Piere\u{301}"),
+            (120, short_prefix + "\u{301}", "Pier…"),
+            (5, "AB".to_owned() + &"橋".repeat(400), "AB…"),
+            (5, exact_limit.clone(), "橋 …"),
+        ] {
+            let mut console = Console::default();
+            console.activity.record(TEAM, &request(1, at, &body));
+            let mut terminal = Terminal::new(TestBackend::new(width, 4)).unwrap();
+            let text = paint(&mut terminal, |frame| {
+                console.draw_activity(frame, frame.area(), true);
+            });
+            let row = text.lines().nth(1).unwrap();
+            let content = row.strip_prefix('│').unwrap().strip_suffix('│').unwrap();
+            let preview = if width >= 120 {
+                content.split_once("→ owner  ").unwrap().1
+            } else {
+                content
+            };
+            assert_eq!(preview.trim_end(), expected, "{text}");
+            assert!(!text.chars().any(|c| c == '\u{001b}'), "{text}");
+        }
+        let mut console = Console::default();
+        console.activity.record(TEAM, &request(1, at, &exact_limit));
+        let mut terminal = Terminal::new(TestBackend::new(750, 4)).unwrap();
+        let text = paint(&mut terminal, |frame| {
+            console.draw_activity(frame, frame.area(), false);
+        });
+        let row = text
+            .lines()
+            .nth(1)
+            .unwrap()
+            .trim_end_matches('│')
+            .trim_end();
+        assert!(row.ends_with("橋 A") && !row.contains('…'), "{text}");
     }
 
     #[test]

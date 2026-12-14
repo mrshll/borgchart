@@ -4,6 +4,7 @@ use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::time::SystemTime;
 
+use ratatui::buffer::CellWidth;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
@@ -52,12 +53,20 @@ impl Activity {
             }
             self.rows.pop_first();
         }
-        let preview = safe_chars(prefix(&record.body))
+        let mut preview: String = safe_chars(prefix(&record.body))
             .map(|c| match c {
                 '\n' | '\u{2028}' | '\u{2029}' => ' ',
                 _ => c,
             })
             .collect();
+        if record.body.len() > PREVIEW_BYTES {
+            // The byte-safe prefix can still end partway through a grapheme.
+            let span = Span::raw(&preview);
+            if let Some(last) = span.styled_graphemes(Style::default()).last() {
+                preview.truncate(preview.len() - last.symbol.len());
+            }
+            preview.push('…');
+        }
         let (from_team, from) = endpoint(&record.from);
         let (to_team, to) = endpoint(&record.to);
         let to_owner = record.to == TO_OWNER;
@@ -160,8 +169,8 @@ impl Traffic {
             line.push_span(Span::raw(clipped(&self.team, (remaining - 1) / 2, 0)));
             line.push_span(Span::raw(" "));
         }
-        line.push_span(Span::raw(&self.preview));
-        // The unwrapped Paragraph clips the preview to the remaining cells.
+        let preview_width = width.saturating_sub(line.width());
+        line.push_span(Span::raw(label(&self.preview, preview_width)));
         line
     }
 
@@ -209,7 +218,7 @@ fn padded(mut text: String, width: usize) -> String {
 
 // Validated ASCII addresses can be measured and sliced without scanning the
 // part that will be elided. A recipient qualifier gives its suffix first claim.
-fn clipped(text: &str, width: usize, min_tail: usize) -> String {
+pub(super) fn clipped(text: &str, width: usize, min_tail: usize) -> String {
     if text.len() <= width {
         return text.to_owned();
     }
@@ -227,19 +236,21 @@ pub(super) fn label(name: &str, width: usize) -> String {
         return String::new();
     }
     let span = Span::raw(name);
-    if span.width() <= width {
-        return name.to_owned();
-    }
-    let mut left = width - 1;
+    let mut used = 0;
+    let mut before_ellipsis = 0;
     let mut short = String::new();
     for grapheme in span.styled_graphemes(Style::default()) {
-        let cells = Span::raw(grapheme.symbol).width();
-        if cells > left {
+        // Match Paragraph's cell widths, which can differ from the width of the span.
+        used += usize::from(grapheme.symbol.cell_width());
+        if used > width {
+            short.truncate(before_ellipsis);
+            short.push('…');
             break;
         }
         short.push_str(grapheme.symbol);
-        left -= cells;
+        if used < width {
+            before_ellipsis = short.len();
+        }
     }
-    short.push('…');
     short
 }

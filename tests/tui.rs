@@ -316,7 +316,7 @@ fn bare_status_i_shows_every_team_and_attaches_in_the_selected_one() {
     };
     write(
         "team/template.yaml",
-        "roles:\n  alpha: {prompt: alpha.md}\n",
+        "roles:\n  alpha: {prompt: alpha.md, start: false}\n",
     );
     write("team/alpha.md", "---\n---\nYou are alpha.\n");
     fs::create_dir_all(root.join("bin")).unwrap();
@@ -343,7 +343,12 @@ fn bare_status_i_shows_every_team_and_attaches_in_the_selected_one() {
     fs::write(
         &script,
         format!(
-            "#!/bin/sh\n{env_line}{brg} create {team} {work}/a >/dev/null || exit 9\n{brg} create {team} {work}/b >/dev/null || exit 9\nexec {brg} status -i\n",
+            "#!/bin/sh\n{env_line}\
+             {brg} create {team} {work}/a --name east >/dev/null || exit 9\n\
+             {brg} create team-east/alpha --name oak >/dev/null || exit 9\n\
+             {brg} create {team} {work}/b --name west >/dev/null || exit 9\n\
+             {brg} create team-west/alpha --name oak >/dev/null || exit 9\n\
+             exec {brg} status -i\n",
             team = root.join("team").display(),
             work = root.join("work").display(),
         ),
@@ -403,13 +408,29 @@ fn bare_status_i_shows_every_team_and_attaches_in_the_selected_one() {
     let s = screen();
     let at = |id: &String| s.find(&format!("{id}  folder ")).unwrap();
     let second = ids.iter().max_by_key(|id| at(id)).unwrap().clone();
+    let first = ids.iter().min_by_key(|id| at(id)).unwrap();
+    assert!(!s.contains(" · row "), "{s}");
 
     // Rows: first header, its alpha, second header, its alpha.
-    tmux(
-        &private,
-        &outer,
-        &["send-keys", "-t", "=o:", "j", "j", "j", "Enter"],
+    tmux(&private, &outer, &["resize-window", "-x", "100", "-y", "9"]);
+    wait(
+        "the first header shows its position",
+        || screen().contains(" row 1/4 "),
+        dump,
     );
+    tmux(&private, &outer, &["send-keys", "-t", "=o:", "j"]);
+    wait(
+        "the first selected alpha shows its team",
+        || screen().contains(&format!("{first}/alpha-oak · row 2/4")),
+        dump,
+    );
+    tmux(&private, &outer, &["send-keys", "-t", "=o:", "j", "j"]);
+    wait(
+        "the second selected alpha shows its own team",
+        || screen().contains(&format!("{second}/alpha-oak · row 4/4")),
+        dump,
+    );
+    tmux(&private, &outer, &["send-keys", "-t", "=o:", "Enter"]);
     wait(
         "attached to the second team's alpha",
         || attached().trim() == format!("brg-{second}"),
@@ -418,7 +439,7 @@ fn bare_status_i_shows_every_team_and_attaches_in_the_selected_one() {
     tmux(&private, &outer, &["send-keys", "-t", "=o:", "C-b", "d"]);
     wait(
         "back in the status screen",
-        || attached().trim().is_empty() && screen().contains("back from alpha"),
+        || attached().trim().is_empty() && screen().contains("back from alpha-oak"),
         dump,
     );
 

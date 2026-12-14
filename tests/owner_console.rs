@@ -445,7 +445,7 @@ fn outside_activity_shows_published_traffic_across_trees_without_exposing_it_els
         &west,
         "lead-owl",
         "external:traffic",
-        "West deck is ready",
+        "West deck is ready for the afternoon survey crew",
         &[],
     );
     let closed_first = roads.send(&closed, "lead-owl", "external:owner", "Closed survey", &[]);
@@ -495,7 +495,12 @@ fn outside_activity_shows_published_traffic_across_trees_without_exposing_it_els
     );
     let mut lines = activity.lines().skip(1);
     for (time, team, recipient, body) in [
-        ("02:00:02", &west, "traffic", "West deck is ready"),
+        (
+            "02:00:02",
+            &west,
+            "traffic",
+            "West deck is ready for the afternoon survey crew",
+        ),
         ("02:00:01", &east, "owner", "New east survey"),
         ("02:00:00", &east, "scout-fox", member_text),
         ("02:00:00", &east, "owner", "Old east survey"),
@@ -519,6 +524,15 @@ fn outside_activity_shows_published_traffic_across_trees_without_exposing_it_els
         "{wide}"
     );
     assert!(!wide.contains("Tree · roads-west"), "{wide}");
+    screen.call(&["resize-window", "-x", "60", "-y", "24"]);
+    let narrow = screen.wait_for("narrow Activity with west deck traffic", |text| {
+        text.lines().count() == 24 && text.contains("West deck")
+    });
+    let deck = narrow
+        .lines()
+        .find(|line| line.contains("West deck"))
+        .unwrap();
+    assert!(deck.ends_with("…│"), "{narrow}");
     screen.close();
     assert_eq!(roads.record(&east, &east_first)["acked"], true);
     for (tree, id) in [
@@ -546,20 +560,24 @@ fn outside_activity_shows_published_traffic_across_trees_without_exposing_it_els
             cmd
         },
     ] {
-        let screen = Screen::open(&roads.env, &command, "120", "36");
+        let screen = Screen::open(&roads.env, &command, "120", "7");
         let rendered = screen.wait("q quit");
         assert!(
-            !rendered.contains("Activity") && !rendered.contains(member_text),
+            !rendered.contains("Activity")
+                && !rendered.contains(member_text)
+                && !rendered.contains(" row "),
             "{rendered}"
         );
         screen.close();
     }
     let mut watch_command = roads.env.cmd(&["status", &east, "-w"]);
     watch_command.env("NO_COLOR", "");
-    let watch = Screen::open(&roads.env, &watch_command, "120", "36");
+    let watch = Screen::open(&roads.env, &watch_command, "120", "7");
     let watch_tree = watch.wait("▸tree");
     assert!(
-        !watch_tree.contains("Activity") && !watch_tree.contains(member_text),
+        !watch_tree.contains("Activity")
+            && !watch_tree.contains(member_text)
+            && !watch_tree.contains(" row "),
         "{watch_tree}"
     );
     watch.keys(&["Tab"]);
@@ -1234,6 +1252,15 @@ fn named_child_tree_keeps_its_descendants_and_attaches_with_the_cross_tree_inbox
             "{visible}"
         );
     }
+    screen.call(&["resize-window", "-x", "120", "-y", "8"]);
+    screen.keys(&["G"]);
+    let nested = screen.wait(&format!("{grandchild}/{nested_lead} · row "));
+    assert!(
+        !nested.contains(&format!("{child}/{grandchild}/")),
+        "{nested}"
+    );
+    screen.keys(&["g"]);
+    screen.wait(&format!("{child}/lead-fir · row 1/"));
     screen.keys(&["Enter"]);
     roads.env.wait_for("attachment to the named child", || {
         roads
@@ -1627,6 +1654,12 @@ fn tree_folding_keeps_the_selected_team_when_rows_above_it_disappear() {
     screen.keys(&["+"]);
     let expanded = screen.wait("parked-03");
     assert!(expanded.contains(&selected), "{expanded}");
+    let cue = expanded.lines().find(|row| row.starts_with('╰')).unwrap();
+    assert!(
+        cue.contains(&format!(" row {}/", distance + 1)),
+        "{expanded}"
+    );
+    assert!(!cue.contains(&west), "{expanded}");
     screen.close();
 }
 

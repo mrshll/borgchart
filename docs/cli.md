@@ -72,6 +72,10 @@ below the list at narrower widths.
 Press J and K to scroll long details down and up one line.
 In Tree, press - to fold quiet rows or + or = to show all rows. Enter
 expands a fold or attaches to a member. Detach with the tmux prefix, then d.
+When the Tree exceeds its pane, the bottom border shows the selected row's
+position among the current selectable rows, including headers and folds.
+For a member it also shows the full team path and member name, shortened or
+omitted on narrow screens.
 Press r in Tree or Needs you to reread local status. Keys stay active during
 the read. Repeated presses during a read queue one more pass. After four
 seconds without fresh local data, the header shows its age until a new pass
@@ -136,9 +140,10 @@ sender can shorten to `:name`. A shortened recipient team favors the end of
 its path. Long paths with similar endings can still look alike in narrow panes.
 Inside the panel borders, the route drops below 40 columns and the clock drops
 below 26. The sender's team and preview share the remaining space, with only
-the preview below four columns. A short terminal shows a cue in place of the
-Activity panel to leave room for Tree. Viewing Activity leaves message state
-untouched.
+the preview below four columns. A trailing `…` marks a preview cut by the
+available columns or the 1 KiB input cap. A short terminal shows a cue in
+place of the Activity panel to leave room for Tree. Viewing Activity leaves
+message state untouched.
 
 ## Runtime
 
