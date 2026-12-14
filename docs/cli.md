@@ -62,13 +62,14 @@ brg create <root>/dev --repo gadgets --branch fix-rounding
 
 ## Owner console keys
 
-Needs you, Tree and details use vim-style navigation. Press j/k or the arrow
-keys to move one item, row or line and g/G to go to the first or last. Page Up
-and Page Down move by a page in the lists, with overlap when space permits,
-and by half a page in details. In Needs you, headings and the blank line
-between visible item sections take up space in the page. Movement always
-selects a whole item.
-Ctrl-u and Ctrl-d move by half a page.
+Needs you and Tree use vim-style navigation. Press j/k or the arrow keys to
+move one item or row and g/G to go to the first or last. Page Up and Page
+Down move by a page with overlap when space permits. Ctrl-u and Ctrl-d move
+by half a page. In Needs you, headings and the blank line between visible item
+sections take up space in the list pane. Movement always selects a whole item.
+The selected item's details appear to the right at 120 columns or more and
+below the list at narrower widths.
+Press J and K to scroll long details down and up one line.
 In Tree, press - to fold quiet rows or + or = to show all rows. Enter
 expands a fold or attaches to a member. Detach with the tmux prefix, then d.
 Press r in Tree or Needs you to reread local status. Keys stay active during
@@ -96,11 +97,12 @@ the Reviews heading shows a notice that reviews may be missing. A transient
 read failure clears review rows until the next successful read. If `gh` is
 missing or signed out, the heading shows how to restore reviews. The heading
 with its notice stays visible when review rows are off screen or unavailable.
+That standalone heading has no item count.
 Reopen the console after installing or signing in to `gh`.
 
-In Needs you, Enter or Space shows the description and check state. Press o
-to open the pull request in a browser or y to copy its link from the list or
-details. Press m to see the repository, number, title, full head SHA,
+In Needs you, the selected review's details show its description and check
+state. Press o to open the pull request in a browser or y to copy its link.
+Press m to see the repository, number, title, full head SHA,
 checks and merge method. Once these fields fit on the screen, unmodified y
 rechecks the pull request and submits a merge for that exact head. Press n,
 Esc or q to cancel. Use GitHub to merge pull requests that require a merge

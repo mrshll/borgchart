@@ -301,15 +301,16 @@ enum Command {
         /// Needs you. The list shows blocked members, owner messages grouped
         /// by tree, then reviews. Items are newest first within each section.
         ///
-        /// In the outside console's Needs you, Tree and details, j/k or arrows
+        /// In the outside console's Needs you and Tree, j/k or arrows
         /// move and g/G go to the ends. Needs you moves by whole items.
-        /// Section headings and gaps take up space on a page.
-        /// Page Up/Down moves by a page in lists and half a page in details.
-        /// Ctrl-u/Ctrl-d always moves by half a page.
+        /// Section headings and gaps take up space in the list pane.
+        /// Page Up/Down moves by a page. Ctrl-u/Ctrl-d moves by half a page.
         /// In Tree, - folds quiet rows, + or = shows all, and Enter expands a
-        /// fold or attaches. In Needs you, Enter or Space shows details, y
-        /// copies via OSC 52, R replies, and t attaches to a blocked member.
-        /// In the list or details, e marks a message done by acknowledging it
+        /// fold or attaches. In Needs you, the selected item's details appear
+        /// to the right at 120 columns or more and below the list at narrower
+        /// widths. J/K scrolls the details one line. For the selected item,
+        /// y copies via OSC 52, R replies, and t attaches to a blocked member.
+        /// The e key marks a message done by acknowledging it
         /// and removes it from Needs you. On a GitHub review, o opens it in
         /// a browser and m opens the merge confirmation. There y requests a
         /// merge of the shown head, and n, Esc or q cancels. In Needs you and
@@ -317,7 +318,7 @@ enum Command {
         /// the data's age after four seconds without a fresh read. GitHub
         /// keeps its own refresh interval.
         /// Esc returns from Tree to the selected need.
-        /// Esc in the Needs list resets it. Esc or q backs out of details.
+        /// Esc in the Needs list selects the first need.
         /// Activity previews recent messages across trees when height allows,
         /// drawn from the last 64 message IDs per tree.
         /// q quits from the top level. Inside a team, j/k or arrows move,

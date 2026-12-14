@@ -191,20 +191,21 @@ Every item takes two lines and the selected item has a `>` marker. Message
 previews join lines with spaces and omit an initial `NEED:`. A pull request
 shows its repository and number above its title, and a blocked member shows
 its address above the prompt kind. `…+N` marks omitted wrapped lines. When
-some items are off screen, the bottom border shows the visible range and total.
+some items are off screen, the list pane's bottom border shows the visible range
+and total.
 Amber identifies reviews and red identifies blocked members.
-A named team limits only Tree. In Needs you, Enter or Space shows
-details for the selected need. Esc returns from Tree to the
-selected need and clears feedback. Esc or q returns from details, and Esc in
-the list selects the first need. From the list or details, e marks a message
-done by acknowledging it and removes it from Needs you. Press R to compose
-a reply to its author or t to attach to a blocked member. Enter sends a reply
-and Esc cancels it. Detach with the tmux prefix, then d. Press r to reread local
-status in the background from the list or details. GitHub keeps its own
-refresh interval.
+A named team limits only Tree. The selected need's full detail appears to
+the right of the list at 120 columns or more and below it at narrower widths.
+Press J or K to scroll long details down or up one line. Esc returns from
+Tree to the selected need and clears feedback. Esc in Needs you selects the
+first need. Press e to acknowledge the selected message and remove it from
+Needs you. Press R to compose a reply to its author or t to attach to a
+blocked member. Enter sends a reply and Esc cancels it. Detach with the tmux
+prefix, then d. Press r to reread local status in the background. GitHub keeps
+its own refresh interval.
 
-Use y to copy the full message text, attach command or pull request link
-from the list or details. The terminal must allow OSC 52 clipboard writes.
+Use y to copy the selected need's full message text, attach command or pull
+request link. The terminal must allow OSC 52 clipboard writes.
 This works over SSH. If running inside tmux, enable
 `set -s set-clipboard on` and use a terminal with OSC 52 support.
 
@@ -213,7 +214,7 @@ The root lead sends an owner request with
 to that message with `brg msg send external:owner done --reply-to <id>`.
 The reply relationship marks the request resolved, regardless of the reply
 body. Use `done` by convention. The outside console acknowledges the root
-lead's own request before acknowledging its resolution reply. Opening a
+lead's own request before acknowledging its resolution reply. Selecting a
 message leaves it unread.
 Inside a team, ask your parent if you need the root lead to reach the owner.
 

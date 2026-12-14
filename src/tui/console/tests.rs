@@ -59,7 +59,7 @@ fn refresh_removals_follow_surviving_neighbours_when_a_tree_moves() {
     let oldest = message("roads-east", 3, 10, "Inspect the east pier");
     let west = message("roads-west", 4, 30, "Survey the west pier");
     let north = message("roads-north", 5, 20, "Visit the north pier");
-    let size = (60, 24);
+    let size = (60, 30);
     apply_messages(
         &mut console,
         [newest, second, oldest.clone(), west.clone(), north.clone()],
@@ -121,7 +121,7 @@ fn flattened_need_labels_share_the_text_column_without_stripping_other_indentati
             .map(|(i, (body, _))| message("roads-east", i as u64 + 1, 59 - i as u64, body)),
     );
     console.key(KeyCode::Tab.into(), &mut String::new(), || {});
-    let frame = render(&mut console, (60, 24), "");
+    let frame = render(&mut console, (60, 40), "");
     let actual: Vec<_> = frame
         .lines()
         .skip_while(|row| !row.starts_with("│>"))
@@ -137,7 +137,7 @@ fn paging_through_repeated_headings_keeps_selection_visible_and_pages_reachable(
     const COUNT: usize = 9;
     let number =
         |row: &str| -> Option<usize> { row.split_once("Survey marker ")?.1.get(..2)?.parse().ok() };
-    for height in [8, 12, 13, 14] {
+    for height in [12, 20, 21, 24] {
         let mut console = Console::default();
         apply_messages(
             &mut console,
@@ -160,7 +160,15 @@ fn paging_through_repeated_headings_keeps_selection_visible_and_pages_reachable(
         ] {
             let mut selected = number(selected_row(&frame)).unwrap();
             assert_eq!(selected, start, "{frame}");
-            let mut visible: Vec<_> = frame.lines().filter_map(number).collect();
+            let list = |frame: &str| {
+                frame
+                    .lines()
+                    .skip(3)
+                    .take_while(|row| row.starts_with('│'))
+                    .filter_map(number)
+                    .collect::<Vec<_>>()
+            };
+            let mut visible = list(&frame);
             for _ in 0..COUNT {
                 if selected == end {
                     break;
@@ -168,18 +176,18 @@ fn paging_through_repeated_headings_keeps_selection_visible_and_pages_reachable(
                 console.key(key.into(), &mut notice, || {});
                 let next = render(&mut console, (60, height), "");
                 let target = number(selected_row(&next)).unwrap();
-                let next_visible: Vec<_> = next.lines().filter_map(number).collect();
+                let next_visible = list(&next);
                 assert!(
                     target.abs_diff(end) < selected.abs_diff(end),
                     "{frame}\n{next}"
                 );
-                if height == 8 {
+                if height == 12 {
                     assert_eq!(next_visible, [target], "{next}");
                     assert_eq!(target.abs_diff(selected), 1, "{frame}\n{next}");
                 } else {
                     assert!(
                         next_visible.iter().any(|i| visible.contains(i))
-                            || (height == 12
+                            || (height == 20
                                 && selected.abs_diff(target) == 1
                                 && selected.min(target) == 5),
                         "{frame}\n{next}"
@@ -212,6 +220,159 @@ fn show_confirmation(console: &mut Console, review: &Review) {
         drawn_at: None,
         stale: false,
     }));
+}
+
+fn first_detail_line<'a>(frame: &'a str, title: &str) -> &'a str {
+    frame
+        .lines()
+        .skip_while(|line| !line.starts_with(title))
+        .nth(1)
+        .unwrap()
+        .trim_matches('│')
+        .trim_end()
+}
+
+#[test]
+fn detail_scroll_survives_a_local_reorder_and_resets_for_a_replacement_at_the_same_index() {
+    let size = (60, 24);
+    let body = (0..20)
+        .map(|i| format!("Deck line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut console = Console::default();
+    let mut notice = String::new();
+    let original = message("roads-east", 1, 20, &body);
+    apply_messages(&mut console, [original.clone()]);
+    console.key(KeyCode::Tab.into(), &mut notice, || {});
+    let top = render(&mut console, size, "");
+    assert_eq!(
+        first_detail_line(&top, "╭ Message"),
+        "roads-east m1 · 2026-01-01T12:00:20Z"
+    );
+    assert!(top.contains("J/K:scroll"), "{top}");
+    for (key, modifiers, expected) in [
+        (
+            'J',
+            KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+            "roads-east m1 · 2026-01-01T12:00:20Z",
+        ),
+        ('J', KeyModifiers::SHIFT, "From roads-east/lead-owl"),
+        ('J', KeyModifiers::NONE, ""),
+        ('K', KeyModifiers::SHIFT, "From roads-east/lead-owl"),
+    ] {
+        console.key(
+            KeyEvent::new(KeyCode::Char(key), modifiers),
+            &mut notice,
+            || {},
+        );
+        let frame = render(&mut console, size, "");
+        assert_eq!(first_detail_line(&frame, "╭ Message"), expected, "{frame}");
+    }
+
+    let west = message("roads-west", 1, 25, "Open the west gate");
+    apply_messages(&mut console, [west, original]);
+    let reordered = render(&mut console, size, "");
+    assert!(
+        selected_row(&reordered).contains("Deck line 0"),
+        "{reordered}"
+    );
+    assert_eq!(
+        first_detail_line(&reordered, "╭ Message"),
+        "From roads-east/lead-owl"
+    );
+
+    apply_messages(
+        &mut console,
+        [
+            message("roads-west", 2, 25, "Close the west gate"),
+            message("roads-east", 2, 20, &body),
+        ],
+    );
+    let replacement = render(&mut console, size, "");
+    assert_eq!(
+        first_detail_line(&replacement, "╭ Message"),
+        "roads-east m2 · 2026-01-01T12:00:20Z",
+        "{replacement}"
+    );
+}
+
+#[test]
+fn detail_scroll_clamps_when_a_delayed_review_read_shortens_the_same_item() {
+    let mut console = Console::default();
+    let mut notice = String::new();
+    let mut original = review("roads/bridges", "Repair west pier");
+    original.body = "Work at the pier\n".repeat(20);
+    publish(&mut console, vec![original.clone()], false);
+    console.key(KeyCode::Tab.into(), &mut notice, || {});
+    let size = (60, 24);
+    render(&mut console, size, "");
+    for _ in 0..6 {
+        console.key(KeyCode::Char('J').into(), &mut notice, || {});
+    }
+    let scrolled = render(&mut console, size, "");
+    assert_eq!(
+        first_detail_line(&scrolled, "╭ Pull request"),
+        "Work at the pier"
+    );
+    let mut other = review("roads/tunnels", "Inspect east ramp");
+    other.since = original.since + Duration::from_secs(1);
+    publish(&mut console, vec![other.clone(), original.clone()], false);
+    let reordered = render(&mut console, size, "");
+    assert!(
+        selected_row(&reordered).contains("roads/bridges"),
+        "{reordered}"
+    );
+    assert_eq!(
+        first_detail_line(&reordered, "╭ Pull request"),
+        "Work at the pier"
+    );
+    original.body = "One\nTwo\nThree\nFour\nFive".into();
+    publish(&mut console, vec![other, original.clone()], false);
+    let clamped = render(&mut console, size, "");
+    assert_eq!(
+        first_detail_line(&clamped, "╭ Pull request"),
+        "Repair west pier"
+    );
+    assert!(
+        clamped.contains("│Five") && clamped.contains("J/K:scroll"),
+        "{clamped}"
+    );
+    original.body = "One".into();
+    publish(&mut console, vec![original], false);
+    let fits = render(&mut console, size, "");
+    assert_eq!(
+        first_detail_line(&fits, "╭ Pull request"),
+        "roads/bridges #42"
+    );
+    assert!(!fits.contains("J/K:scroll"), "{fits}");
+}
+
+#[test]
+fn tiny_needs_panes_keep_an_unrenderable_selection_inert() {
+    let mut console = Console::default();
+    let mut notice = String::new();
+    apply_messages(
+        &mut console,
+        [message("roads-east", 1, 20, "Inspect the bridge")],
+    );
+    console.key(KeyCode::Tab.into(), &mut notice, || {});
+    let visible = render(&mut console, (60, 24), "");
+    assert!(visible.contains("Inspect the bridge"), "{visible}");
+    for size in [(1, 1), (3, 8), (12, 24), (119, 10), (120, 7)] {
+        let frame = render(&mut console, size, "");
+        assert!(
+            !frame.contains("Inspect the bridge") && !frame.contains("e:done"),
+            "{frame}"
+        );
+        console.key(KeyCode::Char('e').into(), &mut notice, || {
+            panic!("hidden message acknowledged")
+        });
+    }
+    let visible_again = render(&mut console, (60, 24), "");
+    assert!(
+        selected_row(&visible_again).contains("Inspect the bridge"),
+        "{visible_again}"
+    );
 }
 
 #[test]

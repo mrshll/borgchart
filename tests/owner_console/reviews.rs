@@ -166,11 +166,11 @@ fn github_results_and_merge_update_needs_while_local_reads_fail() {
     screen.wait_for(
         "60×24 Needs list with the review and selected message",
         |text| {
-            needs_panel_fills_frame(text, 60, 24)
+            needs_list_bottom(text, 60, 24).is_some()
                 && needs_rows(text).any(|row| row.contains("Repair west pier"))
                 && needs_rows(text)
                     .any(|row| row.starts_with('>') && row.contains("Survey the pier?"))
-                && text.contains("enter:details")
+                && detail_rows(text, "Message").any(|row| row == "Survey the pier?")
         },
     );
     screen.keys(&["r", "r", "G", "m"]);
@@ -253,7 +253,7 @@ fn first_needs_visit_starts_at_the_top_after_reviews_and_local_updates_in_tree()
         tree_ready(1 + pulls.len() + 1);
 
         screen.keys(&[key]);
-        let first = screen.wait("enter:details");
+        let first = screen.wait("e:done");
         let first_need = needs_rows(&first).nth(1);
         assert!(
             first_need.is_some_and(|row| row.starts_with('>') && row.contains("Check the deck?")),
@@ -272,13 +272,12 @@ fn first_needs_visit_starts_at_the_top_after_reviews_and_local_updates_in_tree()
         screen.keys(&["r"]);
         tree_ready(1 + pulls.len() + 2);
         screen.keys(&[key]);
-        let resumed = screen.wait("enter:details");
-        assert!(selected_second(&resumed), "{resumed}");
-        assert!(
-            needs_rows(&resumed)
-                .nth(1)
-                .is_some_and(|row| row.contains("Check the ramp?")),
-            "{resumed}"
+        screen.wait_for(
+            "selection and details after returning to Needs you",
+            |text| {
+                selected_second(text)
+                    && detail_rows(text, "Pull request").any(|row| row == "roads/span-01 #42")
+            },
         );
         screen.close();
     }
@@ -294,7 +293,23 @@ fn reviews_open_the_selected_repository_and_show_the_full_confirmation_at_both_s
     gh.search(&[bridges, tunnels]);
     let screen = Screen::open(&env, &gh.command(&["status", "-i"]), "120", "36");
     screen.show_needs();
-    let wide = screen.wait("needs you 2");
+    let bridges_ready = |text: &str, width, height| {
+        needs_list_bottom(text, width, height).is_some()
+            && needs_rows(text).any(|row| row.starts_with('>') && row.contains("roads/bridges #42"))
+            && detail_rows(text, "Pull request").next() == Some("roads/bridges #42")
+            && detail_rows(text, "Pull request").any(|row| row == "A new deck inspection.")
+            && text
+                .lines()
+                .nth(height - 2)
+                .is_some_and(|row| row.starts_with("o:open"))
+            && text
+                .lines()
+                .last()
+                .is_some_and(|row| row.ends_with("q:quit"))
+    };
+    let wide = screen.wait_for("wide Needs with the selected bridges review", |text| {
+        bridges_ready(text, 120, 36)
+    });
     assert_eq!(
         wide,
         include_str!("../fixtures/status/review-list-120x36.txt")
@@ -328,10 +343,17 @@ fn reviews_open_the_selected_repository_and_show_the_full_confirmation_at_both_s
     });
     assert_eq!(gh.calls("reads"), "search\n");
     screen.call(&["set-buffer", "clipboard sentinel"]);
-    screen.keys(&["j", "Space"]);
-    let detail = screen.wait("A new deck inspection.");
+    screen.keys(&["j"]);
+    let tunnels_selected = |text: &str| {
+        needs_rows(text).any(|row| row.starts_with('>') && row.contains("roads/tunnels #42"))
+            && detail_rows(text, "Pull request").next() == Some("roads/tunnels #42")
+    };
+    let detail = screen.wait_for("selected tunnels review with its body", |text| {
+        tunnels_selected(text)
+            && detail_rows(text, "Pull request").any(|row| row == "A new deck inspection.")
+    });
     assert!(
-        detail.contains("roads/tunnels #42") && detail.contains("No checks"),
+        detail_rows(&detail, "Pull request").any(|row| row == "No checks"),
         "{detail}"
     );
     assert!(
@@ -340,8 +362,6 @@ fn reviews_open_the_selected_repository_and_show_the_full_confirmation_at_both_s
     );
     assert_eq!(screen.call(&["show-buffer"]), "clipboard sentinel");
     open_and_yank("roads/tunnels");
-    screen.keys(&["q"]);
-    screen.wait("enter:details");
     screen.keys(&["k", "m"]);
     let wide_confirm = screen.wait("y:merge");
     assert_eq!(
@@ -361,13 +381,16 @@ fn reviews_open_the_selected_repository_and_show_the_full_confirmation_at_both_s
     screen.keys(&["q"]);
     screen.wait("Merge cancelled");
     screen.keys(&["Escape"]);
+    let narrow = screen.wait_for("narrow Needs with the selected bridges review", |text| {
+        bridges_ready(text, 60, 24)
+    });
     assert_eq!(
-        screen.wait("tab/shift-tab:switch"),
+        narrow,
         include_str!("../fixtures/status/review-list-60x24.txt")
     );
     open_and_yank("roads/bridges");
-    screen.keys(&["Down", "Enter"]);
-    screen.wait("roads/tunnels #42");
+    screen.keys(&["Down"]);
+    screen.wait_for("selected tunnels review", tunnels_selected);
     open_and_yank("roads/tunnels");
     screen.keys(&["Escape"]);
     assert_eq!(
@@ -582,17 +605,7 @@ fn missing_auth_and_failed_search_leave_tree_usable() {
 }
 
 #[test]
-fn paging_needs_uses_visible_rows_and_detail_scroll_clamps_after_resize() {
-    fn detail_rows(screen: &str) -> Vec<&str> {
-        screen
-            .lines()
-            .skip_while(|line| !line.starts_with("╭ > Pull request"))
-            .skip(1)
-            .take_while(|line| line.starts_with('│'))
-            .filter_map(|line| line.split('│').nth(1).map(str::trim))
-            .collect()
-    }
-
+fn paging_uses_the_list_pane_and_review_scroll_clamps_across_resizes() {
     let env = Env::new();
     let gh = Reviews::install(&env);
     let mut pulls: Vec<_> = (0..20)
@@ -609,7 +622,7 @@ fn paging_needs_uses_visible_rows_and_detail_scroll_clamps_after_resize() {
     for review in &mut pulls {
         review["timelineItems"] = timeline.clone();
     }
-    let body: Vec<_> = (0..60)
+    let body: Vec<_> = (0..32)
         .map(|line| format!("Deck inspection line {line:02}"))
         .collect();
     pulls[19]["body"] = body.join("\n").into();
@@ -626,17 +639,18 @@ fn paging_needs_uses_visible_rows_and_detail_scroll_clamps_after_resize() {
         let selected = |i: usize| {
             let repo = format!("roads/span-{i:02}");
             screen.wait_for(&repo, |text| {
-                text.lines()
-                    .any(|line| line.starts_with("│>") && line.contains(&repo))
+                needs_rows(text).any(|row| row.starts_with('>') && row.contains(&repo))
             })
         };
-        // The Reviews heading and its notice share one of the eighteen lines.
-        let page = 8;
+        // The Reviews heading and its notice share one row in either layout.
+        let page = if width == "120" { 8 } else { 3 };
         screen.keys(&["PageDown"]);
         selected(page - 1);
         screen.keys(&["C-d"]);
-        selected(10);
-        screen.keys(&["g", "PageDown"]);
+        selected(if width == "120" { 10 } else { 3 });
+        screen.keys(&["g"]);
+        selected(0);
+        screen.keys(&["PageDown"]);
         selected(page - 1);
         screen.keys(&["PageUp"]);
         selected(0);
@@ -645,21 +659,27 @@ fn paging_needs_uses_visible_rows_and_detail_scroll_clamps_after_resize() {
         assert_eq!(text.matches("reviews may be missing").count(), 1, "{text}");
         screen.keys(&["Escape"]);
         selected(0);
-        screen.keys(&["G", "Space"]);
+        screen.keys(&["G"]);
         let first_line = |expected: &str| {
             screen.wait_for(expected, |text| {
-                detail_rows(text).first() == Some(&expected)
+                detail_rows(text, "Pull request").next() == Some(expected)
+                    && text.contains("o:open")
             })
         };
-        let top = first_line("roads/span-19 #42");
-        let top_rows = detail_rows(&top);
+        let top = screen.wait_for("top of the scrolling review", |text| {
+            text.contains("J/K:scroll")
+                && detail_rows(text, "Pull request").next() == Some("roads/span-19 #42")
+                && detail_rows(text, "Pull request").any(|row| row == body[0])
+        });
+        let top_rows: Vec<_> = detail_rows(&top, "Pull request").collect();
         let header_rows = top_rows.iter().position(|row| *row == body[0]).unwrap();
         assert!(
             top_rows[..header_rows].contains(&"Inspect span 19"),
             "{top}"
         );
         let last_line = body.last().unwrap();
-        let end_offset = |text: &str| header_rows + body.len() - detail_rows(text).len();
+        let end_offset =
+            |text: &str| header_rows + body.len() - detail_rows(text, "Pull request").count();
         let first_at = |offset: usize| {
             if offset < header_rows {
                 top_rows[offset]
@@ -667,36 +687,62 @@ fn paging_needs_uses_visible_rows_and_detail_scroll_clamps_after_resize() {
                 &body[offset - header_rows]
             }
         };
-        screen.keys(&["C-d"]);
-        first_line(first_at(top_rows.len() / 2));
-        screen.keys(&["G"]);
-        screen.wait(last_line);
+        let scroll_to = |key, offset| {
+            screen.keys(&[key]);
+            first_line(first_at(offset))
+        };
+        scroll_to("K", 0);
+        scroll_to("J", 1);
+        scroll_to("K", 0);
+        let initial_end = end_offset(&top);
+        for offset in 1..=initial_end {
+            scroll_to("J", offset);
+        }
         screen.call(&["resize-window", "-x", "60", "-y", "18"]);
-        let narrow = screen.wait_for("narrow review detail after resize", |text| {
-            text.lines().count() == 18 && !detail_rows(text).is_empty()
+        let narrow = screen.wait_for("narrow detail redrawn in the lower pane", |text| {
+            text.lines()
+                .nth(9)
+                .is_some_and(|row| row.starts_with("╭ Pull request"))
+                && detail_rows(text, "Pull request").count() == 5
+                && text
+                    .lines()
+                    .nth(17)
+                    .is_some_and(|row| row.contains("q:quit"))
         });
         let narrow_end = end_offset(&narrow);
-        screen.keys(&["G", "Down"]);
-        first_line(first_at(narrow_end));
-        screen.keys(&["Up"]);
-        first_line(first_at(narrow_end - 1));
+        assert_eq!(
+            detail_rows(&narrow, "Pull request").next(),
+            Some(first_at(initial_end)),
+            "{narrow}"
+        );
+        for offset in initial_end + 1..=narrow_end {
+            scroll_to("J", offset);
+        }
+        scroll_to("K", narrow_end - 1);
         screen.call(&["resize-window", "-x", "120", "-y", "36"]);
         let wide = screen.wait_for("wide detail clamped to its end", |text| {
-            text.lines().count() == 36 && detail_rows(text).last() == Some(&last_line.as_str())
+            text.lines().count() == 36
+                && text
+                    .lines()
+                    .nth(2)
+                    .is_some_and(|row| row.contains("╮╭ Pull request"))
+                && detail_rows(text, "Pull request").count() == 30
+                && detail_rows(text, "Pull request").last() == Some(last_line.as_str())
         });
         let wide_end = end_offset(&wide);
         first_line(first_at(wide_end));
-        screen.keys(&["Down"]);
-        first_line(first_at(wide_end));
-        screen.keys(&["PageUp"]);
-        first_line(first_at(wide_end - detail_rows(&wide).len() / 2));
-        screen.keys(&["g"]);
+        scroll_to("J", wide_end);
+        for offset in (0..wide_end).rev() {
+            scroll_to("K", offset);
+        }
+        scroll_to("K", 0);
+        screen.keys(&["k"]);
+        first_line("roads/span-18 #42");
+        screen.keys(&["j"]);
         first_line("roads/span-19 #42");
-        screen.keys(&["q"]);
-        selected(19);
         screen.keys(&["Tab"]);
         assert!(screen.wait("prefix+d:detach").contains("q:quit"));
-        screen.keys(&["g", "G", "PageDown", "C-u", "Enter", "BTab"]);
+        screen.keys(&["g", "G", "PageDown", "C-u", "BTab"]);
         selected(19);
         screen.call(&["set-option", "-s", "set-clipboard", "on"]);
         screen.call(&["set-buffer", "clipboard sentinel"]);
@@ -704,7 +750,7 @@ fn paging_needs_uses_visible_rows_and_detail_scroll_clamps_after_resize() {
         screen.wait_for("Needs has no room for a row", |text| {
             text.contains("[Needs you]") && !text.contains("roads/span-")
         });
-        screen.keys(&["g", "y", "Tab"]);
+        screen.keys(&["g", "y", "o", "m", "Tab"]);
         screen.wait("[Tree]");
         assert_eq!(screen.call(&["show-buffer"]), "clipboard sentinel");
         screen.keys(&["BTab"]);
@@ -713,6 +759,7 @@ fn paging_needs_uses_visible_rows_and_detail_scroll_clamps_after_resize() {
         selected(19);
         screen.close();
     }
+    assert!(gh.calls("actions").is_empty());
 }
 
 #[test]
@@ -730,7 +777,7 @@ fn a_review_notice_follows_the_heading_while_paging_one_item_at_a_time() {
         let id = roads.send(&east, "lead-owl", "external:owner", &body, &[]);
         roads.set_message_time(&east, &id, &format!("2026-06-01T00:00:{:02}Z", 59 - i));
     }
-    let screen = Screen::open(env, &gh.command(&["status", "-i"]), "60", "9");
+    let screen = Screen::open(env, &gh.command(&["status", "-i"]), "60", "14");
     screen.show_needs();
     screen.wait("reviews may be missing");
 
@@ -741,15 +788,21 @@ fn a_review_notice_follows_the_heading_while_paging_one_item_at_a_time() {
         } else {
             format!("Span {i:02}")
         };
-        let frame = screen.wait_for(&format!("{span} selected"), |text| {
-            needs_rows(text).any(|row| row.starts_with('>') && row.contains(&span))
-        });
-        let rows: Vec<_> = needs_rows(&frame).collect();
+        let range = format!(" {}–{} of 4 ", i + 1, i + 1);
         let heading = if review_visible {
             "Reviews · 1 · "
         } else {
             "Reviews · GitHub"
         };
+        let frame = screen.wait_for(
+            &format!("{span} selected on a complete list page"),
+            |text| {
+                needs_list_bottom(text, 60, 14).is_some_and(|row| row.contains(&range))
+                    && needs_rows(text).any(|row| row.starts_with('>') && row.contains(&span))
+                    && needs_rows(text).any(|row| row.trim_start().starts_with(heading))
+            },
+        );
+        let rows: Vec<_> = needs_rows(&frame).collect();
         let line = rows
             .iter()
             .find(|row| row.trim_start().starts_with(heading));
@@ -781,6 +834,21 @@ fn a_review_notice_follows_the_heading_while_paging_one_item_at_a_time() {
     ] {
         screen.keys(&[key]);
         assert_visible(expected);
+    }
+    for width in [64, 44] {
+        screen.call(&["resize-window", "-x", &width.to_string(), "-y", "10"]);
+        let frame = screen.wait_for("standalone review warning with hidden items", |text| {
+            needs_list_bottom(text, width, 10).is_some_and(|row| row.contains("0 of 4"))
+                && needs_rows(text).any(|row| row.contains("reviews may be missing"))
+                && !text.contains("e:done")
+        });
+        let row = needs_rows(&frame).next().unwrap();
+        assert!(row.trim_start().starts_with("Reviews · GitHub"), "{frame}");
+        assert_eq!(row.contains("Enlarge terminal"), width == 64, "{frame}");
+        assert!(
+            !frame.contains("╭ Message") && !frame.contains("╭ Pull request"),
+            "{frame}"
+        );
     }
     screen.close();
 }
@@ -902,7 +970,6 @@ fn opening_a_review_returns_promptly_and_leaves_the_browser_running() {
         let screen = Screen::open(&env, &gh.command(&["status", "-i"]), "120", "36");
         screen.show_needs();
         screen.wait("Repair west pier");
-        screen.keys(&["Enter"]);
         screen.wait("A new deck inspection.");
         let started = std::time::Instant::now();
         screen.keys(&["o"]);
@@ -932,7 +999,6 @@ fn browser_launcher_errors_are_safe_and_a_timed_out_launcher_is_reaped() {
     screen.show_needs();
     screen.wait("Repair west pier");
     screen.call(&["set-option", "-s", "set-clipboard", "on"]);
-    screen.keys(&["Enter"]);
     screen.wait("A new deck inspection.");
 
     env.write("home/reviews/browse-mode", "error\n");
@@ -959,8 +1025,6 @@ fn browser_launcher_errors_are_safe_and_a_timed_out_launcher_is_reaped() {
     );
     fs::remove_file(env.path("home/reviews/browser")).unwrap();
     eprintln!("stalled launcher reaped after {:?}", start.elapsed());
-    screen.keys(&["q"]);
-    screen.wait("enter:details");
     screen.close();
 }
 
