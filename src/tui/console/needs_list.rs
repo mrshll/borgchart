@@ -154,7 +154,7 @@ impl Viewport {
 }
 
 impl Console {
-    pub(super) fn draw_needs(&mut self, frame: &mut Frame, area: Rect, colour: bool) {
+    pub(super) fn draw_needs(&mut self, frame: &mut Frame, area: Rect, colour: bool, stale: bool) {
         let mut block = panel("Needs you", true, colour);
         let inner = block.inner(area);
         let panel_width = usize::from(inner.width);
@@ -187,7 +187,16 @@ impl Console {
         let hidden_items = visible.is_empty() && !items.is_empty();
         let mut y = inner.y;
         if items.is_empty() && (inner.height > 1 || notice_only.is_none()) {
-            frame.render_widget(Paragraph::new(" Nothing needs you"), inner);
+            let empty = if stale
+                || notice.is_some()
+                || self.reviews.checking()
+                || !self.needs.unavailable.is_empty()
+            {
+                " No items found"
+            } else {
+                " Nothing needs you"
+            };
+            frame.render_widget(Paragraph::new(empty), inner);
             y += 1;
         }
         let mut start = 0;
@@ -298,13 +307,25 @@ fn heading(
     let Some(notice) = notice else {
         return Line::from(title);
     };
-    let notice = if title.width() + 3 + Span::raw(notice).width() <= width {
+    let remaining = width.saturating_sub(title.width() + 3);
+    if remaining == 0 {
+        return Line::from(title);
+    }
+    let notice = if Span::raw(notice).width() <= remaining {
         notice
     } else {
-        // The heading already names the subject. Keep room for the reason.
-        notice.strip_prefix("GitHub reviews ").unwrap_or(notice)
+        // The heading already names the subject. Keep room for the advice.
+        let brief = notice.strip_prefix("GitHub reviews ").unwrap_or(notice);
+        if Span::raw(brief).width() > remaining {
+            brief.strip_prefix("unavailable. ").unwrap_or(brief)
+        } else {
+            brief
+        }
     };
-    Line::from(vec![title, Span::raw(format!(" · {notice}"))])
+    Line::from(vec![
+        title,
+        Span::raw(format!(" · {}", label(notice, remaining))),
+    ])
 }
 
 fn preview(need: &Need, width: usize) -> [String; 2] {

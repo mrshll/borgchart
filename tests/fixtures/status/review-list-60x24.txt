@@ -1,5 +1,5 @@
-borgchart    needs you 2  nothing running
-Tree │ [Needs you]
+borgchart    nothing running
+Tree │ [Needs you 2]
 ╭ > Needs you ─────────────────────────────────────────────╮
 │ Reviews · 2                                              │
 │> 46m  roads/bridges #42                                  │

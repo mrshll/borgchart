@@ -1,5 +1,5 @@
-borgchart    needs you 2  nothing running
-Tree │ [Needs you]
+borgchart    nothing running
+Tree │ [Needs you 2]
 ╭ > Merge pull request? ───────────────────────────────────────────────────────────────────────────────────────────────╮
 │roads/bridges #42                                                                                                     │
 │Title: Repair west pier                                                                                               │

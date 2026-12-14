@@ -12,7 +12,7 @@ use crate::runtime;
 use crate::tree::Tone;
 
 use super::{Confirmation, Console, Modal, Need, Pane};
-use crate::tui::{safe_chars, summary_line, tone_style};
+use crate::tui::{activity::label, safe_chars, summary_line, tone_style};
 
 const PAGE_KEYS: &str = "g/G  pgup/dn  ^u/^d";
 const PANE_KEYS: &str = "tab/shift-tab:switch  q:quit";
@@ -36,11 +36,12 @@ impl Console {
             Constraint::Length(2),
         ])
         .areas(area);
+        let stale_age = self.stale_age(Instant::now());
         match (&mut self.modal, self.focus) {
             (Some(modal), _) => draw_modal(frame, body, modal, colour),
             (None, Pane::Needs) => {
                 let [list, detail] = needs_panes(body);
-                self.draw_needs(frame, list, colour);
+                self.draw_needs(frame, list, colour, stale_age.is_some());
                 self.draw_detail(frame, detail, colour);
             }
             (None, Pane::Tree) => {
@@ -77,32 +78,17 @@ impl Console {
                 span.content = format!("! {count} {label}").into();
             }
         }
-        summary.spans.insert(
-            2,
-            Span::raw(format!("needs you {}  ", self.needs.items.len())),
-        );
-        if let Some(age) = self.stale_age(Instant::now()) {
+        if let Some(age) = stale_age {
             summary.spans.insert(
-                3,
+                2,
                 Span::styled(
                     format!("data {age}s old  "),
                     tone_style(Tone::Faded, colour),
                 ),
             );
         }
-        let tabs = match self.focus {
-            Pane::Tree => "[Tree] │ Needs you",
-            Pane::Needs => "Tree │ [Needs you]",
-        };
-        let hint = if self.needs.unavailable.is_empty() {
-            tabs.to_owned()
-        } else {
-            format!(
-                "{tabs}  ·  Inbox unavailable: {}",
-                self.needs.unavailable.join(", ")
-            )
-        };
-        frame.render_widget(Paragraph::new(vec![summary, Line::raw(hint)]), band);
+        let tabs = self.summary_tabs(usize::from(band.width));
+        frame.render_widget(Paragraph::new(vec![summary, tabs]), band);
 
         let movement = || {
             let full = format!("j/k:move  {PAGE_KEYS}  {PANE_KEYS}");
@@ -160,6 +146,53 @@ impl Console {
             Paragraph::new(vec![Line::raw(keys), Line::raw(second)]),
             footer,
         );
+    }
+
+    fn summary_tabs(&self, width: usize) -> Line<'static> {
+        let (prefix, compact_prefix, close) = match self.focus {
+            Pane::Tree => ("[Tree] │ Needs you ", "[Tree] Needs you ", ""),
+            Pane::Needs => ("Tree │ [Needs you ", "Tree [Needs you ", "]"),
+        };
+        let bold = Style::default().add_modifier(Modifier::BOLD);
+        let count = self.needs.items.len();
+        let count_style = if count > 0 { bold } else { Style::default() };
+        let mut tabs = Line::from(vec![
+            Span::raw(prefix),
+            Span::styled(count.to_string(), count_style),
+            Span::raw(close),
+        ]);
+        let inbox_partial = !self.needs.unavailable.is_empty();
+        let (warning, compact) = match (
+            self.reviews.checking(),
+            self.reviews.notice.is_some(),
+            inbox_partial,
+        ) {
+            (true, _, true) => ("  checking reviews  inbox partial", " partial"),
+            (true, _, false) => ("  checking reviews", " checking"),
+            (_, true, true) => ("  reviews partial  inbox partial", " partial"),
+            (_, true, false) => ("  reviews partial", " partial"),
+            (_, false, true) => ("  inbox partial", " partial"),
+            _ => return tabs,
+        };
+        let remaining = width.saturating_sub(tabs.width());
+        if remaining >= warning.len() {
+            tabs.spans.push(Span::styled(warning, bold));
+            let name_width = remaining - warning.len();
+            if inbox_partial && name_width > 2 {
+                let names = safe(&self.needs.unavailable.join(", "))
+                    .replace(['\n', '\u{2028}', '\u{2029}'], " ");
+                tabs.spans.push(Span::styled(": ", bold));
+                tabs.spans.push(Span::raw(label(&names, name_width - 2)));
+            }
+        } else {
+            if tabs.width() + compact.len() > width && tabs.width() + compact.len() - 2 <= width {
+                tabs.spans[0] = Span::raw(compact_prefix);
+            }
+            if tabs.width() + compact.len() <= width {
+                tabs.spans.push(Span::styled(compact, bold));
+            }
+        }
+        tabs
     }
 
     fn draw_activity(&self, frame: &mut Frame, area: Rect, colour: bool) {
@@ -394,7 +427,7 @@ mod tests {
     use crate::graph::layout::tests::row;
     use crate::state::StateDir;
     use crate::tui::needs::{Blocked, Message};
-    use crate::tui::reviews::tests::review;
+    use crate::tui::reviews::tests::{complete_read, review};
     use crate::tui::{Section, TableState, draw_tree, fold_tests::paint};
     use crossterm::event::KeyCode;
 
@@ -489,7 +522,8 @@ mod tests {
         bridge.target.number = 1234;
         bridge.since = now - Duration::from_secs(600);
         console.needs.sort_local();
-        console.needs.replace_reviews(&[bridge]);
+        complete_read(&mut console.reviews, vec![bridge], false);
+        console.refresh_reviews();
         console.refreshed = now;
         (console, section)
     }
@@ -597,7 +631,7 @@ mod tests {
             pull
         };
         console.needs.sort_local();
-        console.needs.replace_reviews(&[
+        let reviews = vec![
             pull(
                 305,
                 43,
@@ -608,7 +642,9 @@ mod tests {
                 2,
                 "December update: new subsets and the extended archive",
             ),
-        ]);
+        ];
+        complete_read(&mut console.reviews, reviews, false);
+        console.refresh_reviews();
         console.key(KeyCode::Tab.into(), &mut String::new(), || {});
         console
     }
@@ -770,10 +806,17 @@ mod tests {
                     assert_eq!(cell.fg, fg, "{heading}: {text}");
                     assert_eq!(cell.modifier, Modifier::BOLD, "{heading}: {text}");
                 }
-                let summary = text.lines().next().unwrap();
-                let count = summary.find("needs you").unwrap() as u16;
-                assert_eq!(buffer[(count, 0)].fg, Color::Reset, "{text}");
-                assert_eq!(buffer[(count, 0)].modifier, Modifier::empty(), "{text}");
+                let tabs = text.lines().nth(1).unwrap();
+                for (label, modifier) in [
+                    ("Needs you ", Modifier::empty()),
+                    ("3]", Modifier::BOLD),
+                    ("reviews partial", Modifier::BOLD),
+                ] {
+                    let prefix = &tabs[..tabs.find(label).unwrap()];
+                    let cell = &buffer[(Span::raw(prefix).width() as u16, 1)];
+                    assert_eq!(cell.fg, Color::Reset, "{text}");
+                    assert_eq!(cell.modifier, modifier, "{text}");
+                }
                 let review = text
                     .lines()
                     .filter_map(|line| line.split('│').nth(1))

@@ -85,6 +85,13 @@ Esc returns from Tree to the selected need and clears feedback. Esc in
 the Needs you list selects the first need.
 Press q to quit from the top level or Ctrl-C to quit from any view.
 
+The Needs you tab on both views counts known actionable items. Its count is
+qualified with `checking reviews` until the first review search finishes,
+`reviews partial` when reviews may be missing, and `inbox partial` when an
+inbox could not be read. The affected tree names are shown when space allows.
+An empty list says “No items found” while a source is stale, partial or still
+loading. “Nothing needs you” means all sources are fresh and complete.
+
 ## Owner console reviews
 
 Needs you includes open, non-draft pull requests directly requesting the

@@ -329,7 +329,7 @@ fn populated_frame(frame: &str, pending: usize, fresh: bool) -> bool {
         frame.contains(&format!("{pending} unacked"))
     };
     count_visible
-        && frame.contains("needs you 0")
+        && frame.contains("Needs you 0")
         && frame.contains(BODY)
         && frame.contains(SENT_BODY) == fresh
 }

@@ -42,6 +42,24 @@ pub(in crate::tui) fn complete_read(inbox: &mut Inbox, items: Vec<Review>, limit
     );
 }
 
+pub(in crate::tui) fn hold_empty_read(inbox: &mut Inbox) -> impl FnOnce() + use<> {
+    let pending = begin_read(inbox);
+    move || {
+        assert!(
+            pending
+                .send(Ok(github::Page {
+                    items: Vec::new(),
+                    limited: false,
+                }))
+                .is_ok()
+        );
+    }
+}
+
+pub(in crate::tui) fn disconnect_read(inbox: &mut Inbox) {
+    drop(begin_read(inbox));
+}
+
 #[test]
 fn a_read_started_before_merge_cannot_restore_the_merged_review() {
     let original = review("roads/bridges", "Repair west pier");

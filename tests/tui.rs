@@ -388,7 +388,7 @@ fn bare_status_i_shows_every_team_and_attaches_in_the_selected_one() {
     let ids = instances();
     wait(
         "owner status defaults to Tree",
-        || screen().contains("> Tree") && screen().contains("needs you 0"),
+        || screen().contains("> Tree") && screen().contains("Needs you 0"),
         dump,
     );
     // Each team's header line, then its tree with alpha idle.

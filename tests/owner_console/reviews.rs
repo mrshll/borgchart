@@ -124,6 +124,33 @@ fn passing() -> Value {
 }
 
 #[test]
+fn an_empty_console_waits_for_the_first_review_result_before_giving_the_all_clear() {
+    let env = Env::new();
+    let gh = Reviews::install(&env);
+    gh.search(&[]);
+    env.write("home/reviews/search-mode", "hold\n");
+    let screen = Screen::open(&env, &gh.command(&["status", "-i"]), "60", "24");
+    env.wait_for("the first search to start", || {
+        gh.calls("reads") == "search\n"
+    });
+    let tree = screen.wait("> Tree");
+    screen.show_needs();
+    let pending = screen.wait("> Needs you");
+    env.write("home/reviews/search-release", "");
+    let complete = screen.wait("Nothing needs you");
+    screen.close();
+
+    assert!(tree.contains("Needs you 0  checking reviews"), "{tree}");
+    assert!(
+        pending.contains("[Needs you 0]  checking reviews")
+            && pending.contains("No items found")
+            && !pending.contains("Nothing needs you"),
+        "{pending}"
+    );
+    assert!(!complete.contains("checking reviews"), "{complete}");
+}
+
+#[test]
 fn github_results_and_merge_update_needs_while_local_reads_fail() {
     let roads = Roads::new();
     let env = &roads.env;
@@ -137,7 +164,7 @@ fn github_results_and_merge_update_needs_while_local_reads_fail() {
     env.write("home/reviews/search-mode", "hold\n");
     let (gate, screen) = ReadGate::with_command(env, gh.command(&["status", "-i"]));
     screen.show_needs();
-    screen.wait("needs you 1");
+    screen.wait("Needs you 1");
     gate.arm("failed-local", "list-windows");
     gate.entered("failed-local");
     gate.arm("held-local", "list-windows");
@@ -147,7 +174,7 @@ fn github_results_and_merge_update_needs_while_local_reads_fail() {
 
     let wide = screen.wait_for("review and notice with stale local rows", |text| {
         displayed_age(text).is_some()
-            && text.contains("needs you 2")
+            && text.contains("Needs you 2")
             && needs_rows(text).any(|row| row.contains("Repair west pier"))
             && needs_rows(text).any(|row| row.contains("GitHub reviews may be missing"))
     });
@@ -178,7 +205,7 @@ fn github_results_and_merge_update_needs_while_local_reads_fail() {
     screen.keys(&["y"]);
     let merged = screen.wait("Merged roads/bridges #42");
     assert!(
-        displayed_age(&merged).is_some() && merged.contains("needs you 1"),
+        displayed_age(&merged).is_some() && merged.contains("Needs you 1"),
         "{merged}"
     );
     assert!(
@@ -202,7 +229,7 @@ fn github_results_and_merge_update_needs_while_local_reads_fail() {
     gate.fail("held-local");
     gate.entered("held-after-merge");
     let after_failure = screen.text();
-    assert!(after_failure.contains("needs you 1"), "{after_failure}");
+    assert!(after_failure.contains("Needs you 1"), "{after_failure}");
     assert!(
         !needs_rows(&after_failure).any(|row| row.contains("roads/bridges")),
         "{after_failure}"
@@ -211,7 +238,7 @@ fn github_results_and_merge_update_needs_while_local_reads_fail() {
     let recovered = screen.wait_for("local data recovers after the merge", |text| {
         displayed_age(text).is_none()
     });
-    assert!(recovered.contains("needs you 1"), "{recovered}");
+    assert!(recovered.contains("Needs you 1"), "{recovered}");
     screen.close();
 }
 
@@ -240,8 +267,14 @@ fn first_needs_visit_starts_at_the_top_after_reviews_and_local_updates_in_tree()
         env.write("home/reviews/search-mode", "hold\n");
         let screen = Screen::open(env, &gh.command(&["status", "-i"]), "60", "24");
         let tree_ready = |count| {
+            let prefix = format!("[Tree] │ Needs you {count}");
             screen.wait_for(&format!("Tree with {count} needs"), |text| {
-                text.contains("> Tree") && text.contains(&format!("needs you {count} "))
+                text.contains("> Tree")
+                    && text
+                        .lines()
+                        .nth(1)
+                        .and_then(|tabs| tabs.strip_prefix(&prefix))
+                        .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
             })
         };
         tree_ready(1);
@@ -564,12 +597,19 @@ fn missing_auth_and_failed_search_leave_tree_usable() {
         screen.show_needs();
         let text = screen.wait("Install gh");
         assert!(
-            text.contains("needs you 0") && text.contains("tab/shift-tab:switch"),
+            text.contains("[Needs you 0]  reviews partial")
+                && text.contains("No items found")
+                && !text.contains("Nothing needs you")
+                && text.contains("tab/shift-tab:switch"),
             "{text}"
         );
         assert_eq!(text.matches("Install gh").count(), 1, "{text}");
         screen.keys(&["Tab"]);
-        assert!(screen.wait("prefix+d:detach").contains("q:quit"));
+        let tree = screen.wait("prefix+d:detach");
+        assert!(
+            tree.contains("Needs you 0  reviews partial") && tree.contains("q:quit"),
+            "{tree}"
+        );
         screen.close();
     }
     assert!(gh.calls("all").is_empty());
@@ -589,8 +629,9 @@ fn missing_auth_and_failed_search_leave_tree_usable() {
             "{text}"
         );
         assert!(
-            text.contains("needs you 0")
-                && text.contains("Nothing needs you")
+            text.contains("[Needs you 0]  reviews partial")
+                && text.contains("No items found")
+                && !text.contains("Nothing needs you")
                 && text.contains("tab/shift-tab:switch")
                 && !text.contains("upstream error"),
             "{text}"
@@ -634,7 +675,7 @@ fn paging_uses_the_list_pane_and_review_scroll_clamps_across_resizes() {
         let text = screen.wait("reviews may be missing");
         assert_eq!(text.matches("reviews may be missing").count(), 1, "{text}");
         assert!(
-            text.contains("needs you 20") && text.contains("tab/shift-tab:switch"),
+            text.contains("Needs you 20") && text.contains("tab/shift-tab:switch"),
             "{text}"
         );
         let selected = |i: usize| {
@@ -749,13 +790,13 @@ fn paging_uses_the_list_pane_and_review_scroll_clamps_across_resizes() {
         screen.call(&["set-buffer", "clipboard sentinel"]);
         screen.call(&["resize-window", "-x", "60", "-y", "6"]);
         screen.wait_for("Needs has no room for a row", |text| {
-            text.contains("[Needs you]") && !text.contains("roads/span-")
+            text.contains("[Needs you ") && !text.contains("roads/span-")
         });
         screen.keys(&["g", "y", "o", "m", "Tab"]);
         screen.wait("[Tree]");
         assert_eq!(screen.call(&["show-buffer"]), "clipboard sentinel");
         screen.keys(&["BTab"]);
-        screen.wait("[Needs you]");
+        screen.wait("[Needs you ");
         screen.call(&["resize-window", "-x", "60", "-y", "24"]);
         selected(19);
         screen.close();
@@ -882,7 +923,7 @@ fn truncated_review_pages_leave_verified_rows_and_show_one_notice() {
                 "{text}"
             );
             assert!(
-                text.contains("needs you 1") && text.contains("Repair west pier"),
+                text.contains("Needs you 1") && text.contains("Repair west pier"),
                 "{text}"
             );
             assert!(!text.contains("Unverified construction"), "{text}");
@@ -929,7 +970,7 @@ fn search_excludes_duplicate_nodes_and_ambiguous_repository_numbers() {
     screen.show_needs();
     let text = screen.wait("Repair east ramp");
     assert!(
-        text.contains("needs you 1") && !text.contains("record"),
+        text.contains("Needs you 1") && !text.contains("record"),
         "{text}"
     );
     screen.close();
@@ -1080,7 +1121,7 @@ fn search_omits_drafts_pending_failed_unknown_and_incomplete_review_evidence() {
     screen.show_needs();
     let text = screen.wait("Inspect east ramp");
     assert!(
-        text.contains("needs you 2") && text.contains("Repair west pier"),
+        text.contains("Needs you 2") && text.contains("Repair west pier"),
         "{text}"
     );
     assert!(!text.contains("Unverified construction"), "{text}");
@@ -1109,7 +1150,7 @@ fn merge_needs_a_visible_confirmation_and_uses_only_an_allowed_method() {
     screen.keys(&["Tab"]);
     screen.wait("[Tree]");
     screen.keys(&["m", "o", "y", "BTab"]);
-    screen.wait("[Needs you]");
+    screen.wait("[Needs you ");
     assert!(gh.calls("actions").is_empty());
     assert_eq!(screen.call(&["show-buffer"]), "clipboard sentinel");
 

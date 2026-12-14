@@ -4,7 +4,7 @@ use ratatui::{Terminal, backend::TestBackend};
 
 use super::*;
 use crate::bus::{SCHEMA, record::Record};
-use crate::tui::reviews::tests::{complete_read, review};
+use crate::tui::reviews::tests::{complete_read, disconnect_read, hold_empty_read, review};
 
 fn render(console: &mut Console, (width, height): (u16, u16), notice: &str) -> String {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
@@ -497,7 +497,7 @@ fn a_complete_refresh_removes_the_incomplete_notice_and_preserves_action_feedbac
             "{text}"
         );
         assert!(
-            text.contains("Nothing needs you") && text.contains("clipboard copy requested"),
+            text.contains("No items found") && text.contains("clipboard copy requested"),
             "{text}"
         );
         assert!(
@@ -516,4 +516,167 @@ fn a_complete_refresh_removes_the_incomplete_notice_and_preserves_action_feedbac
             "{text}"
         );
     }
+}
+
+#[test]
+fn an_empty_needs_list_does_not_give_the_all_clear_while_local_data_is_stale() {
+    let mut console = Console {
+        focus: Pane::Needs,
+        ..Console::default()
+    };
+    let size = (60, 24);
+    publish(&mut console, Vec::new(), false);
+    console.displayed -= Duration::from_millis(12_250);
+    let stale = render(&mut console, size, "Message acknowledged");
+    console.apply(local::Local::default());
+    let fresh = render(&mut console, size, "");
+
+    assert!(stale.contains("s old"), "{stale}");
+    assert!(stale.contains("Message acknowledged"), "{stale}");
+    assert!(
+        stale.contains("No items found") && !stale.contains("Nothing needs you"),
+        "{stale}"
+    );
+    assert!(
+        fresh.contains("Nothing needs you") && !fresh.contains("s old"),
+        "{fresh}"
+    );
+}
+
+#[test]
+fn an_unreadable_inbox_keeps_an_empty_list_from_giving_the_all_clear() {
+    let mut console = Console {
+        focus: Pane::Needs,
+        ..Console::default()
+    };
+    let size = (60, 24);
+    publish(&mut console, Vec::new(), false);
+    let mut local = local::Local::default();
+    local.needs.unavailable.push("roads-west".into());
+    console.apply(local);
+    let partial = render(&mut console, size, "");
+    console.apply(local::Local::default());
+    let recovered = render(&mut console, size, "");
+
+    assert!(
+        partial.contains("[Needs you 0]  inbox partial: roads-west")
+            && partial.contains("No items found")
+            && !partial.contains("Nothing needs you"),
+        "{partial}"
+    );
+    assert!(
+        recovered.contains("Nothing needs you") && !recovered.contains("inbox partial"),
+        "{recovered}"
+    );
+}
+
+#[test]
+fn a_later_review_poll_keeps_the_last_result_visible_until_its_outcome() {
+    let mut console = Console {
+        focus: Pane::Needs,
+        ..Console::default()
+    };
+    let size = (60, 24);
+    disconnect_read(&mut console.reviews);
+    console.refresh_reviews();
+    let failed = render(&mut console, size, "");
+    let tight = render(&mut console, (26, 9), "");
+    let release = hold_empty_read(&mut console.reviews);
+    console.refresh_reviews();
+    let retrying = render(&mut console, size, "");
+    release();
+    console.refresh_reviews();
+    let recovered = render(&mut console, size, "");
+    let release = hold_empty_read(&mut console.reviews);
+    console.refresh_reviews();
+    let polling = render(&mut console, size, "");
+    release();
+
+    for frame in [failed, retrying] {
+        assert!(
+            frame.contains("reviews partial")
+                && frame.contains("Retrying in a minute")
+                && frame.contains("No items found")
+                && !frame.contains("checking reviews")
+                && !frame.contains("Nothing needs you"),
+            "{frame}"
+        );
+    }
+    for frame in [recovered, polling] {
+        assert!(
+            frame.contains("Nothing needs you")
+                && !frame.contains("checking reviews")
+                && !frame.contains("reviews partial"),
+            "{frame}"
+        );
+    }
+    assert!(
+        tight.contains("[Needs you 0] partial") && tight.contains("Reviews · Retrying"),
+        "{tight}"
+    );
+}
+
+#[test]
+fn a_narrow_header_keeps_the_known_count_and_warnings_ahead_of_inbox_names() {
+    let mut console = Console::default();
+    let mut snapshot = local::Local::default();
+    snapshot.needs.unavailable = vec!["bay-ア\u{1b}\u{202e}\n航路工事検査・east".into()];
+    snapshot
+        .needs
+        .items
+        .push(message("roads-east", 1, 20, "Inspect the pier"));
+    console.apply(snapshot);
+    let size = (60, 24);
+    let pending = render(&mut console, size, "");
+    publish(
+        &mut console,
+        vec![review("roads/bridges", "Repair the deck")],
+        true,
+    );
+    let tree = render(&mut console, (61, 24), "");
+    console.key(KeyCode::Tab.into(), &mut String::new(), || {});
+    let needs = render(&mut console, size, "Message acknowledged");
+    let narrow = render(&mut console, (30, 24), "");
+    let wide = render(&mut console, (120, 36), "");
+
+    for (frame, count, qualification) in [
+        (&pending, "Needs you 1", "checking reviews"),
+        (&tree, "Needs you 2", "reviews partial"),
+        (&needs, "[Needs you 2]", "reviews partial"),
+    ] {
+        let header = frame.lines().nth(1).unwrap();
+        assert!(
+            header.contains(count)
+                && header.contains(qualification)
+                && header.contains("inbox partial"),
+            "{frame}"
+        );
+        assert!(
+            !frame.contains('\u{1b}') && !frame.contains('\u{202e}'),
+            "{frame}"
+        );
+    }
+    let clipped = tree.lines().nth(1).unwrap();
+    assert!(
+        clipped.contains("bay-ア") && clipped.trim_end().ends_with('…'),
+        "{tree}"
+    );
+    let wider = wide.lines().nth(1).unwrap();
+    assert!(
+        wider.contains("bay-ア")
+            && wider.trim_end().ends_with("east")
+            && !wider.contains(['\u{1b}', '\u{202e}']),
+        "{wide}"
+    );
+    assert!(
+        needs.contains("Repair the deck")
+            && needs.contains("Inspect the pier")
+            && needs.contains("Message acknowledged"),
+        "{needs}"
+    );
+    let header = narrow.lines().nth(1).unwrap();
+    assert!(
+        header.contains("[Needs you 2]") && header.contains("partial"),
+        "{narrow}"
+    );
 }

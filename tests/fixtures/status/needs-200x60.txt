@@ -1,5 +1,5 @@
-borgchart    needs you 8  nothing running
-Tree │ [Needs you]
+borgchart    nothing running
+Tree │ [Needs you 8]
 ╭ > Needs you ─────────────────────────────────────────────────────────────────────────────────────╮╭ Blocked member ──────────────────────────────────────────────────────────────────────────────────╮
 │ Blocked · 1                                                                                      ││harbor-engineering-c3d4/impl-k7p2                                                                 │
 │> 20m  harbor-engineering-c3d4/impl-k7p2                                                          ││Waiting at folder trust                                                                           │

@@ -125,11 +125,15 @@ fn aged(screen: &Screen<'_>, seconds: u64, count: u64) -> String {
     screen.wait_for(
         &format!("local data aged at least {seconds} seconds"),
         |text| {
-            text.lines().next().is_some_and(|header| {
-                displayed_age(header).is_some_and(|age| age >= seconds)
-                    && header.contains(&format!("needs you {count}"))
-                    && header.contains("! 1 alert")
-            })
+            displayed_age(text).is_some_and(|age| age >= seconds)
+                && text
+                    .lines()
+                    .nth(1)
+                    .is_some_and(|tabs| tabs.contains(&format!("Needs you {count}")))
+                && text
+                    .lines()
+                    .next()
+                    .is_some_and(|header| header.contains("! 1 alert"))
         },
     )
 }
@@ -155,7 +159,7 @@ fn missing_ps_during_a_pane_read_keeps_other_trees_fresh() {
     let mut command = env.cmd(&["status", "-i", &east]);
     command.env("PATH", bin).env("NO_COLOR", "1");
     let screen = Screen::open(env, &command, "120", "36");
-    screen.wait("needs you 0");
+    screen.wait("Needs you 0");
     env.write("unavailable-panes", "");
     roads.send(&west, "lead-owl", "external:owner", "Survey the pier?", &[]);
     screen.keys(&["r"]);
@@ -169,7 +173,7 @@ fn missing_ps_during_a_pane_read_keeps_other_trees_fresh() {
     let fresh = screen.wait_for(
         "another tree's request after a pane listing fails",
         |text| {
-            text.contains("needs you 1")
+            text.contains("Needs you 1")
                 && needs_rows(text).any(|row| row.contains("Survey the pier?"))
         },
     );
@@ -207,7 +211,7 @@ fn stalled_refresh_keeps_keys_live_and_only_a_landed_pass_clears_age() {
     roads.set_message_time(&tree, &second, "2026-01-01T12:00:02Z");
 
     let (gate, screen) = ReadGate::open(env, None);
-    let current = screen.wait("needs you 2");
+    let current = screen.wait("Needs you 2");
     assert!(!current.contains("s old"), "{current}");
     // Let the scheduled pass reach its pane read after taking the old snapshot.
     gate.arm("stalled", "capture-pane");
@@ -259,7 +263,7 @@ fn stalled_refresh_keeps_keys_live_and_only_a_landed_pass_clears_age() {
     let stale_wide = aged(&screen, 4, 2);
     assert!(stale_wide.contains("Keep the ramp open▏"), "{stale_wide}");
     screen.call(&["resize-window", "-x", "60", "-y", "24"]);
-    screen.wait("[Needs you]");
+    screen.wait("[Needs you ");
     let stale_narrow = aged(&screen, displayed_age(&stale_wide).unwrap() + 1, 2);
     assert!(
         stale_narrow.contains("Keep the ramp open▏"),
@@ -282,7 +286,7 @@ fn stalled_refresh_keeps_keys_live_and_only_a_landed_pass_clears_age() {
     );
     let after_failure = screen.text();
     assert!(
-        after_failure.contains("s old") && after_failure.contains("needs you 2"),
+        after_failure.contains("s old") && after_failure.contains("Needs you 2"),
         "{after_failure}"
     );
     assert_eq!(gate.passes(), passes + 1);
@@ -290,7 +294,7 @@ fn stalled_refresh_keeps_keys_live_and_only_a_landed_pass_clears_age() {
     gate.arm("automatic", "list-windows");
     let released = Instant::now();
     gate.release("coalesced");
-    let recovered_narrow = screen.wait("needs you 3");
+    let recovered_narrow = screen.wait("Needs you 3");
     assert!(
         !recovered_narrow.contains("s old") && recovered_narrow.contains("Keep the ramp open▏"),
         "{recovered_narrow}"
@@ -365,7 +369,7 @@ fn explicit_writes_attach_and_quit_cancel_the_pass_before_resolutions() {
     roads.set_message_time(&tree, &detail, "2026-01-01T12:00:02Z");
     roads.set_message_time(&tree, &manual, "2026-01-01T12:00:01Z");
     let (gate, screen) = ReadGate::open(env, Some(&tree));
-    screen.wait("needs you 3");
+    screen.wait("Needs you 3");
     screen.keys(&["Tab"]);
     screen.wait("> Needs you");
     gate.arm("before-ack", "list-windows");
@@ -384,7 +388,7 @@ fn explicit_writes_attach_and_quit_cancel_the_pass_before_resolutions() {
     let after_ack = screen.wait(&format!("acknowledged {tree} {manual}"));
     gate.assert_cancelled("before-ack", before_ack, ack);
     let before_detail = gate.entered("before-detail");
-    assert!(after_ack.contains("needs you 2"), "{after_ack}");
+    assert!(after_ack.contains("Needs you 2"), "{after_ack}");
     assert!(
         !needs_rows(&after_ack).any(|row| row.contains("Inspect the ramp?")),
         "{after_ack}"
@@ -408,7 +412,7 @@ fn explicit_writes_attach_and_quit_cancel_the_pass_before_resolutions() {
     gate.fail("failed-ack");
     let before_reply = gate.entered("before-reply");
     let after_failure = screen.text();
-    assert!(after_failure.contains("needs you 1"), "{after_failure}");
+    assert!(after_failure.contains("Needs you 1"), "{after_failure}");
     assert!(
         !needs_rows(&after_failure).any(|row| row.contains("Open the ramp?")),
         "{after_failure}"
@@ -431,7 +435,7 @@ fn explicit_writes_attach_and_quit_cancel_the_pass_before_resolutions() {
     gate.assert_cancelled("before-reply", before_reply, send);
     let before_attach = gate.entered("before-attach");
     assert!(
-        screen.text().contains("needs you 1"),
+        screen.text().contains("Needs you 1"),
         "reply marked the original done"
     );
     let reply = roads.record(&tree, "m5");
@@ -490,7 +494,7 @@ fn stale_blocked_selection_cannot_attach_to_a_replacement_start() {
     fs::write(&observation, serde_json::to_vec(&old).unwrap()).unwrap();
 
     let (gate, screen) = ReadGate::open(env, Some(&tree));
-    screen.wait("needs you 1");
+    screen.wait("Needs you 1");
     screen.keys(&["Tab"]);
     screen.wait("> Needs you");
     gate.arm("old-start", "capture-pane");
@@ -508,7 +512,7 @@ fn stale_blocked_selection_cannot_attach_to_a_replacement_start() {
     screen.keys(&["t"]);
     screen.wait("is no longer at that prompt");
     gate.assert_cancelled("old-start", pid, attach);
-    screen.wait("needs you 0");
+    screen.wait("Needs you 0");
     assert!(env.tmux(&["list-clients"]).is_empty());
     assert_eq!(
         serde_json::from_slice::<Value>(&fs::read(observation).unwrap()).unwrap(),
