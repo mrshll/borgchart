@@ -993,7 +993,7 @@ mod tests {
             (2, "Tie".to_owned(), ""),
             (3, "Tie".to_owned(), "…"),
             (3, "لا".to_owned(), "…"),
-            (3, "ｶﾞ".to_owned(), "…"),
+            (4, "ｶﾞ".to_owned(), "…"),
             // TestBackend stores a space in the second cell of each wide grapheme.
             (5, "橋e\u{301}".to_owned(), "橋 e\u{301}"),
             (5, "橋e\u{301}x".to_owned(), "橋 …"),

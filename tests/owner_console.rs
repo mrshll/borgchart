@@ -547,6 +547,11 @@ fn outside_activity_shows_published_traffic_across_trees_without_exposing_it_els
     for args in [&["status"][..], &["status", "--json"]] {
         assert!(!both(&roads.env.ok(args)).contains(member_text));
     }
+    let tree_ready = |text: &str, height: usize, footer: &str| {
+        text.lines().count() == height
+            && text.lines().nth(height - 3).unwrap().starts_with('╰')
+            && text.lines().last().unwrap().contains(footer)
+    };
     for command in [
         roads.as_member(&east, "lead-owl", &["status", "-i"]),
         {
@@ -560,32 +565,50 @@ fn outside_activity_shows_published_traffic_across_trees_without_exposing_it_els
             cmd
         },
     ] {
-        let screen = Screen::open(&roads.env, &command, "120", "7");
-        let rendered = screen.wait("q quit");
+        let screen = Screen::open(&roads.env, &command, "120", "36");
+        let rendered = screen.wait_for("full in-team Tree with scout-fox", |text| {
+            tree_ready(text, 36, "q quit") && text.contains("scout-fox")
+        });
         assert!(
-            !rendered.contains("Activity")
-                && !rendered.contains(member_text)
-                && !rendered.contains(" row "),
+            !rendered.contains("Activity") && !rendered.contains(member_text),
             "{rendered}"
         );
+        screen.call(&["resize-window", "-x", "120", "-y", "7"]);
+        let short = screen.wait_for("short in-team Tree", |text| tree_ready(text, 7, "q quit"));
+        assert!(!short.contains(" row "), "{short}");
         screen.close();
     }
     let mut watch_command = roads.env.cmd(&["status", &east, "-w"]);
     watch_command.env("NO_COLOR", "");
-    let watch = Screen::open(&roads.env, &watch_command, "120", "7");
-    let watch_tree = watch.wait("▸tree");
+    let watch = Screen::open(&roads.env, &watch_command, "120", "36");
+    let watch_tree = watch.wait_for("full watch Tree with scout-fox", |text| {
+        tree_ready(text, 36, "Tab messages") && text.contains("▸tree") && text.contains("scout-fox")
+    });
     assert!(
-        !watch_tree.contains("Activity")
-            && !watch_tree.contains(member_text)
-            && !watch_tree.contains(" row "),
+        !watch_tree.contains("Activity") && !watch_tree.contains(member_text),
         "{watch_tree}"
     );
     watch.keys(&["Tab"]);
-    let graph = watch.wait("▸messages");
+    let waiting = format!("scout-fox {east_second}");
+    let graph = watch.wait_for("full watch graph with the pending scout message", |text| {
+        text.lines().count() == 36
+            && text.contains("▸messages")
+            && text
+                .lines()
+                .nth(34)
+                .is_some_and(|line| line.starts_with("waiting ") && line.contains(&waiting))
+            && text.lines().last().unwrap().contains("Tab tree")
+    });
     assert!(
         !graph.contains("Activity") && !graph.contains(member_text),
         "{graph}"
     );
+    watch.keys(&["Tab"]);
+    watch.call(&["resize-window", "-x", "120", "-y", "7"]);
+    let short = watch.wait_for("short watch Tree", |text| {
+        tree_ready(text, 7, "Tab messages") && text.contains("▸tree")
+    });
+    assert!(!short.contains(" row "), "{short}");
     watch.close();
 }
 

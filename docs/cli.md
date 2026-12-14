@@ -74,8 +74,9 @@ In Tree, press - to fold quiet rows or + or = to show all rows. Enter
 expands a fold or attaches to a member. Detach with the tmux prefix, then d.
 When the Tree exceeds its pane, the bottom border shows the selected row's
 position among the current selectable rows, including headers and folds.
-For a member it also shows the full team path and member name, shortened or
-omitted on narrow screens.
+For a member it also shows the team path and member name. On narrow screens
+the team path is shortened in the middle. If the full member name with
+`…/` cannot fit, only the row position is shown.
 Press r in Tree or Needs you to reread local status. Keys stay active during
 the read. Repeated presses during a read queue one more pass. After four
 seconds without fresh local data, the header shows its age until a new pass

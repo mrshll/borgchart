@@ -1097,18 +1097,15 @@ fn tree_position(
         return None;
     }
     let address_width = width.saturating_sub(count.len() + Span::raw(" · ").width());
-    match row.filter(|row| row.kind == "member" && address_width >= 3) {
-        Some(row) => {
-            let address = runtime::status_key(row);
-            let address = activity::clipped(
-                &address,
-                address_width,
-                row.name.len().min(address_width - 3),
-            );
-            Some(format!("{address} · {count}"))
-        }
-        None => Some(count),
+    let Some(row) = row.filter(|row| row.kind == "member") else {
+        return Some(count);
+    };
+    let suffix_width = row.name.len() + 1; // Include the slash.
+    if address_width <= suffix_width {
+        return Some(count);
     }
+    let address = activity::clipped(&runtime::status_key(row), address_width, suffix_width);
+    Some(format!("{address} · {count}"))
 }
 
 /// `brg status -i`. With no team, every team, each under its
@@ -2271,8 +2268,18 @@ mod fold_tests {
         }
         let shortened = render(&plain, 28, 3, Some(1), true);
         assert!(
-            shortened.ends_with("crew-oak · row 2/2 ─╯") && shortened.contains('…'),
+            shortened.ends_with("/crew-oak · row 2/2 ─╯") && shortened.contains('…'),
             "{shortened}"
+        );
+        let address_fits = render(&plain, 26, 3, Some(1), true);
+        assert!(
+            address_fits.ends_with("─ …/crew-oak · row 2/2 ─╯"),
+            "{address_fits}"
+        );
+        let address_omitted = render(&plain, 25, 3, Some(1), true);
+        assert!(
+            address_omitted.ends_with("─ row 2/2 ─╯"),
+            "{address_omitted}"
         );
         let count = render(&plain, 13, 3, Some(1), true);
         assert!(count.ends_with("─ row 2/2 ─╯"), "{count}");
