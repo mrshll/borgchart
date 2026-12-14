@@ -1265,13 +1265,24 @@ fn owner_console_preserves_action_target_over_resize_and_refresh() {
     fs::write(&observation, serde_json::to_vec(&observed).unwrap()).unwrap();
 
     let screen = Screen::open(&roads.env, &roads.env.cmd(&["status", "-i"]), "120", "36");
-    let wide = screen.wait("needs you 3");
-    assert!(
-        wide.contains("! 2 alerts") && wide.contains("Tree") && wide.contains("folder trust"),
-        "{wide}"
-    );
+    screen.wait_for("wide Tree with the blocked members", |text| {
+        text.contains("needs you 3")
+            && text.contains("! 2 alerts")
+            && text.contains("╭ > Tree ")
+            && text.contains("folder trust")
+            && text.contains("enter:attach/expand")
+    });
+    let needs_list_ready = |text: &str, width, height| {
+        needs_panel_fills_frame(text, width, height)
+            && text.contains("enter:details")
+            && !text.contains("╭ Activity ")
+            && !text.contains("> Tree")
+    };
     screen.keys(&["Tab"]);
-    screen.wait("> Needs you");
+    screen.wait_for("wide Needs list with the west block", |text| {
+        needs_list_ready(text, 120, 36)
+            && refresh::needs_rows(text).any(|row| row.contains("roads-west/crew-oak"))
+    });
     screen.call(&["set-option", "-s", "set-clipboard", "on"]);
 
     // The sustained block comes first. Attaching via the detail must use the
@@ -1313,25 +1324,32 @@ fn owner_console_preserves_action_target_over_resize_and_refresh() {
     screen.keys(&["Escape"]);
     screen.wait("enter:details");
     screen.keys(&["BTab"]);
-    let narrow = screen.wait("[Tree] │ Needs you");
-    assert!(
-        narrow.contains("needs you 3")
-            && narrow
+    screen.wait_for("60×24 Tree with the labelled west Activity row", |text| {
+        text.contains("[Tree] │ Needs you")
+            && text.contains("needs you 3")
+            && text.contains("╭ > Tree ")
+            && text.contains("enter:attach/expand")
+            && text
                 .lines()
                 .skip_while(|row| !row.starts_with("╭ Activity "))
                 .take_while(|row| !row.starts_with('╰'))
-                .any(|row| row.contains(&west) && row.contains("NEED: Close north")),
-        "{narrow}"
-    );
+                .any(|row| row.contains(&west) && row.contains("NEED: Close north"))
+    });
     screen.keys(&["="]);
     screen.wait("-:fold");
     screen.keys(&["BTab"]);
-    let narrow = screen.wait("Tree │ [Needs you]");
-    assert!(
-        narrow.contains("Close north tunnel?")
-            && !narrow.contains("NEED: Close north")
-            && !narrow.contains("> Tree"),
-        "{narrow}"
+    let west_needs_ready = |text: &str| {
+        needs_list_ready(text, 60, 24)
+            && !text.contains("NEED: Close north")
+            && refresh::needs_rows(text).any(|row| {
+                row.starts_with('>')
+                    && row.contains("Close north tunnel?")
+                    && !row.contains("NEED:")
+            })
+    };
+    screen.wait_for(
+        "60×24 Needs list with the unlabelled west preview",
+        west_needs_ready,
     );
 
     screen.keys(&["y"]);

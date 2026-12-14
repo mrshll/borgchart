@@ -72,10 +72,27 @@ fn tree_sections_follow_their_newest_message_without_losing_the_selected_request
     screen.close();
 }
 
+fn marker_number(row: &str) -> Option<usize> {
+    row.split_once("Survey marker ")?.1.get(..2)?.parse().ok()
+}
+
 fn items(text: &str) -> Vec<usize> {
-    needs_rows(text)
-        .filter_map(|row| row.split_once("Survey marker ")?.1.get(..2)?.parse().ok())
-        .collect()
+    needs_rows(text).filter_map(marker_number).collect()
+}
+
+fn marker_on_complete_page(text: &str, width: usize, height: usize) -> Option<usize> {
+    if !needs_panel_fills_frame(text, width, height)
+        || needs_rows(text).filter(|row| row.starts_with('>')).count() != 1
+    {
+        return None;
+    }
+    let marker = marker_number(selected(text))?;
+    let visible = items(text);
+    let range = format!(" {}–{} of 40 ", visible.first()? + 1, visible.last()? + 1);
+    // A pane capture may have the new selection and rows above the old range.
+    let border = text.lines().rev().nth(2)?;
+    (border.contains(&range) && visible.windows(2).all(|pair| pair[0] + 1 == pair[1]))
+        .then_some(marker)
 }
 
 #[test]
@@ -169,16 +186,14 @@ fn forty_needs_stay_reachable_with_overlapping_pages_across_sections_and_resize(
     }
     let screen = Screen::open(&roads.env, &roads.env.cmd(&["status", "-i"]), "60", "24");
     screen.show_needs();
-    let first = screen.wait("Survey marker 00");
-    assert!(selected(&first).contains("Survey marker 00"), "{first}");
-    assert!(first.contains("1–8 of 40"), "{first}");
-
-    let wait_selected = |n| {
-        screen.wait_for(&format!("marker {n:02} selected"), |text| {
-            selected(text).contains(&format!("Survey marker {n:02}"))
-        })
+    let wait_selected = |n, width, height| {
+        screen.wait_for(
+            &format!("marker {n:02} selected on a complete {width}×{height} Needs page"),
+            |text| marker_on_complete_page(text, width, height) == Some(n),
+        )
     };
-    let mut current = first;
+    let mut current = wait_selected(0, 60, 24);
+    assert!(current.contains("1–8 of 40"), "{current}");
     let mut checked_gap = false;
     for (key, end) in [("PageDown", 39), ("PageUp", 0)] {
         let mut seen = std::collections::BTreeSet::new();
@@ -211,15 +226,16 @@ fn forty_needs_stay_reachable_with_overlapping_pages_across_sections_and_resize(
                 }
             }
             seen.extend(visible.iter().copied());
-            let mark = selected(&current);
-            if mark.contains(&format!("Survey marker {end:02}")) {
+            let mark = marker_number(selected(&current)).unwrap();
+            if mark == end {
                 reached_end = true;
                 break;
             }
             screen.keys(&[key]);
-            let next = screen.wait_for("page selection advances", |text| {
-                !selected(text).is_empty() && selected(text) != mark
-            });
+            let next = screen
+                .wait_for("page selection advances on a complete Needs page", |text| {
+                    marker_on_complete_page(text, 60, 24).is_some_and(|next| next != mark)
+                });
             assert!(
                 items(&next).iter().any(|n| visible.contains(n)),
                 "{current}\n{next}"
@@ -235,24 +251,20 @@ fn forty_needs_stay_reachable_with_overlapping_pages_across_sections_and_resize(
     assert!(checked_gap, "paging should show more than one section");
 
     screen.keys(&["G"]);
-    wait_selected(39);
+    wait_selected(39, 60, 24);
     screen.keys(&["C-u"]);
-    wait_selected(36);
+    wait_selected(36, 60, 24);
     screen.keys(&["C-d"]);
-    wait_selected(39);
+    wait_selected(39, 60, 24);
     screen.keys(&["k"]);
-    wait_selected(38);
+    wait_selected(38, 60, 24);
     screen.call(&["resize-window", "-x", "60", "-y", "8"]);
-    let short = screen.wait_for("selection in a two-line viewport", |text| {
-        text.lines().count() == 8 && selected(text).contains("Survey marker 38")
-    });
+    let short = wait_selected(38, 60, 8);
     assert_eq!(items(&short), [38], "{short}");
     screen.keys(&["PageDown"]);
-    wait_selected(39);
+    wait_selected(39, 60, 8);
     screen.call(&["resize-window", "-x", "200", "-y", "60"]);
-    let wide = screen.wait_for("selection after growing the terminal", |text| {
-        needs_panel_fills_frame(text, 200, 60) && selected(text).contains("Survey marker 39")
-    });
+    let wide = wait_selected(39, 200, 60);
     assert!(
         wide.contains("roads-south · 10") && wide.contains("17–40 of 40"),
         "{wide}"
@@ -262,9 +274,9 @@ fn forty_needs_stay_reachable_with_overlapping_pages_across_sections_and_resize(
         text.contains("╭ > Message") && text.lines().any(|row| row.starts_with("│Survey marker 39"))
     });
     screen.keys(&["Escape"]);
-    wait_selected(39);
+    wait_selected(39, 200, 60);
     screen.keys(&["g"]);
-    let top = wait_selected(0);
+    let top = wait_selected(0, 200, 60);
     assert!(top.contains("1–24 of 40"), "{top}");
     screen.close();
 }

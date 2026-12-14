@@ -181,10 +181,11 @@ Damage to open work or the records needed to validate it can leave Needs you
 incomplete and delay automatic acknowledgements. A full audit can find damage
 throughout settled history.
 Blocked members come first, followed by one section per tree with owner
-messages and then Reviews. Each heading shows its item count. A tree's
-newest message sets its section's position. Items are newest first within a
-section, with unknown times last. Age starts at message publication, the
-blocked observation, or the latest review request.
+messages and then Reviews. Each item section heading shows its count.
+A standalone Reviews warning has no count when review rows are off screen or
+unavailable. A tree's newest message sets its section's position. Items are
+newest first within a section, with unknown times last. Age starts at message
+publication, the blocked observation, or the latest review request.
 One blank line separates visible item sections.
 Every item takes two lines and the selected item has a `>` marker. Message
 previews join lines with spaces and omit an initial `NEED:`. A pull request
