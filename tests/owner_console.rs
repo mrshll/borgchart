@@ -1645,11 +1645,19 @@ fn escape_returns_from_tree_to_the_selected_need_and_clears_feedback() {
     screen.keys(&["Tab", "Enter"]);
     screen.wait("is a team; select one of its members");
     screen.keys(&["Escape"]);
-    let needs = screen.wait_for("selected need after Escape", second_selected);
-    assert!(!needs.contains("select one of its members"), "{needs}");
-    assert!(
-        detail_rows(&needs, "Message").any(|row| row == "Survey the inlet?"),
-        "{needs}"
+    let selected_needs_frame = |text: &str| {
+        let mut footer = text.lines().rev();
+        let movement = footer.next();
+        let actions = footer.next();
+        second_selected(text)
+            && detail_rows(text, "Message").any(|row| row == "Survey the inlet?")
+            && actions.is_some_and(|row| row.starts_with("e:done"))
+            && movement.is_some_and(|row| row.ends_with("q:quit"))
+            && !text.contains("select one of its members")
+    };
+    screen.wait_for(
+        "selected Need and its cleared footer after Escape",
+        selected_needs_frame,
     );
     screen.keys(&["Escape"]);
     screen.wait_for("first need after Escape in Needs you", |text| {

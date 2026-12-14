@@ -348,13 +348,14 @@ fn reviews_open_the_selected_repository_and_show_the_full_confirmation_at_both_s
         needs_rows(text).any(|row| row.starts_with('>') && row.contains("roads/tunnels #42"))
             && detail_rows(text, "Pull request").next() == Some("roads/tunnels #42")
     };
-    let detail = screen.wait_for("selected tunnels review with its body", |text| {
+    let tunnels_detail_ready = |text: &str| {
         tunnels_selected(text)
             && detail_rows(text, "Pull request").any(|row| row == "A new deck inspection.")
-    });
-    assert!(
-        detail_rows(&detail, "Pull request").any(|row| row == "No checks"),
-        "{detail}"
+            && detail_rows(text, "Pull request").any(|row| row == "No checks")
+    };
+    let detail = screen.wait_for(
+        "selected tunnels review with its body and checks",
+        tunnels_detail_ready,
     );
     assert!(
         !detail.contains('\u{1b}') && !detail.contains('\u{7}'),

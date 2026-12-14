@@ -52,6 +52,34 @@ fn selected_row(frame: &str) -> &str {
 }
 
 #[test]
+fn enter_and_space_leave_the_selected_need_unchanged() {
+    for key in [KeyCode::Enter, KeyCode::Char(' ')] {
+        let mut console = Console::default();
+        let mut notice = String::new();
+        let size = (60, 24);
+        apply_messages(
+            &mut console,
+            [message("roads-east", 1, 20, "Inspect the bridge")],
+        );
+        console.key(KeyCode::Tab.into(), &mut notice, || {});
+        let before = render(&mut console, size, &notice);
+        assert!(
+            selected_row(&before).contains("Inspect the bridge"),
+            "{before}"
+        );
+
+        let input = console.key(key.into(), &mut notice, || {
+            panic!("{key:?} attempted a write in Needs you")
+        });
+        assert!(
+            matches!(input, Input::Handled),
+            "{key:?} requested an action"
+        );
+        assert_eq!(render(&mut console, size, &notice), before, "{key:?}");
+    }
+}
+
+#[test]
 fn refresh_removals_follow_surviving_neighbours_when_a_tree_moves() {
     let mut console = Console::default();
     let newest = message("roads-east", 1, 50, "Approve the east ramp");

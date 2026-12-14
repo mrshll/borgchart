@@ -76,11 +76,50 @@ fn selected_message_wraps_to_90_cells_or_the_pane_width_across_resizes() {
             ],
             "{width} columns\n{frame}"
         );
-        screen.keys(&["Enter", "Space", "R"]);
+        screen.keys(&["R"]);
         screen.wait("╭ > Reply");
         screen.keys(&["Escape"]);
         screen.wait_for("same selected message after cancelling reply", on_message);
     }
+    screen.close();
+}
+
+#[test]
+fn acknowledging_a_scrolled_need_shows_the_next_detail_from_the_top() {
+    let roads = Roads::new();
+    let tree = roads.create("east");
+    let send = |title, at| {
+        let body = format!("{title}\n{}", "Check each deck panel\n".repeat(20));
+        let id = roads.send(&tree, "lead-owl", "external:owner", &body, &[]);
+        roads.set_message_time(&tree, &id, at);
+        format!("{tree} {id} · {at}")
+    };
+    let next = send("Survey the inlet", "2026-01-01T00:00:00Z");
+    let current = send("Inspect the deck", "2026-01-02T00:00:00Z");
+    let author = format!("From {tree}/lead-owl");
+
+    let screen = Screen::open(&roads.env, &roads.env.cmd(&["status", "-i"]), "60", "24");
+    screen.show_needs();
+    screen.wait_for("top of the selected deck detail", |text| {
+        selected(text).contains("Inspect the deck")
+            && detail_rows(text, "Message").next() == Some(current.as_str())
+            && text.contains("J/K:scroll")
+    });
+    screen.keys(&["J"]);
+    screen.wait_for("deck detail scrolled past its header", |text| {
+        detail_rows(text, "Message").next() == Some(author.as_str())
+    });
+
+    screen.keys(&["e"]);
+    screen.wait_for(
+        "top of the scrollable inlet detail after acknowledging the deck",
+        |text| {
+            selected(text).contains("Survey the inlet")
+                && !needs_rows(text).any(|row| row.contains("Inspect the deck"))
+                && detail_rows(text, "Message").next() == Some(next.as_str())
+                && text.contains("J/K:scroll")
+        },
+    );
     screen.close();
 }
 
