@@ -29,20 +29,25 @@ fn progress_label(source: &str, status: Status, short: bool) -> Option<String> {
     })
 }
 
-fn progress_text(sources: [(&str, Status); 2], short: bool) -> String {
-    sources
-        .into_iter()
-        .filter_map(|(source, status)| progress_label(source, status, short))
-        .collect::<Vec<_>>()
-        .join(" · ")
-}
-
-fn progress_width(progress: &str) -> usize {
-    if progress.is_empty() {
-        0
-    } else {
-        Span::raw(PROGRESS_GAP).width() + Span::raw(progress).width()
+fn progress_line(sources: &[(&str, Status)], short: bool, colour: bool) -> Line<'static> {
+    let mut line = Line::default();
+    for &(source, status) in sources {
+        if let Some(text) = progress_label(source, status, short) {
+            let gap = if line.spans.is_empty() {
+                PROGRESS_GAP
+            } else {
+                " · "
+            };
+            let style = if status == Status::Failed {
+                tone_style(Tone::Alert, colour)
+            } else {
+                Style::default()
+            };
+            line.push_span(Span::raw(gap));
+            line.push_span(Span::styled(text, style));
+        }
     }
+    line
 }
 
 impl Console {
@@ -62,17 +67,8 @@ impl Console {
             Style::default()
         };
         let warnings = self.count_qualifiers();
-        let now = Instant::now();
-        let sources = [
-            ("Local", self.local_progress.status(now)),
-            ("Reviews", self.reviews.progress.status(now)),
-        ];
-        let active = sources.map(|(source, status)| {
-            let important = matches!(status, Status::Reading(_) | Status::Failed)
-                || (source == "Local" && status == Status::Partial);
-            (source, if important { status } else { Status::Unknown })
-        });
-        let mut number = format!(" {count}");
+        let local_incomplete = self.local_progress.incomplete();
+        let mut number = format!(" {count}{}", if local_incomplete { "?" } else { "" });
         let close = if self.focus == Pane::Needs { "]" } else { "" };
         let groups =
             summary_band_parts_with_label(
@@ -88,24 +84,10 @@ impl Console {
             });
         let views_width = Span::raw("[Tree]Needs you").width();
         let number_width = Span::raw(&number).width();
-        let minimum = views_width
-            + 2
-            + number_width
-            + alert_width
-            + warnings
-                .last()
-                .map_or(0, |warning| Span::raw(*warning).width());
-        let short_active = progress_text(active, true);
-        let reserve = progress_width(&short_active);
-        let reserve = if minimum + reserve <= width {
-            reserve
-        } else {
-            0
-        };
         let fit_space = |suffix_width| {
             ["  ", " "]
                 .into_iter()
-                .find(|gap| views_width + Span::raw(*gap).width() + suffix_width + reserve <= width)
+                .find(|gap| views_width + Span::raw(*gap).width() + suffix_width <= width)
         };
         let fit_qualifier = |reserve| {
             warnings.iter().find_map(|&warning| {
@@ -113,18 +95,20 @@ impl Console {
                     .map(|gap| (gap, warning))
             })
         };
-        let count_alert = if warnings[0].is_empty() {
-            0
-        } else {
+        let count_alert = if local_incomplete || !warnings[0].is_empty() {
             alert_width
+        } else {
+            0
         };
         let fitted = fit_qualifier(count_alert).or_else(|| fit_qualifier(0));
         let (gap, warning) = if let Some(fitted) = fitted {
             fitted
         } else if !warnings[0].is_empty()
-            && let Some(gap) = fit_space(number_width + 1)
+            && let Some(gap) = fit_space(number_width + usize::from(!local_incomplete))
         {
-            number.push('?');
+            if !local_incomplete {
+                number.push('?');
+            }
             (gap, "")
         } else if let Some(gap) = fit_space(0) {
             number.clear();
@@ -175,29 +159,24 @@ impl Console {
             Span::styled(close, needs_style),
             Span::styled(warning, bold),
         ]);
-        let group_width = groups
-            .iter()
-            .enumerate()
-            .map(|(index, (text, _))| {
-                let gap = if index == 0 { leading_gap } else { "  " };
-                Span::raw(gap).width() + Span::raw(text).width()
-            })
-            .sum::<usize>();
-        let full = progress_text(sources, false);
-        let short = progress_text(sources, true);
-        let full_active = progress_text(active, false);
-        let progress = [
-            (group_width, [&full, &short, &full_active, &short_active]),
-            (alert_width, [&full, &full_active, &short, &short_active]),
-        ]
-        .into_iter()
-        .take(if short_active.is_empty() { 1 } else { 2 })
-        .find_map(|(reserve, options)| {
-            options.into_iter().find(|text| {
-                !text.is_empty() && line.width() + reserve + progress_width(text) <= width
-            })
+        let now = Instant::now();
+        let sources = [
+            ("Local", self.local_progress.status(now)),
+            ("Reviews", self.reviews.progress.status(now)),
+        ];
+        let active = sources.map(|(source, status)| {
+            let important = matches!(status, Status::Reading(_) | Status::Failed);
+            (source, if important { status } else { Status::Unknown })
         });
-        let progress_space = progress.map_or(0, |text| progress_width(text));
+        // The tabs, count, qualifications and alerts fit without a progress
+        // reserve. Only compact busy or failed labels can take space from groups.
+        let after_alerts = width.saturating_sub(line.width() + alert_width);
+        let compact_active = [&active[..], &active[..1], &active[1..]]
+            .into_iter()
+            .map(|sources| progress_line(sources, true, colour))
+            .find(|cue| !cue.spans.is_empty() && cue.width() <= after_alerts)
+            .unwrap_or_default();
+        let progress_space = compact_active.width();
         for (index, (text, tone)) in groups.into_iter().enumerate() {
             let gap = if index == 0 { leading_gap } else { "  " };
             if line.width() + Span::raw(gap).width() + Span::raw(&text).width() + progress_space
@@ -216,10 +195,19 @@ impl Console {
                 },
             ));
         }
-        if let Some(progress) = progress {
-            line.push_span(Span::raw(" ".repeat(width - line.width() - progress_space)));
-            line.push_span(Span::raw(PROGRESS_GAP));
-            line.push_span(Span::raw(progress.clone()));
+        let remaining = width - line.width();
+        let progress = [
+            (&sources[..], false),
+            (&sources[..], true),
+            (&active[..], false),
+        ]
+        .into_iter()
+        .map(|(sources, short)| progress_line(sources, short, colour))
+        .find(|cue| !cue.spans.is_empty() && cue.width() <= remaining)
+        .unwrap_or(compact_active);
+        if !progress.spans.is_empty() {
+            line.push_span(Span::raw(" ".repeat(remaining - progress.width())));
+            line.spans.extend(progress.spans);
         }
         line
     }

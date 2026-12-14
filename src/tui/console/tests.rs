@@ -4,7 +4,9 @@ use ratatui::{Terminal, backend::TestBackend};
 
 use super::*;
 use crate::bus::{SCHEMA, record::Record};
-use crate::tui::reviews::tests::{complete_read, disconnect_read, hold_empty_read, queued, review};
+use crate::tui::reviews::tests::{
+    complete_read, disconnect_read, hold_empty_read, hold_read, queued, review,
+};
 
 fn render(console: &mut Console, (width, height): (u16, u16), notice: &str) -> String {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
@@ -1124,6 +1126,102 @@ fn an_unreadable_inbox_keeps_an_empty_list_from_giving_the_all_clear() {
     assert!(
         recovered.contains("Nothing needs you") && !recovered.contains("inbox partial"),
         "{recovered}"
+    );
+}
+
+#[test]
+fn an_incomplete_local_read_qualifies_zero_even_without_room_for_progress() {
+    use crate::tui::refresh_progress::Outcome;
+
+    let mut console = Console {
+        focus: Pane::Needs,
+        ..Console::default()
+    };
+    publish(&mut console, Vec::new(), false);
+    let now = Instant::now();
+    for outcome in [Outcome::Partial, Outcome::Failed] {
+        console.local_progress.finish(now, outcome);
+        let narrow = render(&mut console, (20, 24), "");
+        let header = narrow.lines().next().unwrap();
+        assert!(header.ends_with("[Needs you 0?]"), "{narrow}");
+        assert!(narrow.contains("No items found"), "{narrow}");
+        console.local_progress.start(now - Duration::from_secs(1));
+        let retrying = render(&mut console, (60, 24), "");
+        assert!(retrying.contains("[Needs you 0?]"), "{retrying}");
+        assert!(retrying.contains("No items found"), "{retrying}");
+
+        console.local_progress.finish(now, Outcome::Complete);
+        let recovered = render(&mut console, (60, 24), "");
+        assert!(recovered.contains("[Needs you 0]"), "{recovered}");
+        assert!(recovered.contains("Nothing needs you"), "{recovered}");
+        console.local_progress.start(now - Duration::from_secs(1));
+        let busy = render(&mut console, (60, 24), "");
+        assert!(
+            busy.contains("Local reading") || busy.contains("Local…"),
+            "{busy}"
+        );
+        assert!(
+            busy.contains("[Needs you 0]") && busy.contains("Nothing needs you"),
+            "{busy}"
+        );
+    }
+
+    publish(&mut console, Vec::new(), true);
+    let mut snapshot = local::Local::default();
+    snapshot.needs.unavailable.push("roads-west".into());
+    console.apply(snapshot);
+    console.local_progress.finish(now, Outcome::Partial);
+    let combined = render(&mut console, (60, 24), "");
+    assert!(
+        combined.contains("[Needs you 0?]  reviews partial  inbox partial")
+            && combined.contains("! inbox unavailable: roads-west"),
+        "{combined}"
+    );
+}
+
+#[test]
+fn a_delayed_review_search_after_the_first_result_shows_reading_and_then_settles() {
+    let mut console = Console {
+        focus: Pane::Needs,
+        ..Console::default()
+    };
+    let size = (60, 24);
+    publish(
+        &mut console,
+        vec![review("roads/bridges", "Repair west pier")],
+        false,
+    );
+    let release = hold_read(
+        &mut console.reviews,
+        vec![review("roads/bridges", "Inspect west pier")],
+    );
+    console
+        .reviews
+        .progress
+        .start(Instant::now() - Duration::from_secs(1));
+    console.refresh_reviews();
+    let reading = render(&mut console, size, "");
+    let busy = |header: &str| header.contains("Reviews reading") || header.contains("Reviews…");
+    assert!(busy(reading.lines().next().unwrap()), "{reading}");
+    assert!(
+        selected_row(&reading).contains("roads/bridges #42")
+            && reading.contains("Repair west pier"),
+        "{reading}"
+    );
+    assert!(!reading.contains("reviews unknown"), "{reading}");
+
+    release();
+    console.refresh_reviews();
+    let settled = render(&mut console, size, "");
+    let header = settled.lines().next().unwrap();
+    assert!(!busy(header), "{settled}");
+    assert!(
+        regex::Regex::new(r"\bReviews [0-9]+s\b")
+            .unwrap()
+            .is_match(header)
+            && selected_row(&settled).contains("roads/bridges #42")
+            && settled.contains("Inspect west pier"),
+        "{settled}"
     );
 }
 

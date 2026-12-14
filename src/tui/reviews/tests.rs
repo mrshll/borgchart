@@ -50,6 +50,10 @@ pub(in crate::tui) fn complete_read(inbox: &mut Inbox, items: Vec<Review>, limit
 }
 
 pub(in crate::tui) fn hold_empty_read(inbox: &mut Inbox) -> impl FnOnce() + use<> {
+    hold_read(inbox, Vec::new())
+}
+
+pub(in crate::tui) fn hold_read(inbox: &mut Inbox, items: Vec<Review>) -> impl FnOnce() + use<> {
     let pending = begin_read(inbox);
     move || {
         assert!(
@@ -57,7 +61,7 @@ pub(in crate::tui) fn hold_empty_read(inbox: &mut Inbox) -> impl FnOnce() + use<
                 .send((
                     Instant::now(),
                     Ok(github::Page {
-                        items: Vec::new(),
+                        items,
                         limited: false,
                     })
                 ))

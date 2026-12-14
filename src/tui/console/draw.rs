@@ -603,6 +603,7 @@ mod tests {
     use crate::graph::layout::tests::row;
     use crate::state::StateDir;
     use crate::tui::needs::{Blocked, Message};
+    use crate::tui::refresh_progress::Outcome;
     use crate::tui::reviews::tests::{complete_read, review};
     use crate::tui::{Section, TableState, draw_tree, fold_tests::paint};
     use crossterm::event::KeyCode;
@@ -850,6 +851,108 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn busy_reads_keep_the_tabs_count_qualifiers_and_alerts_in_place() {
+        let (mut console, mut section) = example();
+        let mut blocked = row(TEAM, "crew-ash", None);
+        blocked.state = "blocked".into();
+        section.rows.push(blocked);
+        console.needs.unavailable.push("roads-west".into());
+        let reviews = console.reviews.items.clone();
+        complete_read(&mut console.reviews, reviews, true);
+        console.refresh_reviews();
+        let now = std::time::Instant::now();
+        let mut terminal = Terminal::new(TestBackend::new(60, 24)).unwrap();
+
+        for (width, warning) in [
+            (60, "reviews, inbox partial"),
+            (72, "reviews partial  inbox partial"),
+            (80, "reviews partial  inbox partial"),
+        ] {
+            terminal.backend_mut().resize(width, 24);
+            let mut header = |console: &mut Console| {
+                paint(&mut terminal, |frame| {
+                    console.draw(frame, &section.rows, false, "", false, |_, _, _| None);
+                })
+                .lines()
+                .next()
+                .unwrap()
+                .to_owned()
+            };
+            let prefix = format!("[Tree]  Needs you 3  {warning}   ! 2 alerts");
+            assert!(header(&mut console).starts_with(&prefix));
+            console.local_progress.start(now - Duration::from_secs(2));
+            let reading = header(&mut console);
+            assert!(reading.starts_with(&prefix), "{width} columns: {reading}");
+            console.reviews.progress.start(now - Duration::from_secs(3));
+            let both = header(&mut console);
+            assert!(both.starts_with(&prefix), "{width} columns: {both}");
+            console.local_progress.finish(now, Outcome::Complete);
+            console.reviews.progress.finish(now, Outcome::Partial);
+            assert!(header(&mut console).starts_with(&prefix));
+        }
+    }
+
+    #[test]
+    fn compact_busy_cues_keep_member_groups_visible_at_sixty_columns() {
+        let (mut console, mut section) = example();
+        let mut working = row(TEAM, "crew-ash", None);
+        working.state = "working".into();
+        section.rows.push(working);
+        let now = std::time::Instant::now();
+        let mut terminal = Terminal::new(TestBackend::new(60, 24)).unwrap();
+        let mut header = |console: &mut Console| {
+            paint(&mut terminal, |frame| {
+                console.draw(frame, &section.rows, false, "", false, |_, _, _| None);
+            })
+            .lines()
+            .next()
+            .unwrap()
+            .to_owned()
+        };
+        console.reviews.progress.finish(now, Outcome::Complete);
+        console.local_progress.start(now - Duration::from_secs(2));
+        let reading = header(&mut console);
+        assert!(
+            reading.contains("! 1 alert") && reading.contains("1 working"),
+            "{reading}"
+        );
+        assert!(
+            reading.contains("Local reading") || reading.contains("Local…"),
+            "{reading}"
+        );
+
+        console.reviews.progress.start(now - Duration::from_secs(3));
+        let both = header(&mut console);
+        assert!(
+            both.contains("! 1 alert") && both.contains("Local…") && both.contains("Reviews…"),
+            "{both}"
+        );
+    }
+
+    #[test]
+    fn a_failed_read_uses_alert_emphasis_and_keeps_the_same_plain_text() {
+        let (mut console, section) = example();
+        console
+            .local_progress
+            .finish(std::time::Instant::now(), Outcome::Failed);
+        let mut terminal = Terminal::new(TestBackend::new(120, 24)).unwrap();
+        let mut draw = |colour| {
+            paint(&mut terminal, |frame| {
+                console.draw(frame, &section.rows, false, "", colour, |_, _, _| None);
+            })
+        };
+        let plain = draw(false);
+        let coloured = draw(true);
+        assert_eq!(plain, coloured);
+        let header = coloured.lines().next().unwrap();
+        let failed = header.find("Local failed").unwrap();
+        let x = Span::raw(&header[..failed]).width() as u16;
+        let failure = &terminal.backend().buffer()[(x, 0)];
+        assert!(failure.modifier.contains(Modifier::BOLD));
+        assert_eq!(Some(failure.fg), tone_style(Tone::Alert, true).fg);
     }
 
     #[test]

@@ -733,96 +733,95 @@ fn an_empty_console_waits_for_the_first_review_result_before_giving_the_all_clea
 }
 
 #[test]
-fn a_later_review_search_stays_visible_through_local_failure_and_recovery() {
+fn a_held_first_review_search_stays_visible_through_local_failure_and_recovery() {
     let roads = Roads::new();
     let env = &roads.env;
     let tree = roads.create("east");
-    roads.send(&tree, "lead-owl", "external:owner", "Survey the pier?", &[]);
+    let older = roads.send(&tree, "lead-owl", "external:owner", "Survey the pier?", &[]);
+    let newer = roads.send(&tree, "lead-owl", "external:owner", "Check the ramp?", &[]);
+    roads.set_message_time(&tree, &older, "2025-01-01T00:00:00Z");
+    roads.set_message_time(&tree, &newer, "2025-01-01T00:01:00Z");
     let gh = Reviews::install(env);
     gh.search(&[pull("roads/bridges", "Repair west pier", passing())]);
-    let (gate, screen) = ReadGate::with_command(env, gh.command(&["status", "-i"]));
-    screen.call(&["resize-window", "-x", "60", "-y", "24"]);
-    screen.show_needs();
-    let settled = screen.wait_for("complete first result and the narrow list", |text| {
-        needs_list_bottom(text, 60, 24).is_some() && text.contains("Repair west pier")
-    });
-    assert_eq!(gh.calls("reads"), "search\n");
     env.write("home/reviews/search-mode", "hold\n");
 
-    // Keep the production interval. Look for the fake process to enter the
-    // second search, then check the display without sending any more input.
-    let deadline = std::time::Instant::now() + Duration::from_secs(68);
-    while !env.path("home/reviews/search-child").exists() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "second search never ran"
-        );
-        std::thread::sleep(Duration::from_millis(250));
-    }
-    let second_search = screen.wait_for("later search shown during idle input", |text| {
+    let local_age = regex::Regex::new(r"\bLocal [0-9]+s\b").unwrap();
+    let reviews_age = regex::Regex::new(r"\bReviews [0-9]+s\b").unwrap();
+    let local_busy = |header: &str| header.contains("Local reading") || header.contains("Local…");
+    let reviews_busy =
+        |header: &str| header.contains("Reviews reading") || header.contains("Reviews…");
+    let selected = |text: &str| {
+        needs_rows(text).any(|row| row.starts_with('>') && row.contains("Survey the pier?"))
+    };
+    let (gate, screen) = ReadGate::with_command(env, gh.command(&["status", "-i"]));
+    env.wait_for("the held first search to start", || {
+        env.path("home/reviews/search-child").exists()
+    });
+    screen.wait_for("first search revealed without a keypress", |text| {
         text.lines()
             .next()
-            .is_some_and(|header| header.contains("Reviews reading") || header.contains("Reviews…"))
+            .is_some_and(|header| header.starts_with("[Tree]") && reviews_busy(header))
     });
-    assert_eq!(header_height(&settled), header_height(&second_search));
-    assert_eq!(
-        needs_rows(&settled).position(|row| row.contains("Repair west pier")),
-        needs_rows(&second_search).position(|row| row.contains("Repair west pier")),
+    screen.call(&["resize-window", "-x", "60", "-y", "24"]);
+    screen.show_needs();
+    let waiting = screen.wait_for(
+        "local items and the first search in the narrow list",
+        |text| {
+            needs_list_bottom(text, 60, 24).is_some()
+                && text.lines().next().is_some_and(reviews_busy)
+                && needs_rows(text)
+                    .any(|row| row.starts_with('>') && row.contains("Check the ramp?"))
+        },
     );
+    assert!(!waiting.contains("Repair west pier"), "{waiting}");
 
     gate.arm("manual", "list-windows");
     screen.keys(&["r"]);
     gate.entered("manual");
     let both = screen.wait_for("both reads on one line", |text| {
-        text.lines().next().is_some_and(|header| {
-            (header.contains("Local reading") || header.contains("Local…"))
-                && (header.contains("Reviews reading") || header.contains("Reviews…"))
-        })
+        text.lines()
+            .next()
+            .is_some_and(|header| local_busy(header) && reviews_busy(header))
     });
-    assert_eq!(header_height(&settled), header_height(&both));
+    assert_eq!(header_height(&waiting), header_height(&both));
     screen.keys(&["G"]);
-    screen.wait_for("review selected while the reads are held", |text| {
-        needs_rows(text).any(|row| row.starts_with('>') && row.contains("roads/bridges #42"))
-    });
+    screen.wait_for("local message selected while both reads are held", selected);
 
     gate.arm("automatic", "list-windows");
     gate.fail("manual");
     let failure = screen.wait_for("local failure alongside the ongoing search", |text| {
         text.lines().next().is_some_and(|header| {
-            (header.contains("Local failed") || header.contains("Local!"))
-                && (header.contains("Reviews reading") || header.contains("Reviews…"))
+            (header.contains("Local failed") || header.contains("Local!")) && reviews_busy(header)
         })
     });
-    assert!(
-        needs_rows(&failure).any(|row| row.starts_with('>') && row.contains("roads/bridges #42"))
-    );
+    assert!(selected(&failure), "{failure}");
 
     gate.entered("automatic");
     screen.wait_for("automatic local refresh", |text| {
-        text.lines().next().is_some_and(|header| {
-            (header.contains("Local reading") || header.contains("Local…"))
-                && (header.contains("Reviews reading") || header.contains("Reviews…"))
-        })
+        text.lines()
+            .next()
+            .is_some_and(|header| local_busy(header) && reviews_busy(header))
     });
+    // Leave room for a settled local age alongside the pending review cue.
+    screen.call(&["resize-window", "-x", "120", "-y", "36"]);
     gate.release("automatic");
-    screen.wait_for("local recovery while reviews remain busy", |text| {
+    let recovered = screen.wait_for("local recovery while reviews remain busy", |text| {
         text.lines().next().is_some_and(|header| {
-            header.contains("Local 0s")
-                && (header.contains("Reviews reading") || header.contains("Reviews…"))
+            local_age.is_match(header) && !local_busy(header) && reviews_busy(header)
         })
     });
+    assert!(selected(&recovered), "{recovered}");
+
     env.write("home/reviews/search-release", "");
-    screen.wait_for(
-        "the second search settles and keeps the selection",
-        |text| {
-            text.lines()
-                .next()
-                .is_some_and(|header| header.contains("Reviews 0s"))
-                && needs_rows(text)
-                    .any(|row| row.starts_with('>') && row.contains("roads/bridges #42"))
-        },
-    );
-    assert_eq!(gh.calls("reads"), "search\nsearch\n");
+    screen.wait_for("the first result appears and keeps the selection", |text| {
+        text.lines().next().is_some_and(|header| {
+            reviews_age.is_match(header)
+                && !reviews_busy(header)
+                && !header.contains("reviews unknown")
+        }) && needs_rows(text).any(|row| row.contains("Repair west pier"))
+            && selected(text)
+    });
+    assert_eq!(gh.calls("reads"), "search\n");
     screen.close();
 }
 
