@@ -303,6 +303,7 @@ enum Command {
         ///
         /// In the outside console's Needs you, Tree and details, j/k or arrows
         /// move and g/G go to the ends. Needs you moves by whole items.
+        /// Section headings and gaps take up space on a page.
         /// Page Up/Down moves by a page in lists and half a page in details.
         /// Ctrl-u/Ctrl-d always moves by half a page.
         /// In Tree, - folds quiet rows, + or = shows all, and Enter expands a

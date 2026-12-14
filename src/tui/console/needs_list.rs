@@ -5,7 +5,7 @@ use std::ops::Range;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
-use ratatui::text::Span;
+use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
 use super::draw::{age, panel, safe, wrap};
@@ -21,22 +21,32 @@ pub(super) struct Viewport {
     pub(super) offset: usize,
     pub(super) visible: Range<usize>,
     height: usize,
-    rows: Vec<u16>,
+    section_starts: Vec<bool>,
+    noticed_reviews: Option<usize>,
 }
 
 impl Viewport {
-    fn fit(&mut self, height: u16, rows: Vec<u16>, selected: usize) {
+    fn fit(
+        &mut self,
+        height: u16,
+        section_starts: Vec<bool>,
+        noticed_reviews: Option<usize>,
+        selected: usize,
+    ) {
         self.height = usize::from(height);
-        self.rows = rows;
+        self.section_starts = section_starts;
+        self.noticed_reviews = noticed_reviews;
         self.visible = 0..0;
-        if height < ITEM_HEIGHT || self.rows.is_empty() {
+        if height < ITEM_HEIGHT || self.section_starts.is_empty() {
             return;
         }
-        let start = self.offset.clamp(self.start_at(selected), selected);
-        let end = self.end_from(start);
+        let start = self
+            .offset
+            .clamp(self.start_at(selected, self.height), selected);
+        let end = self.end_from(start, self.height);
         // Fill from above when the viewport reaches the last item.
-        let start = if end == self.rows.len() {
-            self.start_at(end - 1)
+        let start = if end == self.section_starts.len() {
+            self.start_at(end - 1, self.height)
         } else {
             start
         };
@@ -44,33 +54,44 @@ impl Viewport {
         self.visible = start..end;
     }
 
-    // A page starting mid-section repeats the heading when there is room.
-    fn repeated_heading(&self, start: usize) -> usize {
-        usize::from(self.height > usize::from(ITEM_HEIGHT) && self.rows[start] == ITEM_HEIGHT)
+    fn standalone_notice(&self, end: usize) -> bool {
+        self.noticed_reviews
+            .is_some_and(|reviews| end <= reviews || self.height <= usize::from(ITEM_HEIGHT))
     }
 
-    fn end_from(&self, start: usize) -> usize {
-        let mut remaining = self.height - self.repeated_heading(start);
-        start
-            + self.rows[start..]
-                .iter()
-                .take_while(|&&height| {
-                    let Some(left) = remaining.checked_sub(usize::from(height)) else {
-                        return false;
-                    };
-                    remaining = left;
-                    true
-                })
-                .count()
+    fn shows_heading(&self, index: usize, first: bool) -> bool {
+        (first || self.section_starts[index])
+            && self.height
+                > usize::from(ITEM_HEIGHT) + usize::from(self.standalone_notice(index + 1))
     }
 
-    fn start_at(&self, end: usize) -> usize {
+    fn item_rows(&self, index: usize, first: bool) -> usize {
+        let heading_rows = if self.shows_heading(index, first) {
+            1 + usize::from(!first)
+        } else {
+            0
+        };
+        usize::from(ITEM_HEIGHT) + heading_rows
+    }
+
+    fn end_from(&self, start: usize, budget: usize) -> usize {
+        let mut used = 0;
+        for index in start..self.section_starts.len() {
+            used += self.item_rows(index, index == start);
+            if used + usize::from(self.standalone_notice(index + 1)) > budget {
+                return index;
+            }
+        }
+        self.section_starts.len()
+    }
+
+    fn start_at(&self, end: usize, budget: usize) -> usize {
         let mut start = end;
-        let mut used = usize::from(self.rows[end]) + self.repeated_heading(end);
+        let mut used = self.item_rows(end, true) + usize::from(self.standalone_notice(end + 1));
         while let Some(previous) = start.checked_sub(1) {
-            let additional = usize::from(self.rows[previous]) + self.repeated_heading(previous)
-                - self.repeated_heading(start);
-            if used + additional > self.height {
+            let additional = self.item_rows(previous, true) + self.item_rows(start, false)
+                - self.item_rows(start, true);
+            if used + additional > budget {
                 break;
             }
             used += additional;
@@ -83,20 +104,26 @@ impl Viewport {
         if self.visible.is_empty() {
             return selected;
         }
-        let target = movement.tree_target(selected, self.height, &self.rows);
-        if let Movement::Page(direction) = movement {
-            let start = target.min(selected);
-            let end = target.max(selected);
-            if end - start > 1 && self.end_from(start) <= end {
-                // The tree's page budget doesn't include a repeated heading.
-                return target.saturating_add_signed(-direction);
-            }
+        let last = self.section_starts.len() - 1;
+        let (direction, budget) = match movement {
+            Movement::Page(direction) => (direction, self.height),
+            Movement::HalfPage(direction) => (direction, self.height / 2 + 1),
+            _ => return movement.target(selected, last, self.height),
+        };
+        // Keep the selected item in the page budget for overlap. Step once
+        // when a second item cannot fit, including across a section boundary.
+        if direction > 0 {
+            self.end_from(selected, budget)
+                .saturating_sub(1)
+                .max((selected + 1).min(last))
+        } else {
+            self.start_at(selected, budget)
+                .min(selected.saturating_sub(1))
         }
-        target
     }
 
     fn range_title(&self, width: usize) -> Option<String> {
-        let total = self.rows.len();
+        let total = self.section_starts.len();
         if self.visible.len() == total {
             return None;
         }
@@ -127,63 +154,61 @@ impl Viewport {
 impl Console {
     pub(super) fn draw_needs(&mut self, frame: &mut Frame, area: Rect, colour: bool) {
         let mut block = panel("Needs you", true, colour);
-        let mut inner = block.inner(area);
+        let inner = block.inner(area);
         let panel_width = usize::from(inner.width);
         let measure = usize::from(inner.width.saturating_sub(GUTTER + 1)).min(110);
-        let notice = self.reviews.notice.filter(|_| !inner.is_empty());
-        inner.height -= u16::from(notice.is_some());
+        let notice = self.reviews.notice;
         let height = if measure >= 4 { inner.height } else { 0 };
-        let groups = || self.needs.items.chunk_by(|a, b| a.group() == b.group());
-        let mut rows = vec![ITEM_HEIGHT; self.needs.items.len()];
-        if height > ITEM_HEIGHT {
-            let mut start = 0;
-            for group in groups() {
-                rows[start] += 1;
-                start += group.len();
-            }
-        }
-        self.needs_view.fit(height, rows, self.selected);
+        let items = &self.needs.items;
+        let section_starts = (0..items.len())
+            .map(|i| i == 0 || items[i - 1].group() != items[i].group())
+            .collect();
+        let noticed_reviews = notice.map(|_| {
+            items
+                .iter()
+                .position(|need| matches!(need, Need::Review(_)))
+                .unwrap_or(items.len())
+        });
+        let view = &mut self.needs_view;
+        view.fit(height, section_starts, noticed_reviews, self.selected);
         if area.height >= 2
-            && let Some(title) = self.needs_view.range_title(panel_width)
+            && let Some(title) = view.range_title(panel_width)
         {
             block = block.title_bottom(title);
         }
         frame.render_widget(block, area);
-        if let Some(notice) = notice {
-            frame.render_widget(
-                Paragraph::new(format!(" {notice}")),
-                Rect {
-                    y: inner.bottom(),
-                    height: 1,
-                    ..inner
-                },
-            );
-        }
-        if self.needs.items.is_empty() {
-            frame.render_widget(Paragraph::new(" Nothing needs you"), inner);
+        if inner.is_empty() {
             return;
         }
-        let visible = &self.needs_view.visible;
+        let visible = &view.visible;
+        let notice_only = notice.filter(|_| view.standalone_notice(visible.end));
         let mut y = inner.y;
+        if items.is_empty() && (inner.height > 1 || notice_only.is_none()) {
+            frame.render_widget(Paragraph::new(" Nothing needs you"), inner);
+            y += 1;
+        }
         let mut start = 0;
-        for group in groups() {
+        for group in items.chunk_by(|a, b| a.group() == b.group()) {
             let end = start + group.len();
             let first = start.max(visible.start);
             let last = end.min(visible.end);
             if first < last {
-                if height > ITEM_HEIGHT {
-                    let name = group[0].group().name();
-                    let count = format!(" · {}", group.len());
-                    let name = address_label(
-                        name,
-                        panel_width.saturating_sub(Span::raw(&count).width() + 1),
-                    );
-                    frame.buffer_mut().set_stringn(
-                        inner.x,
-                        y,
-                        format!(" {name}{count}"),
-                        panel_width,
-                        Style::default().add_modifier(Modifier::BOLD),
+                let first_section = first == visible.start;
+                if view.shows_heading(first, first_section) {
+                    y += u16::from(!first_section);
+                    let review_notice = notice.filter(|_| matches!(group[0], Need::Review(_)));
+                    frame.render_widget(
+                        Paragraph::new(heading(
+                            group[0].group().name(),
+                            Some(group.len()),
+                            review_notice,
+                            panel_width,
+                        )),
+                        Rect {
+                            y,
+                            height: 1,
+                            ..inner
+                        },
                     );
                     y += 1;
                 }
@@ -220,7 +245,38 @@ impl Console {
             }
             start = end;
         }
+        if let Some(notice) = notice_only {
+            frame.render_widget(
+                Paragraph::new(heading("Reviews", None, Some(notice), panel_width)),
+                Rect {
+                    y,
+                    height: 1,
+                    ..inner
+                },
+            );
+        }
     }
+}
+
+fn heading(
+    name: &str,
+    count: Option<usize>,
+    notice: Option<&'static str>,
+    width: usize,
+) -> Line<'static> {
+    let count = count.map_or_else(String::new, |count| format!(" · {count}"));
+    let name = address_label(name, width.saturating_sub(Span::raw(&count).width() + 1));
+    let title = Span::styled(format!(" {name}{count}"), Modifier::BOLD);
+    let Some(notice) = notice else {
+        return Line::from(title);
+    };
+    let notice = if title.width() + 3 + Span::raw(notice).width() <= width {
+        notice
+    } else {
+        // The heading already names the subject. Keep room for the reason.
+        notice.strip_prefix("GitHub reviews ").unwrap_or(notice)
+    };
+    Line::from(vec![title, Span::raw(format!(" · {notice}"))])
 }
 
 fn preview(need: &Need, width: usize) -> ([String; 2], Tone) {

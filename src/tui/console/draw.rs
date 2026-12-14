@@ -641,6 +641,14 @@ mod tests {
             };
             let frame = render(&mut console, false);
             assert_eq!(frame, render(&mut console, true));
+            let assert_text_column = |frame: &str, text| {
+                let line = frame.lines().find(|line| line.contains(text)).unwrap();
+                assert_eq!(
+                    Span::raw(&line[..line.find(text).unwrap()]).width(),
+                    8,
+                    "{line}"
+                );
+            };
             for text in [
                 "harbor-engineering-c3d4/impl-k7p2",
                 "folder trust",
@@ -648,24 +656,19 @@ mod tests {
                 "Tee: pick",
                 "Deck benchmark slide",
                 "Open the catalog",
-                "Fresh-start this lead",
             ] {
-                let line = frame.lines().find(|line| line.contains(text)).unwrap();
-                assert_eq!(
-                    Span::raw(&line[..line.find(text).unwrap()]).width(),
-                    8,
-                    "{line}"
-                );
+                assert_text_column(&frame, text);
             }
             assert_eq!(frame, expected.trim_end(), "{width}×{height}");
             if width == 60 {
                 assert!(
-                    frame.contains("1–6 of 8 · pgdn:more") && !frame.contains("Reviews · 2"),
+                    frame.contains("1–5 of 8 · pgdn:more") && !frame.contains("Reviews · 2"),
                     "{frame}"
                 );
                 assert!(frame.contains("…+1") && frame.contains("…+2"), "{frame}");
                 console.key(KeyCode::Char('G').into(), &mut String::new(), || {});
                 let reviews = render(&mut console, false);
+                assert_text_column(&reviews, "Fresh-start this lead");
                 assert!(
                     reviews.contains("Reviews · 2") && reviews.contains("Draft lab note:"),
                     "{reviews}"
@@ -683,6 +686,7 @@ mod tests {
                     "{reviews}"
                 );
             } else {
+                assert_text_column(&frame, "Fresh-start this lead");
                 assert!(
                     frame.contains("Reviews · 2")
                         && !frame.contains("…+")

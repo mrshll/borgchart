@@ -185,6 +185,7 @@ messages and then Reviews. Each heading shows its item count. A tree's
 newest message sets its section's position. Items are newest first within a
 section, with unknown times last. Age starts at message publication, the
 blocked observation, or the latest review request.
+One blank line separates visible item sections.
 Every item takes two lines and the selected item has a `>` marker. Message
 previews join lines with spaces and omit an initial `NEED:`. A pull request
 shows its repository and number above its title, and a blocked member shows

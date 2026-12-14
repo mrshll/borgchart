@@ -4,6 +4,7 @@ Tree │ [Needs you]
 │ Blocked · 1                                                                                                          │
 │> 20m  harbor-engineering-c3d4/impl-k7p2                                                                              │
 │       folder trust                                                                                                   │
+│                                                                                                                      │
 │ harbor-design-a1b2 · 3                                                                                               │
 │  21h  Deck funding slide: pick a plate (example.test/artifact/7SrR) and band #111 or #000.                           │
 │                                                                                                                      │
@@ -11,21 +12,20 @@ Tree │ [Needs you]
 │       which if speed matters.                                                                                        │
 │  21h  Deck benchmark slide: keep boxes beside text (shipped), or switch to box over plate                            │
 │       (out/2026-12-09-deck/alt.pdf)?                                                                                 │
+│                                                                                                                      │
 │ harbor-engineering-c3d4 · 1                                                                                          │
 │  21h  Open the catalog pin PR from your fork (run in order): gh repo fork example/catalog --clone=false && gh pr     │
 │       create --repo example/catalog --head you:pin-2026-12 --title "Pin December catalog"                            │
+│                                                                                                                      │
 │ roads-engineering-general · 1                                                                                        │
 │   1d  Fresh-start this lead for the new role text (handoff: notes/handoff-2026-12-11.md): brg stop                   │
 │       roads-engineering-general/lead-ab12 && brg start roads-engineering-general/lead-ab12                           │
+│                                                                                                                      │
 │ Reviews · 2                                                                                                          │
 │   2d  example-org/example.org #354                                                                                   │
 │       December update: new subsets and the extended archive                                                          │
 │  43d  example-org/example.org #305                                                                                   │
 │       Draft lab note: latency-adjusted skill for virtual datasets and upstream sources                               │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │

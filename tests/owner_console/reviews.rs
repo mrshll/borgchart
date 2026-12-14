@@ -555,12 +555,18 @@ fn missing_auth_and_failed_search_leave_tree_usable() {
         ("error\n", "Retrying in a minute"),
     ] {
         env.write("home/reviews/search-mode", mode);
-        let screen = Screen::open(&env, &gh.command(&["status", "-i"]), "120", "36");
+        let screen = Screen::open(&env, &gh.command(&["status", "-i"]), "60", "24");
         screen.show_needs();
         let text = screen.wait(notice);
         assert_eq!(text.matches(notice).count(), 1, "{text}");
         assert!(
+            needs_rows(&text)
+                .any(|row| row.trim_start().starts_with("Reviews · ") && row.contains(notice)),
+            "{text}"
+        );
+        assert!(
             text.contains("needs you 0")
+                && text.contains("Nothing needs you")
                 && text.contains("tab/shift-tab:switch")
                 && !text.contains("upstream error"),
             "{text}"
@@ -624,7 +630,7 @@ fn paging_needs_uses_visible_rows_and_detail_scroll_clamps_after_resize() {
                     .any(|line| line.starts_with("│>") && line.contains(&repo))
             })
         };
-        // Eighteen interior lines leave one for the notice and one for the heading.
+        // The Reviews heading and its notice share one of the eighteen lines.
         let page = 8;
         screen.keys(&["PageDown"]);
         selected(page - 1);
@@ -710,11 +716,14 @@ fn paging_needs_uses_visible_rows_and_detail_scroll_clamps_after_resize() {
 }
 
 #[test]
-fn paging_needs_steps_in_both_directions_when_a_review_notice_leaves_room_for_one_item() {
+fn a_review_notice_follows_the_heading_while_paging_one_item_at_a_time() {
     let roads = Roads::new();
     let env = &roads.env;
     let gh = Reviews::install(env);
-    gh.search_page(&[], true);
+    gh.search_page(
+        &[pull("roads/bridges", "Repair west pier", passing())],
+        true,
+    );
     let east = roads.create("east");
     for i in 0..3 {
         let body = format!("Span {i:02} after reopening the west ramp");
@@ -726,14 +735,36 @@ fn paging_needs_steps_in_both_directions_when_a_review_notice_leaves_room_for_on
     screen.wait("reviews may be missing");
 
     let assert_visible = |i| {
-        let span = format!("Span {i:02}");
+        let review_visible = i == 3;
+        let span = if review_visible {
+            "roads/bridges".to_owned()
+        } else {
+            format!("Span {i:02}")
+        };
         let frame = screen.wait_for(&format!("{span} selected"), |text| {
             needs_rows(text).any(|row| row.starts_with('>') && row.contains(&span))
         });
-        assert!(frame.contains("reviews may be missing"), "{frame}");
+        let rows: Vec<_> = needs_rows(&frame).collect();
+        let heading = if review_visible {
+            "Reviews · 1 · "
+        } else {
+            "Reviews · GitHub"
+        };
+        let line = rows
+            .iter()
+            .find(|row| row.trim_start().starts_with(heading));
+        assert!(
+            line.is_some_and(|row| row.contains("reviews may be missing")),
+            "{frame}"
+        );
         assert_eq!(
-            needs_rows(&frame)
-                .filter(|row| row.contains("Span "))
+            frame.matches("reviews may be missing").count(),
+            1,
+            "{frame}"
+        );
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.contains("Span ") || row.contains("roads/bridges"))
                 .count(),
             1,
             "{frame}"
@@ -743,6 +774,8 @@ fn paging_needs_steps_in_both_directions_when_a_review_notice_leaves_room_for_on
     for (key, expected) in [
         ("PageDown", 1),
         ("PageDown", 2),
+        ("PageDown", 3),
+        ("PageUp", 2),
         ("PageUp", 1),
         ("PageUp", 0),
     ] {
@@ -774,6 +807,11 @@ fn truncated_review_pages_leave_verified_rows_and_show_one_notice() {
             screen.show_needs();
             let text = screen.wait("reviews may be missing");
             assert_eq!(text.matches("reviews may be missing").count(), 1, "{text}");
+            assert!(
+                needs_rows(&text).any(|row| row.trim_start().starts_with("Reviews · 1 · ")
+                    && row.contains("reviews may be missing")),
+                "{text}"
+            );
             assert!(
                 text.contains("needs you 1") && text.contains("Repair west pier"),
                 "{text}"

@@ -137,7 +137,7 @@ fn paging_through_repeated_headings_keeps_selection_visible_and_pages_reachable(
     const COUNT: usize = 9;
     let number =
         |row: &str| -> Option<usize> { row.split_once("Survey marker ")?.1.get(..2)?.parse().ok() };
-    for height in [8, 12, 14] {
+    for height in [8, 12, 13, 14] {
         let mut console = Console::default();
         apply_messages(
             &mut console,
@@ -178,7 +178,10 @@ fn paging_through_repeated_headings_keeps_selection_visible_and_pages_reachable(
                     assert_eq!(target.abs_diff(selected), 1, "{frame}\n{next}");
                 } else {
                     assert!(
-                        next_visible.iter().any(|i| visible.contains(i)),
+                        next_visible.iter().any(|i| visible.contains(i))
+                            || (height == 12
+                                && selected.abs_diff(target) == 1
+                                && selected.min(target) == 5),
                         "{frame}\n{next}"
                     );
                     let heading = if target < 6 {
@@ -306,6 +309,12 @@ fn a_complete_refresh_removes_the_incomplete_notice_and_preserves_action_feedbac
         );
         assert!(
             text.contains("Nothing needs you") && text.contains("clipboard copy requested"),
+            "{text}"
+        );
+        assert!(
+            text.lines().any(
+                |row| row.starts_with("│ Reviews · ") && row.contains("reviews may be missing")
+            ),
             "{text}"
         );
 

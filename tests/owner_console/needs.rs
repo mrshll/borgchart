@@ -179,11 +179,37 @@ fn forty_needs_stay_reachable_with_overlapping_pages_across_sections_and_resize(
         })
     };
     let mut current = first;
+    let mut checked_gap = false;
     for (key, end) in [("PageDown", 39), ("PageUp", 0)] {
         let mut seen = std::collections::BTreeSet::new();
         let mut reached_end = false;
         for _ in 0..40 {
             let visible = items(&current);
+            let rows: Vec<_> = needs_rows(&current).collect();
+            let sections: Vec<_> = rows
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| row.trim_start().starts_with("roads-"))
+                .map(|(i, _)| i)
+                .collect();
+            assert_eq!(sections.first(), Some(&0), "{current}");
+            for &heading in sections.iter().skip(1) {
+                // The previous item's blank second row and the section gap.
+                assert!(rows[heading - 3].contains("Survey marker"), "{current}");
+                assert!(
+                    rows[heading - 2..heading]
+                        .iter()
+                        .all(|row| row.trim().is_empty()),
+                    "{current}"
+                );
+                checked_gap = true;
+            }
+            for (i, row) in rows.iter().enumerate().skip(2) {
+                if row.contains("Survey marker") && !rows[i - 1].trim_start().starts_with("roads-")
+                {
+                    assert!(rows[i - 2].contains("Survey marker"), "{current}");
+                }
+            }
             seen.extend(visible.iter().copied());
             let mark = selected(&current);
             if mark.contains(&format!("Survey marker {end:02}")) {
@@ -206,11 +232,12 @@ fn forty_needs_stay_reachable_with_overlapping_pages_across_sections_and_resize(
             (0..40).collect::<Vec<_>>()
         );
     }
+    assert!(checked_gap, "paging should show more than one section");
 
     screen.keys(&["G"]);
     wait_selected(39);
     screen.keys(&["C-u"]);
-    wait_selected(35);
+    wait_selected(36);
     screen.keys(&["C-d"]);
     wait_selected(39);
     screen.keys(&["k"]);
@@ -227,11 +254,17 @@ fn forty_needs_stay_reachable_with_overlapping_pages_across_sections_and_resize(
         needs_panel_fills_frame(text, 200, 60) && selected(text).contains("Survey marker 39")
     });
     assert!(
-        wide.contains("roads-south · 10") && wide.contains("16–40 of 40"),
+        wide.contains("roads-south · 10") && wide.contains("17–40 of 40"),
         "{wide}"
     );
+    screen.keys(&["Space"]);
+    screen.wait_for("details for the selected item after resize", |text| {
+        text.contains("╭ > Message") && text.lines().any(|row| row.starts_with("│Survey marker 39"))
+    });
+    screen.keys(&["Escape"]);
+    wait_selected(39);
     screen.keys(&["g"]);
     let top = wait_selected(0);
-    assert!(top.contains("1–25 of 40"), "{top}");
+    assert!(top.contains("1–24 of 40"), "{top}");
     screen.close();
 }
