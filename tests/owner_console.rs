@@ -1295,13 +1295,24 @@ fn owner_console_preserves_action_target_over_resize_and_refresh() {
 
     let (gate, screen) =
         refresh::ReadGate::with_command(&roads.env, roads.env.cmd(&["status", "-i"]));
-    screen.wait_for("wide Tree with the blocked members", |text| {
+    let has_sustained_trust_block = |text: &str| {
+        text.lines().any(|row| {
+            row.trim_end_matches('│')
+                .split_once("blocked (folder trust) ")
+                .and_then(|(_, suffix)| suffix.split_whitespace().next())
+                .and_then(|age| age.strip_suffix('m'))
+                .and_then(|minutes| minutes.parse::<u8>().ok())
+                .is_some_and(|minutes| (2..60).contains(&minutes))
+        })
+    };
+    let wide_tree = screen.wait_for("wide Tree with the blocked members", |text| {
         text.contains("needs you 3")
             && text.contains("! 2 alerts")
             && text.contains("╭ > Tree ")
-            && text.contains("folder trust")
+            && has_sustained_trust_block(text)
             && text.contains("enter:attach/expand")
     });
+    assert!(!wide_tree.contains("brg attach"), "{wide_tree}");
     let needs_ready = |text: &str, width, height, action: &str| {
         needs_list_bottom(text, width, height).is_some()
             && text
@@ -1364,6 +1375,12 @@ fn owner_console_preserves_action_target_over_resize_and_refresh() {
             && text.contains("[Tree] │ Needs you")
             && text.contains("needs you 3")
             && text.contains("╭ > Tree ")
+            // Inline details can leave room for the trust state but no age.
+            && text
+                .lines()
+                .filter(|row| row.contains("? crew-oak") && row.contains("blocked (folder trust)"))
+                .count()
+                == 2
             && text
                 .lines()
                 .nth(22)

@@ -114,8 +114,8 @@ fn status_i_attaches_detaches_and_quits() {
         dump,
     );
     wait("alpha idle", || screen().contains("idle"), dump);
-    // The same tree and columns as `brg status`, and beta's row says to
-    // attach and answer its trust screen.
+    // The trust prompt and its age fit on beta's row even when the old
+    // command would have fitted in the details column.
     wait(
         "the tree with beta waiting at folder trust",
         || {
@@ -123,16 +123,19 @@ fn status_i_attaches_detaches_and_quits() {
             s.lines().any(|l| {
                 l.contains("├─ ? beta")
                     && l.contains("Λ example-model low")
-                    && l.contains("blocked (folder trust)")
-                    // `brg attach <team>/<beta's member>`
-                    && l.contains("brg attach team-")
-                    && l.contains("/beta-")
+                    && l.split_once("blocked (folder trust) ")
+                        .and_then(|(_, tail)| tail.split_whitespace().next())
+                        .is_some_and(|age| age.ends_with('s') || age.ends_with('m'))
             }) && s
                 .lines()
                 .any(|line| line.contains("alpha") && line.contains("[watcher]"))
         },
         dump,
     );
+    let tree = screen();
+    for repeated in ["waiting at folder trust", "brg attach", "blocked since"] {
+        assert!(!tree.contains(repeated), "{tree}");
+    }
 
     let registry: serde_json::Value =
         serde_json::from_slice(&fs::read(root.join("state/registry.json")).unwrap()).unwrap();
@@ -193,8 +196,32 @@ fn status_i_attaches_detaches_and_quits() {
         dump,
     );
 
-    // Enter on beta's row attaches to its trust screen.
-    tmux(&private, &outer, &["send-keys", "-t", "=o:", "j", "Enter"]);
+    // The short pane has room for one Tree row. Move past alpha and attach
+    // to the trust prompt from the row scrolled into view.
+    tmux(&private, &outer, &["resize-window", "-x", "60", "-y", "7"]);
+    wait(
+        "only the selected alpha row fits",
+        || {
+            let tree = screen();
+            tree.lines()
+                .any(|line| line.starts_with("│>") && line.contains("alpha"))
+                && !tree.contains("beta")
+        },
+        dump,
+    );
+    tmux(&private, &outer, &["send-keys", "-t", "=o:", "j"]);
+    wait(
+        "the selected blocked beta row fits after scrolling",
+        || {
+            screen().lines().any(|line| {
+                line.starts_with("│>")
+                    && line.contains("beta")
+                    && line.contains("blocked (folder trust)")
+            })
+        },
+        dump,
+    );
+    tmux(&private, &outer, &["send-keys", "-t", "=o:", "Enter"]);
     wait(
         "attached to beta",
         || clients() == 1 && screen().contains("Trust and continue"),
@@ -205,6 +232,11 @@ fn status_i_attaches_detaches_and_quits() {
         "back from beta",
         || clients() == 0 && screen().contains("back from beta"),
         dump,
+    );
+    tmux(
+        &private,
+        &outer,
+        &["resize-window", "-x", "210", "-y", "30"],
     );
 
     let folded = || {
@@ -219,7 +251,7 @@ fn status_i_attaches_detaches_and_quits() {
                 .any(|l| l.contains("spare-parked") && l.contains("stopped"))
             && !s.contains("▸ 1 stopped")
     };
-    assert!(folded(), "{}", dump());
+    wait("the folded rows return at full height", folded, dump);
     // Select the delivery member. Its row stays selected as the tree expands.
     tmux(&private, &outer, &["send-keys", "-t", "=o:", "k"]);
     let selected = || {
