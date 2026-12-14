@@ -362,7 +362,7 @@ fn owner_panes_see_publication_after_status_on_the_next_refresh() {
     roads.env.write("gates/second.go", "");
     let second_needs = screen.wait("Inspect the ramp?");
     screen.keys(&["BTab"]);
-    let second_tree = screen.wait("lead-owl → owner  Inspect the ramp?");
+    let second_tree = screen.wait("lead-owl -> @owner  Inspect the ramp?");
     screen.close();
     for frame in [first_tree, first_needs] {
         assert!(
@@ -502,22 +502,19 @@ fn outside_activity_shows_published_traffic_across_trees_without_exposing_it_els
         .skip(1);
     for (time, team, recipient, body) in [
         (
-            "02:00:02",
+            "02:00",
             &west,
-            "traffic",
+            "@traffic",
             "West deck is ready for the afternoon survey crew",
         ),
-        ("02:00:01", &east, "owner", "New east survey"),
-        ("02:00:00", &east, "scout-fox", member_text),
-        ("02:00:00", &east, "owner", "Old east survey"),
-        ("02:00:00", &west, "owner", "West bridge survey"),
+        ("02:00", &east, "@owner", "New east survey"),
+        ("02:00", &east, "scout-fox", member_text),
+        ("02:00", &east, "@owner", "Old east survey"),
+        ("02:00", &west, "@owner", "West bridge survey"),
     ] {
         let line = lines.next().unwrap();
         assert!(
-            line.split_whitespace()
-                .take(5)
-                .eq([time, team.as_str(), "lead-owl", "→", recipient,])
-                && line.contains(body),
+            line == format!("{team}  {time}  lead-owl -> {recipient}  {body}"),
             "{wide}"
         );
     }
@@ -626,7 +623,7 @@ fn outside_activity_shows_published_traffic_across_trees_without_exposing_it_els
 }
 
 #[test]
-fn activity_attributes_child_peer_and_outside_messages_to_their_actual_routes() {
+fn activity_routes_use_root_relative_names_and_leave_short_rows_unpadded() {
     let roads = Roads::new();
     let east = roads.create("east");
     let west = roads.create("west");
@@ -634,71 +631,157 @@ fn activity_attributes_child_peer_and_outside_messages_to_their_actual_routes() 
         .env
         .ok(&["create", &format!("{east}/span"), "--name", "fir"]);
     let child = format!("{east}/span-fir");
-    roads.env.ok(&["up", &child]);
+    let up = roads
+        .env
+        .cmd(&["up", &child])
+        .env("BORGCHART_SUFFIX_SEED", "42")
+        .output()
+        .unwrap();
+    assert!(up.status.success(), "{}", both(&up));
     let lead = roads.env.member(&child, "lead");
     roads
         .env
         .ok(&["create", &format!("{child}/scout"), "--name", "fox"]);
     let child_scout = format!("{child}/scout-fox");
     let east_lead = format!("{east}/lead-owl");
-    roads.send(&child, &lead, &child_scout, "Survey the span", &[]);
-    roads.send(&child, &lead, &east_lead, "Check the pier", &[]);
-    roads.send(&west, "lead-owl", &east_lead, "Inspect the bridge", &[]);
-    roads.env.ok(&[
+    let survey = roads.send(&child, &lead, &child_scout, "Survey the span", &[]);
+    let pier = roads.send(&child, &lead, &east_lead, "Check the pier", &[]);
+    let inspect = roads.send(&west, "lead-owl", &east_lead, "Inspect the bridge", &[]);
+    let request = roads.send(&east, "lead-owl", "external:owner", "Open the pier?", &[]);
+    let watch = roads.env.ok(&[
         "msg",
         "send",
         &child_scout,
-        "Watch the crossing",
+        "Watch the crossing. The far lane has a temporary barrier by the old stone pier.",
         "--external",
-        "ops",
+        "bridge-operations",
+        "--json",
     ]);
+    let watch: Value = serde_json::from_slice(&watch.stdout).unwrap();
+    for (tree, id, at) in [
+        (&east, survey.as_str(), "2026-01-01T12:34:01Z"),
+        (&east, pier.as_str(), "2026-01-01T12:34:02Z"),
+        (&east, inspect.as_str(), "2026-01-01T12:34:03Z"),
+        (&east, request.as_str(), "2026-01-01T12:34:04Z"),
+        (&east, watch["id"].as_str().unwrap(), "2026-01-01T12:34:05Z"),
+    ] {
+        roads.set_message_time(tree, id, at);
+    }
 
-    let screen = Screen::open(&roads.env, &roads.env.cmd(&["status", "-i"]), "120", "36");
-    let frame = screen.wait("Watch the crossing");
-    let mut columns = None;
-    for (body, team, sender, to) in [
-        ("Survey the span", &child, lead.as_str(), "scout-fox"),
-        ("Check the pier", &child, lead.as_str(), east_lead.as_str()),
-        ("Inspect the bridge", &west, "lead-owl", east_lead.as_str()),
+    let screen = Screen::open(
+        &roads.env,
+        roads.env.cmd(&["status", "-i"]).env("NO_COLOR", "1"),
+        "120",
+        "36",
+    );
+    let frame = screen.wait("Survey the span");
+    let mut rows = frame
+        .lines()
+        .skip_while(|line| !line.starts_with("── Activity "))
+        .skip(1);
+    for (team, sender, to, body) in [
         (
-            "Watch the crossing",
             &east,
-            "external:ops",
-            child_scout.as_str(),
+            "@bridge-operations",
+            "span-fir/scout-fox",
+            "Watch the crossing. The far lane has a temporary barrier by the old stone pier.",
+        ),
+        (&east, "lead-owl", "@owner", "Open the pier?"),
+        (&west, "lead-owl", east_lead.as_str(), "Inspect the bridge"),
+        (&east, "span-fir/lead", "lead-owl", "Check the pier"),
+        (
+            &east,
+            "span-fir/lead",
+            "span-fir/scout-fox",
+            "Survey the span",
         ),
     ] {
-        let line = frame.lines().find(|line| line.contains(body)).unwrap();
-        let fields: Vec<_> = line.split_whitespace().collect();
-        assert_eq!(&fields[1..5], &[team, sender, "→", to], "{frame}");
-        let start = |token| {
-            let byte = line.find(token).unwrap();
-            ratatui::text::Span::raw(&line[..byte]).width()
-        };
-        let actual = (start(team.as_str()), start(sender), start("→"));
-        assert_eq!(actual, *columns.get_or_insert(actual), "{frame}");
+        let line = rows.next().unwrap();
+        let label = format!("{team}  12:34  {sender} -> {to}  ");
+        let snippet = line
+            .strip_prefix(&label)
+            .unwrap_or_else(|| panic!("{line}"));
+        if body.starts_with("Watch") {
+            assert!(
+                snippet.starts_with("Watch the crossing") && snippet.ends_with('…'),
+                "{line}"
+            );
+        } else {
+            assert_eq!(snippet, body, "{line}");
+        }
     }
     screen.call(&["resize-window", "-t", "screen:", "-x", "60", "-y", "24"]);
     let narrow = screen.wait_for("a clipped outside route with its preview", |text| {
-        text.lines().any(|row| {
-            row.contains("roads-east") && row.contains(" :ops ") && row.contains("Watch the")
-        })
+        text.lines().count() == 24 && text.contains("Watch the")
     });
-    assert!(
-        narrow
-            .lines()
-            .any(|row| row.contains("…") && row.contains("→")),
-        "{narrow}"
-    );
-    let peer = narrow
+    let outside = narrow
         .lines()
-        .find(|row| row.contains("roads-west") && row.contains("Inspect the"))
-        .unwrap_or_else(|| panic!("{narrow}"));
-    let recipient = peer.split_once("→ ").unwrap().1;
+        .find(|row| row.contains("Watch the"))
+        .unwrap();
+    assert!(outside.starts_with("roads-east  12:34  @"), "{outside}");
     assert!(
-        recipient.contains("east/") && recipient.contains("wl"),
+        outside.contains(" -> ") && outside.ends_with('…'),
+        "{outside}"
+    );
+    assert!(
+        narrow.lines().any(|line| {
+            line.starts_with("roads-west  12:34  lead-owl -> roads-east/")
+                && line.contains("Inspect the")
+        }),
         "{narrow}"
     );
     screen.close();
+}
+
+#[test]
+fn activity_keeps_a_generated_name_when_a_stopped_or_deleted_rival_is_offscreen() {
+    let roads = Roads::new();
+    roads.env.write(
+        "templates/bridges/template.yaml",
+        "bus: {}\nroles:\n  lead: {prompt: lead.md, interactive: true}\n  scout: {prompt: scout.md, interactive: true, max: 2, start: false}\n",
+    );
+    let tree = roads.create("east");
+    roads
+        .env
+        .ok(&["create", &format!("{tree}/span"), "--name", "fir"]);
+    let child = format!("{tree}/span-fir");
+    roads.env.ok(&["up", &child]);
+    let lead = format!("{child}/{}", roads.env.member(&child, "lead"));
+    let scout_role = format!("{child}/scout");
+    roads.env.ok(&["create", &scout_role]);
+    let former = roads.env.member(&child, "scout");
+    let former_address = format!("{child}/{former}");
+    roads.send(&child, &former, &lead, "Former survey", &[]);
+    roads.env.ok(&["stop", &former_address]);
+    roads.env.ok(&["create", &scout_role]);
+    let current = roads
+        .env
+        .rows(&child)
+        .into_iter()
+        .find_map(|row| {
+            let member = row["member"].as_str()?;
+            (row["role"] == "scout" && member != former).then(|| member.to_owned())
+        })
+        .unwrap();
+    for body in ["Ramp clear", "Pier dry", "Deck open", "Current survey"] {
+        roads.send(&child, &current, &lead, body, &[]);
+    }
+    let cmd = roads.env.cmd(&["status", "-i"]);
+    for delete in [false, true] {
+        if delete {
+            roads.env.ok(&["delete", &former_address]);
+        }
+        let screen = Screen::open(&roads.env, &cmd, "120", "15");
+        let frame = screen.wait("Current survey");
+        assert!(
+            frame.contains(&format!(
+                "span-fir/{current} -> span-fir/lead  Current survey"
+            )),
+            "{frame}"
+        );
+        assert!(!frame.contains("Former survey"), "{frame}");
+        screen.close();
+    }
 }
 
 #[test]
@@ -758,7 +841,7 @@ fn owner_opens_on_tree_and_switches_to_needs_at_every_size() {
             && rows[ACTIVITY_RULE].starts_with("── Activity · UTC ")
             && rows[ACTIVITY_RULE].ends_with('─')
             && rows[ACTIVITY_RULE].chars().count() == NARROW_WIDTH
-            && rows[ACTIVITY_RULE + 1].contains("lead-owl → owner  Survey the pier?")
+            && rows[ACTIVITY_RULE + 1].contains("lead-owl -> @owner  Survey the pier?")
             && rows[NARROW_HEIGHT - 1].starts_with(fold_hint)
             && rows[NARROW_HEIGHT - 1].ends_with("q quit")
     };

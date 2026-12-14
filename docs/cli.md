@@ -160,22 +160,29 @@ Only `brg status -i` from an outside caller shows Activity previews. The panel
 at the bottom of Tree considers the last 64 message IDs in each readable tree,
 including acknowledged and member-to-member traffic. A backwards clock step can
 put a message with a later timestamp outside the last 64 IDs. Naming a team
-scopes Tree. Activity shows newest first with UTC times, the sender's full team
-path, and the route. A member recipient's name includes its team path when it
-differs from the row's team. For an outside sender, the team column names the
-message's tree and the route starts with `external:<name>`. Equal times are
-ordered by tree name, then newest sequence in that tree. A busy or unreadable
-store can leave gaps while other trees' traffic stays visible.
+scopes Tree. Activity shows one unpadded log line per message, like
+`roads-west  14:05  span-fir/lead -> @owner  Survey complete`. The bold label
+names the sender's root tree or, for an outside sender, the message's store
+tree. Member paths are relative to that root, and a recipient in another tree
+includes its root. Outside names start with `@` in either direction, so
+`@owner` is distinct from a member shown as `owner`. Sender and recipient use
+different colours, with plain UTC time, arrow and preview. Rows are sorted by
+the full recorded time, newest first, then by store tree name and newest
+sequence in that store. A busy or unreadable store can leave gaps while other
+trees' traffic stays visible.
+
+An ID with a generated-format suffix can display as its role when the
+snapshot confirms that role and its short name is unambiguous at that team
+path. Kept and stopped members, issued IDs in the root record, and addresses
+from the recent message windows all count when checking for conflicts.
+Addresses with no confirmed role keep their full names.
 
 The console keeps up to 64 recent rows for display and takes up to 1 KiB from
-the start of each message. The team and route columns align across visible rows.
-Narrow widths shorten labels to leave room for a one-line preview. An outside
-sender can shorten to `:name`. A shortened recipient team favors the end of
-its path. Long paths with similar endings can still look alike in narrow panes.
-In the Activity pane, the route drops below 40 columns and the clock drops
-below 26. The sender's team and preview share the remaining space, with only
-the preview below four columns. A trailing `…` marks a preview cut by the
-available columns or the 1 KiB input cap. A short terminal shows an
+the start of each message. The preview uses the space left by that row's
+labels. Narrow widths shorten long labels with `…` and keep the `@` on outside
+names. Below 26 columns, Activity shows the team and preview, and below seven
+columns it shows the preview alone. A trailing `…` marks a preview cut by
+the available columns or the 1 KiB input cap. A short terminal shows an
 `Activity hidden` rule with room for the Tree position cue. Viewing Activity
 leaves message state untouched.
 

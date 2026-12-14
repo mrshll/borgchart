@@ -1155,88 +1155,92 @@ mod tests {
     }
 
     #[test]
-    fn only_the_external_owner_route_is_bold_regardless_of_activity_order() {
+    fn activity_separates_endpoint_colours_and_distinguishes_owner_in_monochrome() {
         use ratatui::style::Color;
 
-        for (owner_time, member_time) in [("01", "03"), ("03", "01")] {
-            let mut console = Console::default();
-            let clock = |seconds| format!("2026-01-01T12:00:{seconds}Z");
-            for (seq, time, to, preview) in [
-                (
-                    1,
-                    owner_time,
-                    "external:owner",
-                    "Owner request for the survey",
-                ),
-                (
-                    2,
-                    member_time,
-                    "roads-west/owner",
-                    "Member update on the north pier",
-                ),
-                (3, "02", "external:archive", "Archive copy of the report"),
-            ] {
-                console.activity.record(
-                    "roads-west",
-                    &Record {
-                        from: "roads-west/crew-owl".into(),
-                        to: to.into(),
-                        ..request(seq, &clock(time), preview)
-                    },
-                );
-            }
-            for colour in [true, false] {
-                for width in [32, 118] {
-                    let mut terminal = Terminal::new(TestBackend::new(width, 5)).unwrap();
-                    let text = paint(&mut terminal, |frame| {
-                        console.draw_activity(frame, frame.area(), colour);
-                    });
-                    let buffer = terminal.backend().buffer();
-                    for (time, preview, owner) in [
-                        (owner_time, "Ow", true),
-                        (member_time, "Me", false),
-                        ("02", "Ar", false),
-                    ] {
-                        let (y, line) = text
-                            .lines()
-                            .enumerate()
-                            .find(|(_, line)| line.starts_with(&format!(" 12:00:{time} ")))
-                            .unwrap();
-                        let preview = line.find(preview).unwrap_or_else(|| panic!("{line}"));
-                        let preview = Span::raw(&line[..preview]).width() as u16;
-                        let cell = &buffer[(1, y as u16)];
-                        let faded = tone_style(Tone::Faded, colour).fg.unwrap_or(Color::Reset);
-                        assert_eq!(cell.fg, faded, "{line}");
-                        assert_eq!(cell.modifier, Modifier::empty(), "{line}");
-                        let route = if owner && width == 118 {
-                            Modifier::BOLD
-                        } else {
-                            Modifier::empty()
-                        };
-                        for x in 10..preview {
-                            let cell = &buffer[(x, y as u16)];
-                            if cell.symbol() != " " {
-                                assert_eq!(cell.fg, Color::Reset, "{line}");
-                                assert_eq!(cell.modifier, route, "{line}");
-                            }
-                        }
-                        let cell = &buffer[(preview, y as u16)];
-                        assert_eq!(cell.fg, Color::Reset, "{line}");
-                        assert_eq!(cell.modifier, Modifier::empty(), "{line}");
-                        if width == 32 {
-                            let marker = &buffer[(width - 1, y as u16)];
-                            assert_eq!(marker.symbol(), "…", "{line}");
-                            assert_eq!(marker.fg, Color::Reset, "{line}");
-                            assert_eq!(marker.modifier, Modifier::empty(), "{line}");
-                        }
-                    }
+        let mut console = Console::default();
+        for (seq, time, from, to, preview) in [
+            (
+                1,
+                "04",
+                "external:owner",
+                "roads-west/owner",
+                "Inspect the ramp",
+            ),
+            (
+                2,
+                "01",
+                "roads-west/owner",
+                "external:owner",
+                "Ramp inspected",
+            ),
+            (
+                3,
+                "03",
+                "roads-west/you",
+                "roads-west/owner",
+                "Open the ramp",
+            ),
+            (4, "02", "roads-west/owner", "roads-west/you", "Ramp opened"),
+        ] {
+            console.activity.record(
+                "roads-west",
+                &Record {
+                    from: from.into(),
+                    to: to.into(),
+                    ..request(seq, &format!("2026-01-01T12:00:{time}Z"), preview)
+                },
+            );
+        }
+        for colour in [true, false] {
+            let mut terminal = Terminal::new(TestBackend::new(80, 5)).unwrap();
+            let text = paint(&mut terminal, |frame| {
+                console.draw_activity(frame, frame.area(), colour);
+            });
+            let buffer = terminal.backend().buffer();
+            let expected = [
+                ("@owner", "owner", "Inspect the ramp"),
+                ("you", "owner", "Open the ramp"),
+                ("owner", "you", "Ramp opened"),
+                ("owner", "@owner", "Ramp inspected"),
+            ];
+            for (y, (from, to, preview)) in expected.iter().enumerate() {
+                let team = "roads-west";
+                let expected = format!("{team}  12:00  {from} -> {to}  {preview}");
+                assert_eq!(text.lines().nth(y).unwrap().trim_end(), expected);
+                let from_start = team.len() + "  12:00  ".len();
+                let arrow_start = from_start + from.len();
+                let to_start = arrow_start + " -> ".len();
+                let to_end = to_start + to.len();
+                let sender = &buffer[(from_start as u16, y as u16)];
+                let recipient = &buffer[(to_start as u16, y as u16)];
+                if colour {
+                    assert_ne!(sender.fg, Color::Reset);
+                    assert_ne!(recipient.fg, Color::Reset);
+                    assert_ne!(sender.fg, recipient.fg);
+                }
+                for x in 0..expected.len() {
+                    let cell = &buffer[(x as u16, y as u16)];
+                    let fg = if colour && (from_start..arrow_start).contains(&x) {
+                        sender.fg
+                    } else if colour && (to_start..to_end).contains(&x) {
+                        recipient.fg
+                    } else {
+                        Color::Reset
+                    };
+                    let modifier = if colour && x < team.len() {
+                        Modifier::BOLD
+                    } else {
+                        Modifier::empty()
+                    };
+                    assert_eq!((cell.fg, cell.modifier), (fg, modifier), "{expected}");
                 }
             }
         }
     }
 
     #[test]
-    fn activity_keeps_team_and_preview_readable_as_clock_and_route_drop() {
+    fn activity_keeps_preview_space_when_long_paths_are_clipped() {
         let mut console = Console::default();
         let record = Record {
             ack_required: true,
@@ -1278,38 +1282,42 @@ mod tests {
                     .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{202e}'))),
                 "{screen}"
             );
-            if width > 1 {
-                let (west, pier) = if width <= 4 {
-                    ("W…", "P…")
-                } else {
-                    ("We", "Pi")
-                };
-                assert!(rows[0].contains(west) && rows[1].contains(pier), "{screen}");
+            for row in &rows[..2] {
+                assert_eq!(row.contains("01:02  "), width >= 26, "{screen}");
+                assert_eq!(row.contains(" -> "), width >= 26, "{screen}");
             }
-            if width >= 16 {
-                for (row, child, preview) in [(rows[0], "oak", "West"), (rows[1], "fir", "Pier A")]
-                {
-                    let (identity, _) = row.split_once(preview).expect(&screen);
-                    assert!(identity.contains(child), "{screen}");
-                    assert_eq!(identity.contains("01:02:03"), width >= 26, "{screen}");
-                    assert_eq!(identity.contains('→'), width >= 40, "{screen}");
+            match width {
+                1 => assert_eq!(&rows[..2], &["…", "…"]),
+                2 | 4 | 6 => {
+                    assert!(
+                        rows[0].starts_with('W') && rows[1].starts_with('P'),
+                        "{screen}"
+                    );
                 }
-            }
-            if width == 60 {
-                assert!(
-                    rows[0].contains('…') && rows[1].contains("Pier A 橋"),
-                    "{screen}"
-                );
-                let sibling = rows[1].split_once('→').unwrap().1;
-                assert!(
-                    sibling.contains("oak/") && sibling.contains("lm"),
-                    "{screen}"
-                );
+                16 | 24 | 25 => {
+                    assert!(
+                        rows[0].contains("West") && rows[1].contains("Pier"),
+                        "{screen}"
+                    );
+                }
+                26 => {
+                    assert!(
+                        rows[0].ends_with("W…") && rows[1].ends_with("P…"),
+                        "{screen}"
+                    );
+                }
+                60 => {
+                    assert!(
+                        rows[0].contains('…') && rows[1].contains("Pier A 橋"),
+                        "{screen}"
+                    );
+                }
+                _ => {}
             }
             if width == 200 {
                 assert!(
-                    rows[0].contains("→ bridge-crew-eastbound")
-                        && rows[1].contains("→ roads-west/river-crossing-span-oak/crew-elm")
+                    rows[0].contains("-> river-crossing-span-oak/bridge-crew-eastbound")
+                        && rows[1].contains("-> river-crossing-span-oak/crew-elm")
                         && rows[1].contains("Pier A 橋")
                         && rows[1].contains("BC D"),
                     "{screen}"
@@ -1347,7 +1355,7 @@ mod tests {
             });
             let content = text.lines().next().unwrap();
             let preview = if width >= 120 {
-                content.split_once("→ owner  ").unwrap().1
+                content.split_once("-> @owner  ").unwrap().1
             } else {
                 content
             };
@@ -1393,15 +1401,15 @@ mod tests {
         let screen = paint(&mut terminal, |frame| {
             console.draw(frame, &[], false, "", false, |_, _, _| None);
         });
-        let traffic: Vec<_> = screen.lines().filter(|row| row.contains(" → ")).collect();
+        let traffic: Vec<_> = screen.lines().filter(|row| row.contains(" -> ")).collect();
         assert_eq!(traffic.len(), 64);
         assert!(
-            traffic[0].contains("00:01:09 roads-west  crew-west → lead-owl  Pier survey 69"),
+            traffic[0].contains("roads-west  00:01  crew-west -> lead-owl  Pier survey 69"),
             "newest row: {}",
             traffic[0]
         );
         assert!(
-            traffic[63].contains("00:00:06 roads-east  crew-east → lead-owl  Pier survey 06"),
+            traffic[63].contains("roads-east  00:00  crew-east -> lead-owl  Pier survey 06"),
             "oldest row: {}",
             traffic[63]
         );

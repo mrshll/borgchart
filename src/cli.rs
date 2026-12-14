@@ -327,8 +327,10 @@ enum Command {
         /// fresh read. GitHub keeps its own refresh interval.
         /// Esc returns from Tree to the selected need.
         /// Esc in the Needs list selects the first need.
-        /// Activity previews recent messages across trees when height allows,
-        /// drawn from the last 64 message IDs per tree.
+        /// Activity shows recent messages across trees when height allows.
+        /// Each line shows the root tree, UTC HH:MM, sender -> recipient,
+        /// and a preview. Outside names start with @. Activity draws from
+        /// the last 64 message IDs per tree.
         /// q quits from the top level. Inside a team, j/k or arrows move,
         /// a shows all or folds quiet rows, Enter expands or attaches,
         /// and r refreshes.

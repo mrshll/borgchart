@@ -1,7 +1,7 @@
 //! Bounded display rows from the owner console's recent message reads.
 
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::SystemTime;
 
 use ratatui::buffer::CellWidth;
@@ -9,31 +9,35 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::bus::record::{EXTERNAL_PREFIX, Record};
-use crate::bus::store::{ACTIVITY_LIMIT, TO_OWNER};
+use crate::bus::store::ACTIVITY_LIMIT;
 use crate::bus::time::parse_utc;
-use crate::tree::Tone;
+use crate::registry::split_id;
+use crate::tree::palette;
 
-use super::{safe_chars, tone_style};
+use super::{Section, rgb, safe_chars};
 
 const PREVIEW_BYTES: usize = 1024;
-const CLOCK_CELLS: usize = 10;
-const ROUTE_SPACES: usize = 7; // Two gaps of two cells and " → ".
-const MIN_CLOCK_WIDTH: usize = 26;
-const MIN_ROUTE_WIDTH: usize = 40;
+const ROUTE_CELLS: usize = 15; // HH:MM, three gaps of two cells, and " -> ".
+const MIN_LABEL_CELLS: usize = 3;
+const MIN_ROUTE_WIDTH: usize = ROUTE_CELLS + 3 * MIN_LABEL_CELLS + 2;
 
 #[derive(Default)]
 pub(super) struct Activity {
     rows: BTreeMap<(SystemTime, Reverse<String>, u64), Traffic>,
+    observed: BTreeMap<String, BTreeSet<String>>,
 }
 
 struct Traffic {
     clock: String,
     team: String,
-    from: String,
-    to_team: Option<String>,
-    to: String,
-    to_owner: bool,
+    from: Endpoint,
+    to: Endpoint,
     preview: String,
+}
+
+struct Endpoint {
+    team: Option<String>,
+    name: String,
 }
 
 impl Activity {
@@ -41,6 +45,17 @@ impl Activity {
         let Some(at) = parse_utc(&record.at) else {
             return;
         };
+        let (from_team, from) = endpoint(tree, &record.from);
+        let (to_team, to) = endpoint(tree, &record.to);
+        // The whole bounded window is evidence, even when a row is too old to display.
+        for (team, name) in [(from_team, from), (to_team, to)] {
+            if let Some(team) = team {
+                self.observed
+                    .entry(team.into())
+                    .or_default()
+                    .insert(name.into());
+            }
+        }
         // Newest timestamp first, then tree name and newest store sequence.
         let key = (at, Reverse(tree.to_owned()), record.seq);
         if self.rows.len() == ACTIVITY_LIMIT {
@@ -67,130 +82,223 @@ impl Activity {
             }
             preview.push('…');
         }
-        let (from_team, from) = endpoint(&record.from);
-        let (to_team, to) = endpoint(&record.to);
-        let to_owner = record.to == TO_OWNER;
-        // Peer messages live in the recipient's store. Only outside senders
-        // or unqualified addresses need the store's tree as their context.
-        // Both the decoded addresses and the registered tree ID are ASCII.
-        let team = from_team.unwrap_or(tree);
+        // Peer messages live in the recipient's store. An outside sender uses
+        // that store as context; a member uses the root of its own team path.
+        let team = from_team.unwrap_or(tree).split('/').next().unwrap_or(tree);
         self.rows.insert(
             key,
             Traffic {
-                clock: record.at[11..19].into(),
+                clock: record.at[11..16].into(),
                 team: team.into(),
-                from: from.into(),
-                to_team: to_team.filter(|other| *other != team).map(str::to_owned),
-                to: to.strip_prefix(EXTERNAL_PREFIX).unwrap_or(to).into(),
-                to_owner,
+                from: Endpoint::new(from_team, from),
+                to: Endpoint::new(to_team, to),
                 preview,
             },
         );
+    }
+
+    pub(super) fn name_members(&mut self, sections: &[Section]) {
+        let observed = std::mem::take(&mut self.observed);
+        let mut members = BTreeMap::<&str, BTreeMap<&str, &str>>::new();
+        for section in sections {
+            // The root's registry record includes deleted IDs as well as stopped members.
+            if observed.contains_key(&section.inst.id) {
+                members.entry(&section.inst.id).or_default().extend(
+                    section
+                        .inst
+                        .record
+                        .members
+                        .iter()
+                        .map(|(name, issued)| (name.as_str(), issued.role.as_str())),
+                );
+            }
+            for row in &section.rows {
+                if row.instance != section.inst.id
+                    && observed.contains_key(&row.instance)
+                    && let (Some(member), Some(role)) = (&row.member, &row.role)
+                {
+                    members
+                        .entry(&row.instance)
+                        .or_default()
+                        .insert(member, role);
+                }
+            }
+        }
+        let short: BTreeMap<_, _> = members
+            .iter()
+            .map(|(&team, members)| (team, short_names(members, observed.get(team))))
+            .collect();
+        for row in self.rows.values_mut() {
+            for end in [&mut row.from, &mut row.to] {
+                if let Some(team) = end.team.as_deref()
+                    && let Some(name) = short
+                        .get(team)
+                        .and_then(|names| names.get(end.name.as_str()))
+                {
+                    end.name = (*name).into();
+                }
+            }
+        }
     }
 
     pub(super) fn lines(&self, width: u16, height: u16, colour: bool) -> Vec<Line<'_>> {
         if self.rows.is_empty() && height > 0 {
             return vec![Line::raw(" No recent messages")];
         }
-        let width = usize::from(width);
-        let visible = self.rows.values().rev().take(usize::from(height));
-        let columns = (width >= MIN_ROUTE_WIDTH).then(|| {
-            let mut longest = [1; 3];
-            let mut qualified = false;
-            for row in visible.clone() {
-                let to_team = row.to_team.as_ref().map_or(0, |team| team.len() + 1);
-                qualified |= to_team > 0;
-                let lengths = [row.team.len(), row.from.len(), to_team + row.to.len()];
-                for (max, measured) in longest.iter_mut().zip(lengths) {
-                    *max = (*max).max(measured);
-                }
-            }
-            let space = width - CLOCK_CELLS - ROUTE_SPACES;
-            // Preserve a preview even when every label needs clipping.
-            let budget = space - (space / 3).clamp(2, 12);
-            column_widths(longest, budget, qualified)
-        });
-        visible
-            .map(|traffic| traffic.line(width, columns, colour))
+        self.rows
+            .values()
+            .rev()
+            .take(usize::from(height))
+            .map(|traffic| traffic.line(usize::from(width), colour))
             .collect()
     }
 }
 
-fn column_widths(longest: [usize; 3], budget: usize, qualified: bool) -> [usize; 3] {
-    let sender = budget / 4;
-    // A qualified recipient has a team and a name to fit.
-    let recipient = if qualified {
-        (budget - sender) / 2
-    } else {
-        sender
-    };
-    let shares = [budget - sender - recipient, sender, recipient];
-    let mut widths = std::array::from_fn(|i| shares[i].min(longest[i]));
-    let mut spare = budget - widths.iter().sum::<usize>();
-    for (width, longest) in widths.iter_mut().zip(longest) {
-        let extra = (longest - *width).min(spare);
-        *width += extra;
-        spare -= extra;
+fn short_names<'a>(
+    members: &BTreeMap<&'a str, &'a str>,
+    observed: Option<&BTreeSet<String>>,
+) -> BTreeMap<&'a str, &'a str> {
+    let mut roles = BTreeMap::new();
+    for (&member, &role) in members {
+        roles
+            .entry(role)
+            .and_modify(|one| *one = None)
+            .or_insert(Some(member));
+    }
+    for name in observed.into_iter().flatten() {
+        if members.contains_key(name.as_str()) {
+            continue;
+        }
+        // Unknown history can rule a short name out. It cannot establish an issued role.
+        for base in
+            std::iter::once(name.as_str()).chain(name.match_indices('-').map(|(i, _)| &name[..i]))
+        {
+            if let Some(one) = roles.get_mut(base) {
+                *one = None;
+            }
+        }
+    }
+    roles
+        .into_iter()
+        .filter_map(|(role, member)| {
+            let member = member?;
+            (split_id(member).is_some_and(|(base, _)| base == role) && !members.contains_key(role))
+                .then_some((member, role))
+        })
+        .collect()
+}
+
+impl Traffic {
+    fn line(&self, width: usize, colour: bool) -> Line<'_> {
+        let team_style = if colour {
+            Style::default().add_modifier(Modifier::BOLD)
+        } else {
+            Style::default()
+        };
+        let mut line = Line::default();
+        if width >= MIN_ROUTE_WIDTH {
+            let from = self.from.relative(&self.team);
+            let to = self.to.relative(&self.team);
+            let available = width - ROUTE_CELLS;
+            let preview = Span::raw(&self.preview)
+                .width()
+                .min(12)
+                .min(available - 3 * MIN_LABEL_CELLS);
+            let [team_width, from_width, to_width] =
+                fit_labels([self.team.len(), from.len(), to.len()], available - preview);
+            let endpoint_ink = |value| {
+                if colour {
+                    Style::default().fg(rgb(value))
+                } else {
+                    Style::default()
+                }
+            };
+            line.push_span(Span::styled(clipped(&self.team, team_width, 0), team_style));
+            line.push_span(Span::raw(format!("  {}  ", self.clock)));
+            line.push_span(Span::styled(
+                clip_endpoint(&from, from_width),
+                endpoint_ink(palette::BUSY),
+            ));
+            line.push_span(Span::raw(" -> "));
+            line.push_span(Span::styled(
+                clip_endpoint(&to, to_width),
+                endpoint_ink(palette::ODD),
+            ));
+            line.push_span(Span::raw("  "));
+        } else if width >= 7 {
+            line.push_span(Span::styled(
+                clipped(&self.team, (width - 2) / 2, 0),
+                team_style,
+            ));
+            line.push_span(Span::raw("  "));
+        }
+        line.push_span(Span::raw(label(
+            &self.preview,
+            width.saturating_sub(line.width()),
+        )));
+        line
+    }
+}
+
+fn fit_labels(mut widths: [usize; 3], budget: usize) -> [usize; 3] {
+    // Give short labels only what they need, trimming the longest labels first.
+    let mut excess = widths.iter().sum::<usize>().saturating_sub(budget);
+    while excess > 0 {
+        let longest = widths.iter_mut().max().expect("three label widths");
+        *longest -= 1;
+        excess -= 1;
     }
     widths
 }
 
-impl Traffic {
-    fn line(&self, width: usize, columns: Option<[usize; 3]>, colour: bool) -> Line<'_> {
-        let faded = tone_style(Tone::Faded, colour);
-        let mut line = Line::default();
-        let mut remaining = width;
-        if width >= MIN_CLOCK_WIDTH {
-            line.push_span(Span::styled(format!(" {} ", self.clock), faded));
-            remaining -= CLOCK_CELLS;
-        }
-        if let Some([team, from, to]) = columns {
-            let team = padded(clipped(&self.team, team, 0), team);
-            let sender = self
-                .from
-                .strip_prefix(EXTERNAL_PREFIX)
-                .filter(|_| self.from.len() > from);
-            let sender = match sender {
-                // Keep the colon that marks an outside endpoint when clipped.
-                Some(name) => format!(":{}", clipped(name, from - 1, 0)),
-                None => clipped(&self.from, from, 0),
-            };
-            let from = padded(sender, from);
-            let to = self.recipient(to);
-            let route_style = if self.to_owner {
-                Style::default().add_modifier(Modifier::BOLD)
+impl Endpoint {
+    fn new(team: Option<&str>, name: &str) -> Self {
+        Self {
+            team: team.map(str::to_owned),
+            name: if team.is_some() {
+                name.into()
             } else {
-                Style::default()
-            };
-            line.push_span(Span::styled(format!("{team}  {from} → {to}"), route_style));
-            line.push_span(Span::raw("  "));
-        } else if remaining >= 4 {
-            // Keep the team and some text when the complete route won't fit.
-            line.push_span(Span::raw(clipped(&self.team, (remaining - 1) / 2, 0)));
-            line.push_span(Span::raw(" "));
+                format!("@{name}")
+            },
         }
-        let preview_width = width.saturating_sub(line.width());
-        line.push_span(Span::raw(label(&self.preview, preview_width)));
-        line
     }
 
-    fn recipient(&self, width: usize) -> String {
-        let Some(team) = &self.to_team else {
-            return clipped(&self.to, width, 0);
-        };
-        if team.len() + 1 + self.to.len() <= width {
-            return format!("{team}/{}", self.to);
+    fn relative(&self, root: &str) -> String {
+        match self.team.as_deref() {
+            None => self.name.clone(),
+            Some(team) if team == root => self.name.clone(),
+            Some(team) => {
+                let path = team
+                    .strip_prefix(root)
+                    .and_then(|tail| tail.strip_prefix('/'))
+                    .unwrap_or(team);
+                format!("{path}/{}", self.name)
+            }
         }
-        let available = width - 1;
-        let team_width = team
-            .len()
-            .min((available * 2 / 3).max(available.saturating_sub(self.to.len())));
-        format!(
-            "{}/{}",
-            clipped(team, team_width, 8),
-            clipped(&self.to, available - team_width, 0),
-        )
     }
+}
+
+fn clip_endpoint(text: &str, width: usize) -> String {
+    if text.len() <= width {
+        return text.to_owned();
+    }
+    if let Some(name) = text.strip_prefix('@') {
+        return format!("@{}", clipped(name, width - 1, 0));
+    }
+    if width >= 5
+        && let Some((path, name)) = text.rsplit_once('/')
+    {
+        let available = width - 1;
+        let path_width = path
+            .len()
+            .min((available - name.len().min(4)).max(available / 2));
+        return format!(
+            "{}/{}",
+            clipped(path, path_width, 4),
+            clipped(name, available - path_width, 0)
+        );
+    }
+    clipped(text, width, 0)
 }
 
 fn prefix(text: &str) -> &str {
@@ -201,23 +309,16 @@ fn prefix(text: &str) -> &str {
     &text[..end]
 }
 
-fn endpoint(address: &str) -> (Option<&str>, &str) {
-    if !address.starts_with(EXTERNAL_PREFIX)
-        && let Some((team, name)) = address.rsplit_once('/')
-    {
-        return (Some(team), name);
+fn endpoint<'a>(tree: &'a str, address: &'a str) -> (Option<&'a str>, &'a str) {
+    if let Some(name) = address.strip_prefix(EXTERNAL_PREFIX) {
+        return (None, name);
     }
-    (None, address)
-}
-
-fn padded(mut text: String, width: usize) -> String {
-    let padding = width - Span::raw(&text).width();
-    text.extend(std::iter::repeat_n(' ', padding));
-    text
+    let (team, name) = address.rsplit_once('/').unwrap_or((tree, address));
+    (Some(team), name)
 }
 
 // Validated ASCII addresses can be measured and sliced without scanning the
-// part that will be elided. A recipient qualifier gives its suffix first claim.
+// part that will be elided.
 pub(super) fn clipped(text: &str, width: usize, min_tail: usize) -> String {
     if text.len() <= width {
         return text.to_owned();
@@ -253,4 +354,25 @@ pub(super) fn label(name: &str, width: usize) -> String {
         }
     }
     short
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_roles_do_not_take_bare_names_or_guess_from_a_hyphenated_end() {
+        let members = BTreeMap::from([
+            ("lead-2345", "lead"),
+            ("crew-2345", "crew"),
+            ("crew", "line-crew"),
+            ("scout-river-west", "scout"),
+            ("watch-2345", "watch"),
+        ]);
+        let observed = BTreeSet::from(["watch".to_owned(), "stranger-2345".to_owned()]);
+        assert_eq!(
+            short_names(&members, Some(&observed)),
+            BTreeMap::from([("lead-2345", "lead")]),
+        );
+    }
 }
