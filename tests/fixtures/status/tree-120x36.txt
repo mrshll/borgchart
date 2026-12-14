@@ -23,9 +23,9 @@ borgchart    needs you 3  ! 1 alert  · 1 idle
 │                                                                                                                      │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭ Activity · UTC ──────────────────────────────────────────────────────────────────────────────────────────────────────╮
-│ 11:59:57 crew-ash → crew-elm  The west pier survey finished before the rain. The crew packed the survey equipment, ch│
-│ 11:22:00 crew-owl-01 → owner  Approve bridge detour? After the night test.                                           │
-│                                                                                                                      │
+│ 11:59:57 roads-east/span-fir           crew-ash    → crew-elm  The west pier survey finished before the rain. The cre│
+│ 11:30:00 roads-west                    lead-owl    → roads-east/lead-owl  Inspect the bridge                         │
+│ 11:22:00 roads-west-bridge-inspection  crew-owl-01 → owner  Approve bridge detour? After the night test.             │
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │

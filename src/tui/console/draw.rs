@@ -443,13 +443,13 @@ mod tests {
             vec![lead, blocked],
             false,
         );
-        let request = request(
+        let owner_request = request(
             1,
             "2026-01-01T11:22:00Z",
             "Approve bridge detour?\nAfter the night test.",
         );
         let mut console = Console::default();
-        console.activity.record(TEAM, &request);
+        console.activity.record(TEAM, &owner_request);
         console.activity.record(
             "roads-east",
             &Record {
@@ -459,13 +459,21 @@ mod tests {
                 from: "roads-east/span-fir/crew-ash".into(),
                 to: "roads-east/span-fir/crew-elm".into(),
                 body: LONG_TRAFFIC.into(),
-                ..request.clone()
+                ..owner_request.clone()
+            },
+        );
+        console.activity.record(
+            "roads-east",
+            &Record {
+                from: "roads-west/lead-owl".into(),
+                to: "roads-east/lead-owl".into(),
+                ..request(3, "2026-01-01T11:30:00Z", "Inspect the bridge")
             },
         );
         console.needs.items.extend([
             Need::Message(Message {
                 tree: TEAM.into(),
-                record: request,
+                record: owner_request,
             }),
             trust,
         ]);
@@ -552,8 +560,9 @@ mod tests {
             if width == 60 {
                 assert!(review.contains('…') && !review.contains(REPO), "{needs}");
             } else if width == 200 {
+                let lead_in = LONG_TRAFFIC.rsplit_once(' ').unwrap().0;
                 assert!(
-                    review.contains(REPO) && tree.contains(LONG_TRAFFIC),
+                    review.contains(REPO) && tree.contains(lead_in),
                     "{needs}\n{tree}"
                 );
             }
@@ -619,7 +628,7 @@ mod tests {
     }
 
     #[test]
-    fn activity_clips_wide_previews_and_keeps_controls_inside_one_row() {
+    fn activity_keeps_team_and_preview_readable_as_clock_and_route_drop() {
         let mut console = Console::default();
         let record = Record {
             ack_required: true,
@@ -627,11 +636,11 @@ mod tests {
             id: "m1".into(),
             seq: 1,
             at: "2026-01-01T01:02:03.000Z".into(),
-            from: "roads-west/span-east/crew-ash".into(),
-            to: "roads-west/lead-owl".into(),
+            from: "roads-west/river-crossing-span-fir/crew-ash".into(),
+            to: "roads-west/river-crossing-span-oak/crew-elm".into(),
             reply_to: Vec::new(),
             // The ASCII byte beyond the visible preview puts byte 1024 inside a wide character.
-            body: "Pier\tA\r\n橋\u{2028}B\u{001b}\u{0085}\u{202e}C".to_owned()
+            body: "Pier\tA\r\n橋\u{2028}B\u{001b}\u{0085}\u{202e}C\u{2029}D".to_owned()
                 + &"橋".repeat(50)
                 + "."
                 + &"橋".repeat(450),
@@ -642,43 +651,61 @@ mod tests {
             &Record {
                 id: "m2".into(),
                 seq: 2,
-                from: "roads-west/span-east/inspection-crew-westbound".into(),
-                to: "roads-west/span-east/bridge-crew-eastbound".into(),
+                from: "roads-west/river-crossing-span-oak/inspection-crew-westbound".into(),
+                to: "roads-west/river-crossing-span-oak/bridge-crew-eastbound".into(),
                 body: "West pier".into(),
                 ..record
             },
         );
-        for width in [1, 8, 16, 40, 60] {
-            let mut terminal = Terminal::new(TestBackend::new(width, 24)).unwrap();
+        for width in [1, 6, 16, 24, 27, 28, 41, 42, 60, 120, 200] {
+            let mut terminal = Terminal::new(TestBackend::new(width, 5)).unwrap();
             let screen = paint(&mut terminal, |frame| {
-                console.draw(frame, &[], false, "", false, |_, _| {});
+                console.draw_activity(frame, frame.area(), false);
             });
             let rows: Vec<_> = screen.lines().collect();
-            assert_eq!(rows.len(), 24, "{screen}");
+            assert_eq!(rows.len(), 5, "{screen}");
             assert!(
                 rows.iter().all(|row| !row
                     .chars()
-                    .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{202e}'))),
+                    .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{202e}'))),
                 "{screen}"
             );
             if width > 1 {
-                assert_eq!(
-                    terminal.backend().buffer()[(width - 1, 17)].symbol(),
-                    "│",
-                    "{screen}"
-                );
+                for row in &rows[1..=2] {
+                    assert!(row.starts_with('│') && row.ends_with('│'), "{screen}");
+                }
+                assert!(rows[1].contains("We") && rows[2].contains("Pi"), "{screen}");
+            }
+            if width >= 16 {
+                for (row, child, preview) in [(rows[1], "oak", "West"), (rows[2], "fir", "Pier A")]
+                {
+                    let (identity, _) = row.split_once(preview).expect(&screen);
+                    assert!(identity.contains(child), "{screen}");
+                    assert_eq!(identity.contains("01:02:03"), width >= 28, "{screen}");
+                    assert_eq!(identity.contains('→'), width >= 42, "{screen}");
+                }
             }
             if width == 60 {
                 assert!(
-                    rows[17].contains("… → ") && rows[17].contains("West pier"),
+                    rows[1].contains('…') && rows[2].contains("Pier A 橋"),
                     "{screen}"
                 );
+                let sibling = rows[2].split_once('→').unwrap().1;
                 assert!(
-                    rows[18].contains("crew-ash → lead-owl  Pier A 橋") && rows[18].contains("BC"),
+                    sibling.contains("oak/") && sibling.contains("lm"),
                     "{screen}"
                 );
-                assert!(!rows[19].contains("橋"), "{screen}");
             }
+            if width == 200 {
+                assert!(
+                    rows[1].contains("→ bridge-crew-eastbound")
+                        && rows[2].contains("→ roads-west/river-crossing-span-oak/crew-elm")
+                        && rows[2].contains("Pier A 橋")
+                        && rows[2].contains("BC D"),
+                    "{screen}"
+                );
+            }
+            assert!(!rows[3].contains("橋"), "{screen}");
         }
     }
 
@@ -714,12 +741,12 @@ mod tests {
         let traffic: Vec<_> = screen.lines().filter(|row| row.contains(" → ")).collect();
         assert_eq!(traffic.len(), 64);
         assert!(
-            traffic[0].contains("00:01:09 crew-west → lead-owl  Pier survey 69"),
+            traffic[0].contains("00:01:09 roads-west  crew-west → lead-owl  Pier survey 69"),
             "newest row: {}",
             traffic[0]
         );
         assert!(
-            traffic[63].contains("00:00:06 crew-east → lead-owl  Pier survey 06"),
+            traffic[63].contains("00:00:06 roads-east  crew-east → lead-owl  Pier survey 06"),
             "oldest row: {}",
             traffic[63]
         );
