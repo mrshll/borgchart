@@ -711,24 +711,24 @@ fn activity_routes_use_root_relative_names_and_leave_short_rows_unpadded() {
         }
     }
     screen.call(&["resize-window", "-t", "screen:", "-x", "60", "-y", "24"]);
-    let narrow = screen.wait_for("a clipped outside route with its preview", |text| {
-        text.lines().count() == 24 && text.contains("Watch the")
-    });
-    let outside = narrow
-        .lines()
-        .find(|row| row.contains("Watch the"))
-        .unwrap();
-    assert!(outside.starts_with("roads-east  12:34  @"), "{outside}");
-    assert!(
-        outside.contains(" -> ") && outside.ends_with('…'),
-        "{outside}"
-    );
-    assert!(
-        narrow.lines().any(|line| {
-            line.starts_with("roads-west  12:34  lead-owl -> roads-east/")
-                && line.contains("Inspect the")
-        }),
-        "{narrow}"
+    screen.wait_for(
+        "60×24 Tree with the outside and peer Activity rows",
+        |text| {
+            text.lines().count() == 24
+                && text.lines().any(|line| {
+                    line.starts_with("── Activity · UTC ") && line.chars().count() == 60
+                })
+                && text.lines().any(|line| {
+                    line.starts_with("roads-east  12:34  @")
+                        && line.contains(" -> ")
+                        && line.contains("Watch the")
+                        && line.ends_with('…')
+                })
+                && text.lines().any(|line| {
+                    line.starts_with("roads-west  12:34  lead-owl -> roads-east/")
+                        && line.contains("Inspect the")
+                })
+        },
     );
     screen.close();
 }
@@ -767,18 +767,20 @@ fn activity_keeps_a_generated_name_when_a_stopped_or_deleted_rival_is_offscreen(
         roads.send(&child, &current, &lead, body, &[]);
     }
     let cmd = roads.env.cmd(&["status", "-i"]);
+    let current_row = format!("span-fir/{current} -> span-fir/lead  Current survey");
     for delete in [false, true] {
         if delete {
             roads.env.ok(&["delete", &former_address]);
         }
         let screen = Screen::open(&roads.env, &cmd, "120", "15");
-        let frame = screen.wait("Current survey");
-        assert!(
-            frame.contains(&format!(
-                "span-fir/{current} -> span-fir/lead  Current survey"
-            )),
-            "{frame}"
-        );
+        let frame = screen.wait_for("complete short Tree with the current survey", |text| {
+            text.lines().count() == 15
+                && text.contains(&current_row)
+                && text
+                    .lines()
+                    .last()
+                    .is_some_and(|row| row.ends_with("q quit"))
+        });
         assert!(!frame.contains("Former survey"), "{frame}");
         screen.close();
     }

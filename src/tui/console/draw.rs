@@ -1240,7 +1240,56 @@ mod tests {
     }
 
     #[test]
+    fn activity_keeps_child_routes_distinct_from_other_roots_without_their_sections() {
+        let (_, section) = example();
+        let mut console = Console::default();
+        for (i, (to, body)) in [
+            ("roads-east/span-fir/crew-ash", "Child crew"),
+            ("span-fir/crew-ash", "Other tree crew"),
+            ("roads-east/span-oak/crew-ash", "Oak crew"),
+            ("roads-east/roads-east/span-fir/crew-ash", "Deep crew"),
+            (
+                "roads-east/roads-west-bridge-inspection/crew-ash",
+                "Inspection crew",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            console.activity.record(
+                "roads-east",
+                &Record {
+                    from: "roads-east/lead-owl".into(),
+                    to: to.into(),
+                    ..request(i as u64 + 1, "2026-01-01T01:02:03Z", body)
+                },
+            );
+        }
+        // No span-fir section. Conversely, the inspection root only has a section.
+        console.activity.name_members(&[section]);
+        let mut terminal = Terminal::new(TestBackend::new(120, 5)).unwrap();
+        let screen = paint(&mut terminal, |frame| {
+            console.draw_activity(frame, frame.area(), false);
+        });
+        for route in [
+            "roads-east/span-fir/crew-ash  Child crew",
+            "span-fir/crew-ash  Other tree crew",
+            "span-oak/crew-ash  Oak crew",
+            "roads-east/roads-east/span-fir/crew-ash  Deep crew",
+            "roads-east/roads-west-bridge-inspection/crew-ash  Inspection crew",
+        ] {
+            let expected = format!("roads-east  01:02  lead-owl -> {route}");
+            assert!(
+                screen.lines().any(|row| row.trim_end() == expected),
+                "{screen}"
+            );
+        }
+    }
+
+    #[test]
     fn activity_keeps_preview_space_when_long_paths_are_clipped() {
+        use ratatui::style::Color;
+
         let mut console = Console::default();
         let record = Record {
             ack_required: true,
@@ -1265,14 +1314,14 @@ mod tests {
                 seq: 2,
                 from: "roads-west/river-crossing-span-oak/inspection-crew-westbound".into(),
                 to: "roads-west/river-crossing-span-oak/bridge-crew-eastbound".into(),
-                body: "West pier".into(),
+                body: "West pier reopened to traffic".into(),
                 ..record
             },
         );
-        for width in [1, 2, 4, 6, 16, 24, 25, 26, 39, 40, 60, 120, 200] {
+        for width in [1, 2, 4, 6, 7, 16, 24, 25, 26, 35, 36, 39, 40, 60, 120, 200] {
             let mut terminal = Terminal::new(TestBackend::new(width, 5)).unwrap();
             let screen = paint(&mut terminal, |frame| {
-                console.draw_activity(frame, frame.area(), false);
+                console.draw_activity(frame, frame.area(), width == 36);
             });
             let rows: Vec<_> = screen.lines().collect();
             assert_eq!(rows.len(), 5, "{screen}");
@@ -1283,8 +1332,8 @@ mod tests {
                 "{screen}"
             );
             for row in &rows[..2] {
-                assert_eq!(row.contains("01:02  "), width >= 26, "{screen}");
-                assert_eq!(row.contains(" -> "), width >= 26, "{screen}");
+                assert_eq!(row.contains("01:02  "), width >= 36, "{screen}");
+                assert_eq!(row.contains(" -> "), width >= 36, "{screen}");
             }
             match width {
                 1 => assert_eq!(&rows[..2], &["…", "…"]),
@@ -1294,17 +1343,38 @@ mod tests {
                         "{screen}"
                     );
                 }
+                7 => assert_eq!(&rows[..2], &["…t  We…", "…t  Pi…"], "{screen}"),
                 16 | 24 | 25 => {
                     assert!(
                         rows[0].contains("West") && rows[1].contains("Pier"),
                         "{screen}"
                     );
                 }
-                26 => {
+                26 | 35 => {
                     assert!(
-                        rows[0].ends_with("W…") && rows[1].ends_with("P…"),
+                        rows[0].starts_with("roads-west  West pier ")
+                            && rows[0].ends_with('…')
+                            && rows[1].starts_with("roads-west  Pier A 橋"),
                         "{screen}"
                     );
+                }
+                36 => {
+                    assert!(rows[0].ends_with("  West pier r…"), "{screen}");
+                    assert!(rows[1].ends_with("  Pier A 橋  B…"), "{screen}");
+
+                    let buffer = terminal.backend().buffer();
+                    let clock = "01:02  ";
+                    let arrow = " -> ";
+                    let (team, route) = rows[0].split_once(clock).unwrap();
+                    let (sender, _) = route.split_once(arrow).unwrap();
+                    let from = Span::raw(team).width() + clock.len();
+                    let to = from + Span::raw(sender).width() + arrow.len();
+                    assert_ne!(buffer[(from as u16, 0)].fg, Color::Reset, "{screen}");
+                    assert_ne!(buffer[(to as u16, 0)].fg, Color::Reset, "{screen}");
+                    let cut = &buffer[(width - 1, 0)];
+                    assert_eq!(cut.symbol(), "…", "{screen}");
+                    assert_eq!((cut.fg, cut.bg), (Color::Reset, Color::Reset), "{screen}");
+                    assert_eq!(cut.modifier, Modifier::empty(), "{screen}");
                 }
                 60 => {
                     assert!(

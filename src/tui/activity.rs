@@ -19,12 +19,14 @@ use super::{Section, rgb, safe_chars};
 const PREVIEW_BYTES: usize = 1024;
 const ROUTE_CELLS: usize = 15; // HH:MM, three gaps of two cells, and " -> ".
 const MIN_LABEL_CELLS: usize = 3;
-const MIN_ROUTE_WIDTH: usize = ROUTE_CELLS + 3 * MIN_LABEL_CELLS + 2;
+const PREVIEW_RESERVE: usize = 12;
+const MIN_ROUTE_WIDTH: usize = ROUTE_CELLS + 3 * MIN_LABEL_CELLS + PREVIEW_RESERVE;
 
 #[derive(Default)]
 pub(super) struct Activity {
     rows: BTreeMap<(SystemTime, Reverse<String>, u64), Traffic>,
     observed: BTreeMap<String, BTreeSet<String>>,
+    roots: BTreeSet<String>,
 }
 
 struct Traffic {
@@ -84,7 +86,7 @@ impl Activity {
         }
         // Peer messages live in the recipient's store. An outside sender uses
         // that store as context; a member uses the root of its own team path.
-        let team = from_team.unwrap_or(tree).split('/').next().unwrap_or(tree);
+        let team = root_of(from_team.unwrap_or(tree));
         self.rows.insert(
             key,
             Traffic {
@@ -99,6 +101,12 @@ impl Activity {
 
     pub(super) fn name_members(&mut self, sections: &[Section]) {
         let observed = std::mem::take(&mut self.observed);
+        self.roots = sections
+            .iter()
+            .map(|section| section.inst.id.as_str())
+            .chain(observed.keys().map(|team| root_of(team)))
+            .map(str::to_owned)
+            .collect();
         let mut members = BTreeMap::<&str, BTreeMap<&str, &str>>::new();
         for section in sections {
             // The root's registry record includes deleted IDs as well as stopped members.
@@ -143,13 +151,13 @@ impl Activity {
 
     pub(super) fn lines(&self, width: u16, height: u16, colour: bool) -> Vec<Line<'_>> {
         if self.rows.is_empty() && height > 0 {
-            return vec![Line::raw(" No recent messages")];
+            return vec![Line::raw("No recent messages")];
         }
         self.rows
             .values()
             .rev()
             .take(usize::from(height))
-            .map(|traffic| traffic.line(usize::from(width), colour))
+            .map(|traffic| traffic.line(usize::from(width), colour, &self.roots))
             .collect()
     }
 }
@@ -189,7 +197,7 @@ fn short_names<'a>(
 }
 
 impl Traffic {
-    fn line(&self, width: usize, colour: bool) -> Line<'_> {
+    fn line(&self, width: usize, colour: bool, roots: &BTreeSet<String>) -> Line<'_> {
         let team_style = if colour {
             Style::default().add_modifier(Modifier::BOLD)
         } else {
@@ -197,13 +205,10 @@ impl Traffic {
         };
         let mut line = Line::default();
         if width >= MIN_ROUTE_WIDTH {
-            let from = self.from.relative(&self.team);
-            let to = self.to.relative(&self.team);
+            let from = self.from.relative(&self.team, roots);
+            let to = self.to.relative(&self.team, roots);
             let available = width - ROUTE_CELLS;
-            let preview = Span::raw(&self.preview)
-                .width()
-                .min(12)
-                .min(available - 3 * MIN_LABEL_CELLS);
+            let preview = Span::raw(&self.preview).width().min(PREVIEW_RESERVE);
             let [team_width, from_width, to_width] =
                 fit_labels([self.team.len(), from.len(), to.len()], available - preview);
             let endpoint_ink = |value| {
@@ -263,7 +268,7 @@ impl Endpoint {
         }
     }
 
-    fn relative(&self, root: &str) -> String {
+    fn relative(&self, root: &str, roots: &BTreeSet<String>) -> String {
         match self.team.as_deref() {
             None => self.name.clone(),
             Some(team) if team == root => self.name.clone(),
@@ -271,11 +276,20 @@ impl Endpoint {
                 let path = team
                     .strip_prefix(root)
                     .and_then(|tail| tail.strip_prefix('/'))
+                    .filter(|path| {
+                        // Keep the root when the relative path could be a qualified route.
+                        let first = root_of(path);
+                        first != root && !roots.contains(first)
+                    })
                     .unwrap_or(team);
                 format!("{path}/{}", self.name)
             }
         }
     }
+}
+
+fn root_of(path: &str) -> &str {
+    path.split_once('/').map_or(path, |(root, _)| root)
 }
 
 fn clip_endpoint(text: &str, width: usize) -> String {

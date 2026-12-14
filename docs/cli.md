@@ -163,8 +163,10 @@ put a message with a later timestamp outside the last 64 IDs. Naming a team
 scopes Tree. Activity shows one unpadded log line per message, like
 `roads-west  14:05  span-fir/lead -> @owner  Survey complete`. The bold label
 names the sender's root tree or, for an outside sender, the message's store
-tree. Member paths are relative to that root, and a recipient in another tree
-includes its root. Outside names start with `@` in either direction, so
+tree. Member paths are relative to that root. A child path keeps its root if
+its first segment below the root matches a root tree ID from the snapshot or
+recent message addresses, including the row's root. A recipient in another
+tree includes its root. Outside names start with `@` in either direction, so
 `@owner` is distinct from a member shown as `owner`. Sender and recipient use
 different colours, with plain UTC time, arrow and preview. Rows are sorted by
 the full recorded time, newest first, then by store tree name and newest
@@ -180,7 +182,8 @@ Addresses with no confirmed role keep their full names.
 The console keeps up to 64 recent rows for display and takes up to 1 KiB from
 the start of each message. The preview uses the space left by that row's
 labels. Narrow widths shorten long labels with `…` and keep the `@` on outside
-names. Below 26 columns, Activity shows the team and preview, and below seven
+names. Long paths with similar endings can still look alike in narrow panes.
+Below 36 columns, Activity shows the team and preview, and below seven
 columns it shows the preview alone. A trailing `…` marks a preview cut by
 the available columns or the 1 KiB input cap. A short terminal shows an
 `Activity hidden` rule with room for the Tree position cue. Viewing Activity
