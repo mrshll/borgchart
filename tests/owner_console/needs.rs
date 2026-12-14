@@ -28,23 +28,40 @@ fn selected_message_wraps_to_90_cells_or_the_pane_width_across_resizes() {
     };
     // Each 橋 occupies two cells in the terminal.
     for (width, height, list_width, preview_cells, detail_cells) in [
-        (120, "36", 60, 50, 58),
-        (119, "36", 119, 108, 90),
-        (121, "36", 61, 50, 58),
-        (200, "60", 100, 90, 90),
-        (240, "36", 120, 110, 90),
+        (120, 36, 60, 50, 58),
+        (119, 25, 119, 108, 90),
+        (121, 36, 61, 50, 58),
+        (200, 60, 100, 90, 90),
+        (240, 36, 120, 110, 90),
     ] {
-        screen.call(&["resize-window", "-x", &width.to_string(), "-y", height]);
+        screen.call(&[
+            "resize-window",
+            "-x",
+            &width.to_string(),
+            "-y",
+            &height.to_string(),
+        ]);
         let frame = screen.wait_for("split with the current message", |text| {
-            text.lines().nth(2).is_some_and(|row| {
-                row.chars().count() == width && row.chars().nth(list_width - 1) == Some('╮')
-            }) && on_message(text)
+            text.lines().count() == height
+                && text.lines().nth(2).is_some_and(|row| {
+                    row.chars().count() == width && row.chars().nth(list_width - 1) == Some('╮')
+                })
+                && text
+                    .lines()
+                    .nth(height - 3)
+                    .is_some_and(|row| row.starts_with('╰') && row.ends_with('╯'))
+                && text
+                    .lines()
+                    .last()
+                    .is_some_and(|row| row.ends_with("q:quit"))
+                && on_message(text)
         });
         let message_border = frame
             .lines()
             .position(|line| line.contains("╭ Message"))
             .unwrap();
-        assert_eq!(message_border, if width < 120 { 18 } else { 2 }, "{frame}");
+        // At 119×25, the list gets 11 of the 21 body rows.
+        assert_eq!(message_border, if width < 120 { 13 } else { 2 }, "{frame}");
         let preview = selected(&frame).matches('橋').count() * 2;
         assert_eq!(preview, preview_cells, "{width} columns\n{frame}");
         let rows: Vec<_> = detail_rows(&frame, "Message").collect();
