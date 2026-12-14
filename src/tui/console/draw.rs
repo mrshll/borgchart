@@ -1,6 +1,6 @@
 //! Drawing the owner console at the current terminal size.
 
-use std::time::{Instant, SystemTime};
+use std::time::Instant;
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -374,20 +374,6 @@ pub(super) fn wrap(text: &str, width: usize) -> Vec<&str> {
     lines
 }
 
-pub(super) fn age(need: &Need, now: SystemTime) -> String {
-    let Some(age) = need.since().and_then(|at| now.duration_since(at).ok()) else {
-        return "?".into();
-    };
-    let secs = age.as_secs();
-    match secs {
-        0..60 => format!("{secs}s"),
-        60..3600 => format!("{}m", secs / 60),
-        3600..86400 => format!("{}h", secs / 3600),
-        _ if secs / 86400 <= 999 => format!("{}d", secs / 86400),
-        _ => "999+".into(),
-    }
-}
-
 pub(super) fn safe(text: &str) -> String {
     safe_chars(text).collect()
 }
@@ -515,6 +501,7 @@ mod tests {
         let lines = crate::tui::entries(&sections, true);
         let mut terminal = Terminal::new(TestBackend::new(60, 24)).unwrap();
         let render = |terminal: &mut Terminal<TestBackend>, console: &mut Console| {
+            let refreshed = console.refreshed;
             paint(terminal, |frame| {
                 console.draw(frame, &sections[0].rows, false, "", true, |f, area| {
                     draw_tree(
@@ -528,6 +515,7 @@ mod tests {
                         true,
                         None,
                         true,
+                        refreshed,
                     );
                 });
             })

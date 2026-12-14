@@ -1295,13 +1295,14 @@ fn owner_console_preserves_action_target_over_resize_and_refresh() {
 
     let (gate, screen) =
         refresh::ReadGate::with_command(&roads.env, roads.env.cmd(&["status", "-i"]));
-    screen.wait_for("wide Tree with the blocked members", |text| {
+    let wide_tree = screen.wait_for("wide Tree with the blocked members", |text| {
         text.contains("needs you 3")
             && text.contains("! 2 alerts")
             && text.contains("╭ > Tree ")
-            && text.contains("folder trust")
+            && text.contains("blocked (folder trust) 2m")
             && text.contains("enter:attach/expand")
     });
+    assert!(!wide_tree.contains("brg attach"), "{wide_tree}");
     let needs_ready = |text: &str, width, height, action: &str| {
         needs_list_bottom(text, width, height).is_some()
             && text
@@ -1364,6 +1365,7 @@ fn owner_console_preserves_action_target_over_resize_and_refresh() {
             && text.contains("[Tree] │ Needs you")
             && text.contains("needs you 3")
             && text.contains("╭ > Tree ")
+            && text.contains("blocked (folder trust) 2m")
             && text
                 .lines()
                 .nth(22)

@@ -2,11 +2,11 @@ borgchart    needs you 3  ! 1 alert  · 1 idle
 [Tree] │ Needs you
 ╭ > Tree ──────────────────────────────────────────────────╮
 │> roads-west-bridge-inspection  folder /example/bridges   │
-│  └─ · crew-owl-01    idle                      - default │
-│     └─ ? crew-oak    blocked (folder trust)    Λ         │
-│    waiting at folder trust                               │
-│    brg attach roads-west-bridge-inspection/crew-oak      │
-│    blocked since 2026-01-01T11:40:00.000Z                │
+│  └─ · crew-owl-01    idle                       - defaul │
+│     └─ ? crew-oak    blocked (folder trust) 20m Λ        │
+│                                                          │
+│                                                          │
+│                                                          │
 │                                                          │
 │                                                          │
 │                                                          │

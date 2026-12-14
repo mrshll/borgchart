@@ -36,7 +36,7 @@ pub(super) struct Console {
     detail_scroll: usize,
     detail_limit: usize,
     modal: Option<Modal>,
-    refreshed: SystemTime,
+    pub(super) refreshed: SystemTime,
     displayed: Instant,
     pub(super) empty_note: Option<String>,
 }

@@ -8,10 +8,10 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use super::draw::{age, panel, safe, wrap};
+use super::draw::{panel, safe, wrap};
 use super::{Console, Movement, Need};
 use crate::tree::Tone;
-use crate::tui::{activity::label, needs::Group, tone_style};
+use crate::tui::{activity::label, needs::Group, relative_age, tone_style};
 
 const GUTTER: u16 = 7;
 const ITEM_HEIGHT: u16 = 2;
@@ -228,7 +228,7 @@ impl Console {
                     buffer.set_string(
                         inner.x,
                         y,
-                        format!("{mark}{:>4}  ", age(need, self.refreshed)),
+                        format!("{mark}{:>4}  ", relative_age(need.since(), self.refreshed)),
                         style,
                     );
                     for (dy, line) in (0..ITEM_HEIGHT).zip(lines) {

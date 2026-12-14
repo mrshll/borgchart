@@ -1,13 +1,13 @@
-borgchart     ! 2 need you   · 1 idle
+borgchart     ! 3 need you   · 1 idle
 
 ╭ demo  folder /example/work ──────────────────────────────────────────────────────────────────────────────────────────╮
-│  └─ · lead           idle                      - default                                                             │
-│>    ├─ ? reviewer    blocked (folder trust)    Λ example-model   [calendar]                                          │
-│    waiting at folder trust                                                                                           │
-│    brg attach demo/reviewer                                                                                          │
-│    blocked since 2026-01-01T12:34:56.789Z                                                                            │
-│    delivery blocked since 03:00Z: input box busy                                                                     │
-│     └─ ! worker      gate-inactive             - default         gate not active: gets no input                      │
+│  └─ · lead           idle                          - default                                                         │
+│>    ├─ ? reviewer    blocked (folder trust) 20m    Λ example-model   [calendar: exited]                              │
+│          restricted                                                                                                  │
+│          delivery blocked since 03:00Z: input box busy                                                               │
+│     └─ ! worker      gate-inactive                 - default         gate not active: gets no input                  │
+│                                                                                                                      │
+│                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
