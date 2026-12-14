@@ -11,6 +11,10 @@ pub(super) fn notice(message: &[u8]) -> Option<String> {
     }
     let lower = reason.to_ascii_lowercase();
 
+    if lower.contains("resource not accessible by personal access token") {
+        return Some("Merge refused. Check gh's token permissions for this PR".into());
+    }
+
     if lower == "http 401"
         || lower.starts_with("http 401:")
         || [
@@ -19,7 +23,6 @@ pub(super) fn notice(message: &[u8]) -> Option<String> {
             "authentication required",
             "requires authentication",
             "gh auth login",
-            "resource not accessible by personal access token",
         ]
         .iter()
         .any(|marker| lower.contains(marker))

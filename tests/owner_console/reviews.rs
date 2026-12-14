@@ -98,13 +98,8 @@ case "$1 $2" in
         if [ -f "$root/slow-merge" ]; then
             /bin/sleep 3
         fi
-        if [ -f "$root/submit" ]; then
-            /bin/cat "$root/submit"
-            [ ! -f "$root/submit-error" ]
-        else
-            http '200 OK'
-            printf '%s\n' '{"status":"merged","details":{"sha":"12f534617bc504417fc541ac82360f8fc1b53cbb","message":"Pull request is already merged."}}'
-        fi
+        /bin/cat "$root/submit"
+        [ ! -f "$root/submit-error" ]
         ;;
     'api repos/'*'/merge-async/'*)
         printf '%s\n' "$*" >> "$root/polls"
@@ -200,6 +195,23 @@ esac
         }
     }
 
+    fn successful_merge(&self, method: &str) {
+        self.response("submit", 202, &pending(method));
+        self.response(
+            "poll-1",
+            200,
+            &json!({"status":"merged","details":{"sha":NEW_HEAD,"message":"Pull request merged."}}),
+        );
+    }
+
+    fn already_merged(&self) {
+        self.response(
+            "submit",
+            200,
+            &json!({"status":"merged","details":{"sha":NEW_HEAD,"message":"Pull request is already merged."}}),
+        );
+    }
+
     fn calls(&self, name: &str) -> String {
         fs::read_to_string(self.0.path(&format!("home/reviews/{name}"))).unwrap_or_default()
     }
@@ -291,7 +303,26 @@ fn a_native_stack_above_merged_entries_uses_one_guarded_async_merge() {
     assert!(!needs_rows(&settled).any(|row| row.contains("roads/bridges #42")));
     assert_eq!(gh.calls("actions"), submit_call("git.example", "rebase"));
     assert_eq!(gh.calls("polls"), poll_call("git.example").repeat(2));
-    assert!(!gh.calls("reads").contains("recheck "));
+    let reads = gh.calls("reads");
+    assert!(!reads.contains("recheck "));
+    let (_, verify_call) = reads.split_once("validate ").expect("verification call");
+    let stack_selection = regex::Regex::new(
+        r"(?x)
+        \bstackEntry \s* \{ \s* position \s* \}
+        \s* stack \s* \{ \s* size \s+
+        entries \s* \( \s* first \s* : \s* 100 \s* \) \s* \{
+          \s* pageInfo \s* \{ \s* hasNextPage \s+ hasPreviousPage \s* \}
+          \s* nodes \s* \{ \s* position \s+ pullRequest \s* \{
+            \s* id \s+ number \s+ state \s* \}
+          \s* \}
+        \s* \}
+        \s* \}",
+    )
+    .unwrap();
+    assert!(
+        stack_selection.is_match(verify_call),
+        "verification did not request complete stack membership:\n{verify_call}"
+    );
     screen.close();
 }
 
@@ -301,6 +332,7 @@ fn confirmation_refuses_open_lower_prs_and_ambiguous_stack_membership() {
     let gh = Reviews::install(&env);
     let pr = pull("roads/bridges", "Repair west pier", passing());
     gh.search(std::slice::from_ref(&pr));
+    gh.successful_merge("merge");
     let open_below = stacked(pr.clone(), "OPEN");
     let safe = stacked(pr.clone(), "MERGED");
     let at = |path: &str, value: Value| {
@@ -520,6 +552,7 @@ fn a_message_arriving_after_its_review_keeps_both_exact_action_targets() {
     let review = pull("roads/bridges", "Repair west pier", passing());
     gh.search_page(std::slice::from_ref(&review), true);
     gh.exact(&review);
+    gh.successful_merge("squash");
     env.config("review_merge_method: squash\n");
     let screen = Screen::open(env, &gh.command(&["status", "-i"]), "120", "36");
     screen.show_needs();
@@ -710,6 +743,7 @@ fn github_results_and_merge_update_needs_while_local_reads_fail() {
     let review = pull("roads/bridges", "Repair west pier", passing());
     gh.search_page(std::slice::from_ref(&review), true);
     gh.exact(&review);
+    gh.successful_merge("merge");
     env.write("home/reviews/search-mode", "hold\n");
     let (gate, screen) = ReadGate::with_command(env, gh.command(&["status", "-i"]));
     screen.show_needs();
@@ -1204,6 +1238,7 @@ fn confirmation_refuses_a_changed_or_unreadable_review_and_merges_only_the_shown
     fs::remove_file(env.path("home/reviews/exact-mode")).unwrap();
 
     gh.exact(&original);
+    gh.successful_merge("merge");
     screen.keys(&["m"]);
     screen.wait("y merge");
     screen.keys(&["y"]);
@@ -1905,6 +1940,7 @@ fn a_slow_verification_leaves_time_for_the_merge_to_finish() {
     let pr = pull("roads/bridges", "Repair west pier", passing());
     gh.search(std::slice::from_ref(&pr));
     gh.exact(&pr);
+    gh.successful_merge("merge");
     env.write("home/reviews/exact-mode", "slow\n");
     env.write("home/reviews/slow-merge", "");
     let screen = Screen::open(&env, &gh.command(&["status", "-i"]), "120", "36");
@@ -2234,6 +2270,69 @@ fn queued_and_unavailable_results_recheck_the_exact_pr() {
 }
 
 #[test]
+fn an_already_merged_submit_settles_only_from_the_exact_readback() {
+    for (state, repo, notice, removed) in [
+        (
+            "MERGED",
+            "roads/bridges",
+            "GitHub reports PR merged (head changed) · roads/bridges #42",
+            true,
+        ),
+        (
+            "OPEN",
+            "roads/bridges",
+            "Merge outcome unknown. PR head changed",
+            false,
+        ),
+        ("MERGED", "roads/tunnels", "Merge outcome unknown", false),
+        (
+            "unavailable",
+            "roads/bridges",
+            "Merge outcome unknown",
+            false,
+        ),
+    ] {
+        let env = Env::new();
+        let gh = Reviews::install(&env);
+        let mut pr = pull("roads/bridges", "Repair west pier", passing());
+        gh.search(std::slice::from_ref(&pr));
+        gh.exact(&pr);
+        gh.already_merged();
+        pr["headRefOid"] = NEW_HEAD.into();
+        pr["state"] = state.into();
+        pr["repository"]["nameWithOwner"] = repo.into();
+        gh.recheck(&pr);
+        if state == "unavailable" {
+            env.write("home/reviews/recheck-mode", "error\n");
+        }
+        let screen = Screen::open(&env, &gh.command(&["status", "-i"]), "120", "36");
+        screen.show_needs();
+        screen.wait("m merge");
+        screen.keys(&["m"]);
+        screen.wait("y merge");
+        screen.keys(&["y"]);
+        let settled = screen.wait_for("already-merged settlement", |frame| {
+            frame.contains(notice) || frame.contains("Merged roads/bridges #42")
+        });
+        assert!(settled.contains(notice), "{settled}");
+        assert_eq!(
+            needs_rows(&settled).any(|row| row.contains("roads/bridges #42")),
+            !removed,
+            "{settled}"
+        );
+        assert_eq!(gh.calls("actions"), submit_call("github.com", "merge"));
+        assert!(gh.calls("polls").is_empty());
+        let reads = gh.calls("reads");
+        assert_eq!(reads.matches("recheck ").count(), 1, "{reads}");
+        assert!(
+            reads.contains("recheck github.com id=roads/bridges/42\n"),
+            "{reads}"
+        );
+        screen.close();
+    }
+}
+
+#[test]
 fn a_lost_merge_result_rechecks_exact_state_without_writing_again() {
     for (mode, state, head, footer, removed) in [
         (
@@ -2343,6 +2442,50 @@ fn a_lost_merge_result_rechecks_exact_state_without_writing_again() {
 }
 
 #[test]
+fn a_bad_request_alone_refuses_the_merge_without_a_recheck() {
+    let env = Env::new();
+    let gh = Reviews::install(&env);
+    let pr = pull("roads/bridges", "Repair west pier", passing());
+    gh.search(std::slice::from_ref(&pr));
+    gh.exact(&pr);
+    gh.recheck(&pr);
+    let screen = Screen::open(&env, &gh.command(&["status", "-i"]), "120", "36");
+    screen.show_needs();
+    screen.wait("m merge");
+    for (index, (body, guidance)) in [
+        (
+            json!({"message":"Pull request is not mergeable"}),
+            "Merge refused. Pull request is not mergeable",
+        ),
+        (
+            json!({"message":"Authorization: Bearer ghp_fictional"}),
+            "Merge refused (HTTP 400). Check the PR on GitHub",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        gh.response("submit", 400, &body);
+        screen.keys(&["m"]);
+        screen.wait("y merge");
+        screen.keys(&["y"]);
+        let refused = screen.wait_for("HTTP 400 settlement", |frame| {
+            frame.contains(guidance) || frame.contains("Invalid merge response")
+        });
+        assert!(refused.contains(guidance), "{refused}");
+        assert!(!refused.contains("ghp_fictional"), "{refused}");
+        assert!(needs_rows(&refused).any(|row| row.contains("roads/bridges #42")));
+        assert_eq!(
+            gh.calls("actions"),
+            submit_call("github.com", "merge").repeat(index + 1)
+        );
+        assert!(gh.calls("polls").is_empty());
+        assert!(!gh.calls("reads").contains("recheck "));
+    }
+    screen.close();
+}
+
+#[test]
 fn concrete_merge_refusals_show_safe_guidance_without_a_recheck() {
     let env = Env::new();
     let gh = Reviews::install(&env);
@@ -2362,13 +2505,18 @@ fn concrete_merge_refusals_show_safe_guidance_without_a_recheck() {
         ),
         (
             401,
+            json!({"message":"Unauthorized"}),
+            "Merge refused. Sign in to gh with gh auth login",
+        ),
+        (
+            403,
             json!({"message":"Bad credentials"}),
             "Merge refused. Sign in to gh with gh auth login",
         ),
         (
             403,
-            json!({"message":"Resource not accessible by personal access token"}),
-            "Merge refused. Sign in to gh with gh auth login",
+            json!({"message":"Resource not accessible by personal access token (ghp_fictional)"}),
+            "Merge refused. Check gh's token permissions for this PR",
         ),
         (
             404,
@@ -2387,9 +2535,10 @@ fn concrete_merge_refusals_show_safe_guidance_without_a_recheck() {
         screen.keys(&["m"]);
         screen.wait("y merge");
         screen.keys(&["y"]);
-        let refused = screen.wait(guidance);
+        let refused = screen.wait_for("merge refusal", |frame| frame.contains("Merge refused"));
         assert!(
-            !refused.contains("Authorization")
+            refused.contains(guidance)
+                && !refused.contains("Authorization")
                 && !refused.contains("fictional")
                 && !refused.contains("fake")
                 && !refused.contains("Bad credentials")
@@ -2473,9 +2622,12 @@ done
 fn quitting_waits_for_the_confirmed_merge_and_reaps_its_process() {
     let env = Env::new();
     let gh = Reviews::install(&env);
-    let pr = pull("roads/bridges", "Repair west pier", passing());
+    let mut pr = pull("roads/bridges", "Repair west pier", passing());
     gh.search(std::slice::from_ref(&pr));
     gh.exact(&pr);
+    pr["state"] = "MERGED".into();
+    gh.recheck(&pr);
+    gh.already_merged();
     env.write("home/reviews/merge-mode", "hold\n");
     env.write("home/reviews/merge-result", "success\n");
     let screen = Screen::open(&env, &status_exit_harness(&gh), "120", "36");
@@ -2506,7 +2658,10 @@ fn quitting_waits_for_the_confirmed_merge_and_reaps_its_process() {
     .unwrap();
     let outcome = screen.wait("terminal restored");
     assert!(outcome.contains("status exited with 0\n"), "{outcome}");
-    assert!(outcome.contains("Merged roads/bridges #42"), "{outcome}");
+    assert!(
+        outcome.contains("GitHub reports PR merged · roads/bridges #42"),
+        "{outcome}"
+    );
     assert!(
         !outcome.contains("shell caught SIGINT") && !outcome.contains("leak"),
         "{outcome}"
@@ -2517,6 +2672,12 @@ fn quitting_waits_for_the_confirmed_merge_and_reaps_its_process() {
     );
     assert_eq!(gh.calls("actions"), submit_call("github.com", "merge"));
     assert!(gh.calls("polls").is_empty());
+    let reads = gh.calls("reads");
+    assert_eq!(reads.matches("recheck ").count(), 1, "{reads}");
+    assert!(
+        reads.contains("recheck github.com id=roads/bridges/42\n"),
+        "{reads}"
+    );
     screen.keys(&["v", "e", "r", "i", "f", "y", "Enter"]);
     let shell = screen.wait("shell read <verify>");
     assert_eq!(shell.matches("shell read <").count(), 1, "{shell}");

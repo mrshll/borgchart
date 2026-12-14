@@ -169,12 +169,17 @@ result appears above the footer and stays visible while you navigate or type
 a reply. Press Esc outside a reply to dismiss it, or open another merge
 confirmation.
 
-A refusal or failure from GitHub shows a safe first-line reason. For a
-queued or uncertain result the console reads the exact pull request again
-with its own eight-second deadline. It reports whether GitHub shows the PR
-as merged, still open or closed without a merge. A still-open PR could be
-queued or processing. Check the pull request on GitHub if the outcome
-remains unknown. Each confirmation submits at most one merge.
+A refusal or failure from GitHub shows a safe first-line reason when
+available, or guidance to check the pull request. An authentication error
+prompts you to sign in to gh. A personal access token permission error
+prompts you to check the token's permissions for the pull request.
+If GitHub says the PR was already merged or queued, or the result is
+uncertain, the console reads the exact pull request again with its own
+eight-second deadline. It reports whether GitHub shows the PR as merged,
+still open or closed without a merge, and notes a changed head on a
+merged PR. A still-open PR could be queued or processing. Check the pull
+request on GitHub if the outcome remains unknown. Each confirmation
+submits at most one merge.
 
 Quitting during a confirmed merge leaves the interactive screen and names
 the PR and wait limit. The console lets verification and submission finish

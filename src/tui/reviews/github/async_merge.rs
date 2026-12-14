@@ -103,7 +103,7 @@ pub(super) fn submit(
         Err(reason) => return recheck(shown, reason),
     };
     match code {
-        401 | 403 | 404 | 422 => MergeOutcome::Failed(refused(code, body, &output.stderr)),
+        400 | 401 | 403 | 404 | 422 => MergeOutcome::Failed(refused(code, body, &output.stderr)),
         202 | 409 => {
             let Ok(ResultBody::Pending(pending)) = serde_json::from_slice(body) else {
                 return recheck(shown, INVALID);
@@ -114,14 +114,9 @@ pub(super) fn submit(
             poll(shown, method, &path, &pending.uuid, stop_polling)
         }
         200 => match serde_json::from_slice(body) {
-            Ok(ResultBody::Merged { sha, .. }) if valid_head(&sha) => merged(shown),
+            // The PUT reports an earlier merge, which may have used a different head.
+            Ok(ResultBody::Merged { sha, .. }) if valid_head(&sha) => recheck(shown, UNKNOWN),
             Ok(ResultBody::Enqueued { .. }) => recheck(shown, "GitHub queued the PR"),
-            _ => recheck(shown, INVALID),
-        },
-        400 => match serde_json::from_slice(body) {
-            Ok(ResultBody::Failed { .. }) => {
-                MergeOutcome::Failed(refused(code, body, &output.stderr))
-            }
             _ => recheck(shown, INVALID),
         },
         _ => recheck(shown, UNKNOWN),
