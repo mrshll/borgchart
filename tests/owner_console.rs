@@ -703,6 +703,21 @@ fn activity_attributes_child_peer_and_outside_messages_to_their_actual_routes() 
 
 #[test]
 fn owner_opens_on_tree_and_switches_to_needs_at_every_size() {
+    const NARROW_WIDTH: usize = 60;
+    const NARROW_HEIGHT: usize = 24;
+    // Activity occupies seven rows at this size, followed by the footer.
+    const ACTIVITY_RULE: usize = NARROW_HEIGHT - 7 - 1;
+
+    fn bottom_parked_role(text: &str) -> Option<&str> {
+        text.lines()
+            .nth(ACTIVITY_RULE - 1)?
+            .split_whitespace()
+            .find(|word| {
+                word.strip_prefix("parked-")
+                    .is_some_and(|id| id.len() == 2 && id.bytes().all(|byte| byte.is_ascii_digit()))
+            })
+    }
+
     let roads = Roads::new();
     let template = roads.env.path("templates/roads/template.yaml");
     let mut roles = fs::read_to_string(&template).unwrap();
@@ -732,23 +747,44 @@ fn owner_opens_on_tree_and_switches_to_needs_at_every_size() {
     );
     assert!(!needs.contains("── Activity "), "{needs}");
 
-    screen.call(&["resize-window", "-t", "screen:", "-x", "60", "-y", "24"]);
+    let narrow_tree_at_top = |text: &str, fold_hint: &str| {
+        let rows: Vec<_> = text.lines().collect();
+        rows.len() == NARROW_HEIGHT
+            && rows[0].starts_with("[Tree]")
+            && rows[header_height(text)]
+                .strip_prefix("> ")
+                .and_then(|row| row.split_whitespace().next())
+                == Some(tree.as_str())
+            && rows[ACTIVITY_RULE].starts_with("── Activity · UTC ")
+            && rows[ACTIVITY_RULE].ends_with('─')
+            && rows[ACTIVITY_RULE].chars().count() == NARROW_WIDTH
+            && rows[ACTIVITY_RULE + 1].contains("lead-owl → owner  Survey the pier?")
+            && rows[NARROW_HEIGHT - 1].starts_with(fold_hint)
+            && rows[NARROW_HEIGHT - 1].ends_with("q quit")
+    };
+    screen.call(&[
+        "resize-window",
+        "-t",
+        "screen:",
+        "-x",
+        &NARROW_WIDTH.to_string(),
+        "-y",
+        &NARROW_HEIGHT.to_string(),
+    ]);
     screen.keys(&["BTab"]);
-    let narrow_tree = screen.wait("lead-owl → owner  Survey the pier?");
-    assert!(narrow_tree.starts_with("[Tree]"), "{narrow_tree}");
+    screen.wait_for("complete folded narrow Tree", |text| {
+        narrow_tree_at_top(text, "a all  ")
+    });
     screen.keys(&["a", "g"]);
-    let expanded = screen.wait("parked-00");
-    let last_visible = expanded
-        .lines()
-        .take_while(|row| !row.starts_with("── Activity "))
-        .filter_map(|row| row.split_once("parked-").map(|(_, rest)| &rest[..2]))
-        .last()
-        .unwrap();
+    // A pane capture can see the first parked role before the bottom row is painted.
+    let expanded = screen.wait_for("complete expanded narrow Tree", |text| {
+        narrow_tree_at_top(text, "a fold  ") && bottom_parked_role(text).is_some()
+    });
+    let member = bottom_parked_role(&expanded).unwrap();
     screen.keys(&["PageDown"]);
-    let member = format!("parked-{last_visible}");
     screen.wait_for("Tree page advances to the bottom visible row", |text| {
         text.lines()
-            .any(|row| row.starts_with(">") && row.contains(&member))
+            .any(|row| row.starts_with('>') && row.split_whitespace().any(|word| word == member))
     });
     screen.keys(&["g", "a"]);
     roads.send(
