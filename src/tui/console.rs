@@ -297,7 +297,9 @@ impl Console {
                     reply.draft.pop();
                     notice.clear();
                 }
-                KeyCode::PageUp | KeyCode::PageDown if key.modifiers.is_empty() => {
+                KeyCode::PageUp | KeyCode::PageDown
+                    if key.modifiers.is_empty() && reply.body_height > 0 =>
+                {
                     let page = reply.body_height.saturating_sub(1).max(1);
                     reply.body_scroll = if code == KeyCode::PageUp {
                         reply.body_scroll.saturating_sub(page)

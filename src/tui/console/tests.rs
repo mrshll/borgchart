@@ -365,6 +365,40 @@ fn reply_keeps_the_captured_body_and_recovers_the_original_selection_after_a_par
 }
 
 #[test]
+fn reply_rule_keeps_the_message_id_and_member_of_a_long_nested_recipient() {
+    let mut console = Console::default();
+    let mut notice = String::new();
+    let tree = "roads-east/bridge-inspection-north/west-ramp";
+    apply_messages(&mut console, [message(tree, 1047, 20, "Inspect the deck")]);
+    console.key(KeyCode::Tab.into(), &mut notice, || {});
+    render(&mut console, (60, 24), "");
+    console.key(KeyCode::Char('R').into(), &mut notice, || {});
+    console.paste("Check the deck first", &mut notice);
+
+    for size in [(60, 24), (120, 36), (200, 60)] {
+        let frame = render(&mut console, size, "");
+        let rule = frame.lines().nth_back(1).unwrap();
+        let reply = rule.rsplit('┴').next().unwrap();
+        let recipient = reply
+            .strip_prefix("── Reply to m1047 · To ")
+            .unwrap_or_else(|| panic!("{size:?}\n{frame}"))
+            .split_whitespace()
+            .next()
+            .unwrap();
+        if size.0 == 200 {
+            assert_eq!(recipient, format!("{tree}/lead-owl"), "{frame}");
+        } else {
+            assert!(
+                recipient.starts_with("roads-east")
+                    && recipient.contains('…')
+                    && recipient.ends_with("/lead-owl"),
+                "{size:?}\n{frame}"
+            );
+        }
+    }
+}
+
+#[test]
 fn reply_paging_advances_with_one_body_row_and_clamps_after_a_warning_and_resize() {
     let mut console = Console::default();
     let mut notice = String::new();
@@ -381,6 +415,8 @@ fn reply_paging_advances_with_one_body_row_and_clamps_after_a_warning_and_resize
 
     let tiny = render(&mut console, (60, 3), "");
     assert!(tiny.contains("Finish here▏"), "{tiny}");
+    assert!(!tiny.contains("Panel"), "{tiny}");
+    console.key(KeyCode::PageDown.into(), &mut notice, || {});
     let tiny_split = render(&mut console, (60, 4), "");
     assert!(
         tiny_split.lines().nth(1).unwrap().starts_with("Panel 00"),
@@ -400,6 +436,10 @@ fn reply_paging_advances_with_one_body_row_and_clamps_after_a_warning_and_resize
         "{next}"
     );
     assert!(next.contains("Finish here▏"), "{next}");
+
+    assert_eq!(render(&mut console, (60, 3), ""), tiny);
+    console.key(KeyCode::PageUp.into(), &mut notice, || {});
+    assert_eq!(render(&mut console, (60, 4), ""), next);
 
     console.displayed = Instant::now() - STALE_AFTER;
     let warned = render(&mut console, (120, 5), "");

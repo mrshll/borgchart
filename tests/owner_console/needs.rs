@@ -132,8 +132,12 @@ fn replying_keeps_the_full_message_beside_the_draft_across_the_split_breakpoint(
             ],
             "{reply}"
         );
+        let rule = reply.lines().nth_back(1).unwrap();
         assert!(
-            reply.contains("To roads-east/lead-owl") && reply.contains("m1"),
+            rule.rsplit('┴')
+                .next()
+                .unwrap()
+                .starts_with("── Reply to m1 · To roads-east/lead-owl "),
             "{reply}"
         );
         screen.keys(&["Escape"]);
@@ -194,23 +198,58 @@ fn reply_pages_only_the_original_and_restores_the_scrolled_selection_after_send(
     screen.paste(&long_draft);
     screen.keys(&["Space", "J", "K", "R", "a", "q", "y", "x", "BSpace"]);
     let final_draft = long_draft + " JKRaqy";
-    let reply_page = |first: &str, last: &str| {
-        screen.wait_for("complete reply page", |text| {
-            reply_rows(text, 60, 24).is_some_and(|(body, draft)| {
-                body.first() == Some(&first)
-                    && body.last() == Some(&last)
-                    && draft.last() == Some(&"Inspection pending JKRaqy▏")
-            })
+    let reply_page = |first: &str, last: &str, position: &str| {
+        screen.wait_for(&format!("complete reply page with {position}"), |text| {
+            text.lines()
+                .any(|row| row.starts_with("── Message ") && row.contains(position))
+                && reply_rows(text, 60, 24).is_some_and(|(body, draft)| {
+                    body.first() == Some(&first)
+                        && body.last() == Some(&last)
+                        && draft.last() == Some(&"Inspection pending JKRaqy▏")
+                })
         })
     };
-    reply_page("NEED:   Inspect the bridge", "Deck panel 07");
+    reply_page(
+        "NEED:   Inspect the bridge",
+        "Deck panel 07",
+        "1–10 of 30 · pgdn:more",
+    );
     screen.keys(&["PageUp", "S-PageDown"]);
     screen.keys(&["PageDown"]);
-    reply_page("Deck panel 07", "Deck panel 16");
+    reply_page(
+        "Deck panel 07",
+        "Deck panel 16",
+        "10–19 of 30 · pgup/dn:more",
+    );
     screen.keys(&["PageDown", "PageDown", "PageDown", "PageDown"]);
-    reply_page("Deck panel 18", "Deck panel 27");
+    reply_page("Deck panel 18", "Deck panel 27", "21–30 of 30 · pgup:more");
     screen.keys(&["PageUp"]);
-    reply_page("Deck panel 09", "Deck panel 18");
+    reply_page(
+        "Deck panel 09",
+        "Deck panel 18",
+        "12–21 of 30 · pgup/dn:more",
+    );
+
+    for (width, shows_range) in [(25, true), (24, false)] {
+        screen.call(&["resize-window", "-x", &width.to_string()]);
+        screen.wait_for("complete narrow reply page", |text| {
+            text.lines().any(|row| {
+                row.starts_with("── Message ")
+                    && row.contains("12–21 of 31") == shows_range
+                    && !row.contains(":more")
+            }) && reply_rows(text, width, 24).is_some_and(|(body, draft)| {
+                body.first() == Some(&"Deck panel 08")
+                    && body.last() == Some(&"Deck panel 17")
+                    && draft.last().is_some_and(|row| row.ends_with('▏'))
+            })
+        });
+    }
+    screen.call(&["resize-window", "-x", "60"]);
+    reply_page(
+        "Deck panel 09",
+        "Deck panel 18",
+        "12–21 of 30 · pgup/dn:more",
+    );
 
     let newer = roads.send(&tree, "lead-owl", "external:owner", "Survey the ramp", &[]);
     screen.wait_for("refreshed count while composing", |text| {

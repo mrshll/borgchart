@@ -1,6 +1,6 @@
 //! Drawing the owner console at the current terminal size.
 
-use std::time::Instant;
+use std::{ops::Range, time::Instant};
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -12,12 +12,17 @@ use crate::runtime;
 use crate::tree::Tone;
 
 use super::{Confirmation, Console, Need, Pane, Reply};
-use crate::tui::{TreePane, activity::label, draw_footer, fold_action, safe_chars, tone_style};
+use crate::tui::{
+    TreePane,
+    activity::{clipped, label},
+    draw_footer, fold_action, safe_chars, tone_style,
+};
 
 const MIN_TREE_HEIGHT: u16 = 8;
 const MIN_ACTIVITY_HEIGHT: u16 = 5;
 const NEEDS_SPLIT_WIDTH: u16 = 120;
 const DETAIL_MEASURE: usize = 90;
+const RULE_TITLE_PADDING: usize = 4;
 
 impl Console {
     pub(in crate::tui) fn draw(
@@ -255,9 +260,33 @@ pub(in crate::tui) fn rule_position_width(width: u16, title: &str) -> usize {
     let title_width = if title.is_empty() {
         0
     } else {
-        Span::raw(title).width() + 4
+        Span::raw(title).width() + RULE_TITLE_PADDING
     };
     usize::from(width).saturating_sub(3 + title_width)
+}
+
+pub(super) fn range_position(visible: Range<usize>, total: usize, width: usize) -> Option<String> {
+    if visible.len() == total {
+        return None;
+    }
+    let range = if visible.is_empty() {
+        format!("0 of {total}")
+    } else {
+        format!("{}–{} of {total}", visible.start + 1, visible.end)
+    };
+    let more = match (visible.start > 0, visible.end < total) {
+        _ if visible.is_empty() => "",
+        (true, true) => " · pgup/dn:more",
+        (true, false) => " · pgup:more",
+        (false, true) => " · pgdn:more",
+        (false, false) => "",
+    };
+    let range_width = Span::raw(&range).width();
+    if range_width + Span::raw(more).width() <= width {
+        Some(range + more)
+    } else {
+        (range_width <= width).then_some(range)
+    }
 }
 
 pub(in crate::tui) fn draw_rule(
@@ -272,7 +301,10 @@ pub(in crate::tui) fn draw_rule(
     }
     let width = usize::from(area.width);
     let position_width = position.map_or(0, |text| Span::raw(text).width() + 3);
-    let title = label(title, width.saturating_sub(position_width + 4));
+    let title = label(
+        title,
+        width.saturating_sub(position_width + RULE_TITLE_PADDING),
+    );
     let style = tone_style(Tone::Faded, colour);
     let mut line = Line::default();
     if !title.is_empty() {
@@ -358,35 +390,33 @@ fn draw_reply(frame: &mut Frame, area: Rect, reply: &mut Reply, colour: bool) {
         draw_separator(frame, original, message_rule, colour);
     }
 
-    let body = safe(&reply.message.record.body);
-    let lines = wrap(&body, usize::from(original.width).min(DETAIL_MEASURE));
     reply.body_height = usize::from(original.height);
-    reply.body_limit = lines.len().saturating_sub(reply.body_height.max(1));
-    reply.body_scroll = reply.body_scroll.min(reply.body_limit);
-    let position = (reply.body_limit > 0 && reply.body_height > 0).then(|| {
-        format!(
-            "{}–{} of {}",
-            reply.body_scroll + 1,
-            reply.body_scroll + reply.body_height,
-            lines.len()
-        )
-    });
-    draw_rule(
-        frame,
-        message_rule,
-        "Message",
-        position.as_deref().filter(|position| {
-            Span::raw(*position).width() <= rule_position_width(message_rule.width, "Message")
-        }),
-        colour,
-    );
-    draw_lines(frame, original, lines, reply.body_scroll);
+    if reply.body_height > 0 {
+        let body = safe(&reply.message.record.body);
+        let lines = wrap(&body, usize::from(original.width).min(DETAIL_MEASURE));
+        reply.body_limit = lines.len().saturating_sub(reply.body_height);
+        reply.body_scroll = reply.body_scroll.min(reply.body_limit);
+        let end = (reply.body_scroll + reply.body_height).min(lines.len());
+        let position = range_position(
+            reply.body_scroll..end,
+            lines.len(),
+            rule_position_width(message_rule.width, "Message"),
+        );
+        draw_rule(frame, message_rule, "Message", position.as_deref(), colour);
+        draw_lines(frame, original, lines, reply.body_scroll);
+    }
 
-    let title = format!(
-        "Reply to {} · To {}",
-        reply.message.record.id,
-        safe(&reply.message.record.from),
-    );
+    let mut title = format!("Reply to {} · To ", reply.message.record.id);
+    let from = &reply.message.record.from;
+    let recipient = match from.rsplit_once('/') {
+        Some((_, member)) if from.split('/').all(crate::names::is_valid_member_id) => {
+            let width = usize::from(draft_rule.width)
+                .saturating_sub(Span::raw(&title).width() + RULE_TITLE_PADDING);
+            clipped(from, width, member.len() + 1)
+        }
+        _ => safe(from),
+    };
+    title.push_str(&recipient);
     draw_rule(frame, draft_rule, &title, None, colour);
     let text = format!("{}▏", safe(&reply.draft));
     let lines = wrap(&text, usize::from(draft.width));

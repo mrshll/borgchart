@@ -8,7 +8,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use super::draw::{safe, wrap};
+use super::draw::{range_position, safe, wrap};
 use super::{Console, Movement, Need};
 use crate::tree::Tone;
 use crate::tui::{activity::label, needs::Group, relative_age, tone_style};
@@ -125,27 +125,7 @@ impl Viewport {
     }
 
     pub(super) fn range_title(&self, width: usize) -> Option<String> {
-        let total = self.section_starts.len();
-        if self.visible.len() == total {
-            return None;
-        }
-        let range = if self.visible.is_empty() {
-            format!("0 of {total}")
-        } else {
-            format!("{}–{} of {total}", self.visible.start + 1, self.visible.end)
-        };
-        let more = match (self.visible.start > 0, self.visible.end < total) {
-            _ if self.visible.is_empty() => "",
-            (true, true) => " · pgup/dn:more",
-            (true, false) => " · pgup:more",
-            (false, true) => " · pgdn:more",
-            (false, false) => "",
-        };
-        if Span::raw(&range).width() + Span::raw(more).width() <= width {
-            Some(range + more)
-        } else {
-            (Span::raw(&range).width() <= width).then_some(range)
-        }
+        range_position(self.visible.clone(), self.section_starts.len(), width)
     }
 }
 
