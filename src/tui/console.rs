@@ -33,8 +33,8 @@ pub(super) struct Console {
     reviews: ReviewInbox,
     selected: usize,
     needs_view: Viewport,
-    detail_page: usize,
-    detail_last: usize,
+    detail_scroll: usize,
+    detail_limit: usize,
     modal: Option<Modal>,
     refreshed: SystemTime,
     displayed: Instant,
@@ -48,8 +48,7 @@ enum Pane {
 }
 
 enum Modal {
-    Detail(Need, usize),
-    Reply(Message, String, Option<usize>),
+    Reply(Message, String),
     Merge(Confirmation),
 }
 
@@ -100,30 +99,18 @@ impl Movement {
         })
     }
 
-    pub(super) fn target(&self, current: usize, last: usize, page: usize) -> usize {
-        if page == 0 {
-            return current;
-        }
-        let step = match *self {
-            Self::First => return 0,
-            Self::Last => return last,
-            Self::Step(step) => step,
-            Self::Page(direction) => direction * page.saturating_sub(1).max(1) as isize,
-            Self::HalfPage(direction) => direction * (page / 2).max(1) as isize,
-        };
-        current.saturating_add_signed(step).min(last)
-    }
-
     pub(super) fn tree_target(&self, current: usize, height: usize, rows: &[u16]) -> usize {
         let Some(&current_height) = rows.get(current).filter(|_| height > 0) else {
             return current;
         };
         let (direction, budget) = match *self {
+            Self::First => return 0,
+            Self::Last => return rows.len() - 1,
+            Self::Step(step) => return current.saturating_add_signed(step).min(rows.len() - 1),
             Self::Page(direction) => (direction, height),
             // Include both endpoints so single-line rows still move by
             // height / 2 steps.
             Self::HalfPage(direction) => (direction, height / 2 + 1),
-            _ => return self.target(current, rows.len() - 1, height),
         };
         let mut used = usize::from(current_height);
         let mut target = current;
@@ -156,8 +143,8 @@ impl Default for Console {
             reviews: ReviewInbox::default(),
             selected: 0,
             needs_view: Viewport::default(),
-            detail_page: 0,
-            detail_last: 0,
+            detail_scroll: 0,
+            detail_limit: 0,
             modal: None,
             refreshed: SystemTime::now(),
             displayed: Instant::now(),
@@ -185,8 +172,10 @@ impl Console {
         self.empty_note = empty_note;
         next.replace_reviews(&self.reviews.items);
         self.activity = activity;
-        let index = self.selected().and_then(|selected| {
-            next.position(selected).or_else(|| {
+        let selected = self.selected();
+        let same_target = selected.and_then(|need| next.position(need));
+        let index = same_target.or_else(|| {
+            selected.and_then(|_| {
                 let (before, from_selected) = self.needs.items.split_at(self.selected);
                 from_selected[1..]
                     .iter()
@@ -195,7 +184,7 @@ impl Console {
             })
         });
         self.needs = next;
-        self.select_need(index.unwrap_or(self.selected));
+        self.select_need(index.unwrap_or(self.selected), same_target.is_some());
         sections
     }
 
@@ -208,7 +197,7 @@ impl Console {
         let index = selected
             .as_ref()
             .and_then(|selected| self.needs.position(selected));
-        self.select_need(index.unwrap_or(self.selected));
+        self.select_need(index.unwrap_or(self.selected), index.is_some());
 
         if let Some(Modal::Merge(confirmation)) = &mut self.modal
             && !self
@@ -240,28 +229,36 @@ impl Console {
         self.needs.items.get(self.selected)
     }
 
+    fn visible_need(&self) -> Option<&Need> {
+        self.selected()
+            .filter(|_| self.needs_view.visible.contains(&self.selected))
+    }
+
     fn show_needs(&mut self) {
         self.focus = Pane::Needs;
         if !self.needs_visited {
-            self.select_need(0);
+            self.select_need(0, false);
             self.needs_visited = true;
         }
     }
 
-    fn select_need(&mut self, index: usize) {
+    fn select_need(&mut self, index: usize, same_target: bool) {
         self.selected = index.min(self.needs.items.len().saturating_sub(1));
         self.needs_view.offset = self.needs_view.offset.min(self.selected);
+        if !same_target {
+            self.detail_scroll = 0;
+        }
     }
 
     fn remove_need(&mut self, index: Option<usize>) {
         if let Some(index) = index {
             let next = self.needs.remove(index, self.selected);
-            self.select_need(next);
+            self.select_need(next, index != self.selected);
         }
     }
 
     pub(super) fn paste(&mut self, text: &str, notice: &mut String) {
-        if let Some(Modal::Reply(_, draft, _)) = &mut self.modal {
+        if let Some(Modal::Reply(_, draft)) = &mut self.modal {
             let text = text.replace("\r\n", "\n").replace('\r', "\n");
             if draft.len() + text.len() <= runtime::MAX_SEND_BYTES {
                 draft.push_str(&text);
@@ -282,11 +279,10 @@ impl Console {
         if code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
             return Input::Quit;
         }
-        if let Some(Modal::Reply(message, draft, detail)) = &mut self.modal {
+        if let Some(Modal::Reply(message, draft)) = &mut self.modal {
             match code {
                 KeyCode::Esc if key.modifiers.is_empty() => {
-                    self.modal =
-                        detail.map(|scroll| Modal::Detail(Need::Message(message.clone()), scroll));
+                    self.modal = None;
                     notice.clear();
                 }
                 KeyCode::Backspace if key.modifiers.is_empty() => {
@@ -331,15 +327,21 @@ impl Console {
             if self.focus == Pane::Tree {
                 return Input::MoveTree(movement);
             }
-            if let Some(Modal::Detail(_, scroll)) = &mut self.modal {
-                let movement = match movement {
-                    Movement::Page(direction) => Movement::HalfPage(direction),
-                    other => other,
-                };
-                *scroll = movement.target(*scroll, self.detail_last, self.detail_page);
-            } else {
-                self.select_need(self.needs_view.target(movement, self.selected));
-            }
+            let index = self.needs_view.target(movement, self.selected);
+            self.select_need(index, index == self.selected);
+            notice.clear();
+            return Input::Handled;
+        }
+        if self.focus == Pane::Needs
+            && let KeyCode::Char('J' | 'K') = code
+            && unmodified_or_shift(key.modifiers)
+            && self.detail_limit > 0
+        {
+            let step = if code == KeyCode::Char('J') { 1 } else { -1 };
+            self.detail_scroll = self
+                .detail_scroll
+                .saturating_add_signed(step)
+                .min(self.detail_limit);
             notice.clear();
             return Input::Handled;
         }
@@ -356,33 +358,17 @@ impl Console {
         if self.focus == Pane::Tree {
             return Input::Tree;
         }
-        let in_detail = matches!(self.modal, Some(Modal::Detail(..)));
-        let visible = if in_detail {
-            self.detail_page
-        } else {
-            self.needs_view.visible.len()
-        };
         match code {
-            KeyCode::Esc | KeyCode::Char('q') if in_detail => {
-                self.modal = None;
-                notice.clear();
-            }
             KeyCode::Char('q') => return Input::Quit,
             KeyCode::Esc => {
-                self.selected = 0;
+                self.select_need(0, self.selected == 0);
                 notice.clear();
-            }
-            KeyCode::Enter | KeyCode::Char(' ') if !in_detail && visible > 0 => {
-                if let Some(need) = self.selected() {
-                    self.modal = Some(Modal::Detail(need.clone(), 0));
-                    notice.clear();
-                }
             }
             KeyCode::Char('r') => {
                 notice.clear();
                 return Input::Refresh;
             }
-            KeyCode::Char('e' | 'R' | 'y' | 't' | 'm' | 'o') if visible > 0 => {
+            KeyCode::Char('e' | 'R' | 'y' | 't' | 'm' | 'o') => {
                 return self.action(code, notice, before_write);
             }
             _ => {}
@@ -424,11 +410,7 @@ impl Console {
     }
 
     fn action(&mut self, code: KeyCode, notice: &mut String, before_write: impl FnOnce()) -> Input {
-        let need = match &self.modal {
-            Some(Modal::Detail(need, _)) => Some(need),
-            _ => self.selected(),
-        };
-        match (need, code) {
+        match (self.visible_need(), code) {
             (Some(need), KeyCode::Char('y')) => {
                 let result = match need {
                     Need::Message(m) => copy(&m.record.body),
@@ -446,7 +428,6 @@ impl Console {
                     Ok(()) => {
                         *notice = format!("acknowledged {} {}", m.tree, m.record.id);
                         let index = self.needs.position(need);
-                        self.modal = None;
                         self.remove_need(index);
                     }
                     Err(e) => *notice = e,
@@ -454,11 +435,7 @@ impl Console {
                 return Input::Refresh;
             }
             (Some(Need::Message(m)), KeyCode::Char('R')) => {
-                let detail = match self.modal {
-                    Some(Modal::Detail(_, scroll)) => Some(scroll),
-                    _ => None,
-                };
-                self.modal = Some(Modal::Reply(m.clone(), String::new(), detail));
+                self.modal = Some(Modal::Reply(m.clone(), String::new()));
                 notice.clear();
             }
             (Some(Need::Blocked(b)), KeyCode::Char('t')) => {

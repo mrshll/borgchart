@@ -10,6 +10,120 @@ fn selected(text: &str) -> &str {
 }
 
 #[test]
+fn selected_message_wraps_to_90_cells_or_the_pane_width_across_resizes() {
+    let roads = Roads::new();
+    let tree = roads.create("east");
+    roads.send(
+        &tree,
+        "lead-owl",
+        "external:owner",
+        &format!("NEED: {}\n\nInspect the pier", "橋".repeat(56)),
+        &[],
+    );
+    let screen = Screen::open(&roads.env, &roads.env.cmd(&["status", "-i"]), "120", "36");
+    screen.show_needs();
+    let on_message = |text: &str| {
+        selected(text).contains('橋')
+            && detail_rows(text, "Message").any(|row| row == "Inspect the pier")
+    };
+    // Each 橋 occupies two cells in the terminal.
+    for (width, height, list_width, preview_cells, detail_cells) in [
+        (120, 36, 60, 50, 58),
+        (119, 25, 119, 108, 90),
+        (121, 36, 61, 50, 58),
+        (200, 60, 100, 90, 90),
+        (240, 36, 120, 110, 90),
+    ] {
+        screen.call(&[
+            "resize-window",
+            "-x",
+            &width.to_string(),
+            "-y",
+            &height.to_string(),
+        ]);
+        let frame = screen.wait_for("split with the current message", |text| {
+            text.lines().count() == height
+                && text.lines().nth(2).is_some_and(|row| {
+                    row.chars().count() == width && row.chars().nth(list_width - 1) == Some('╮')
+                })
+                && text
+                    .lines()
+                    .nth(height - 3)
+                    .is_some_and(|row| row.starts_with('╰') && row.ends_with('╯'))
+                && text
+                    .lines()
+                    .last()
+                    .is_some_and(|row| row.ends_with("q:quit"))
+                && on_message(text)
+        });
+        let message_border = frame
+            .lines()
+            .position(|line| line.contains("╭ Message"))
+            .unwrap();
+        // At 119×25, the list gets 11 of the 21 body rows.
+        assert_eq!(message_border, if width < 120 { 13 } else { 2 }, "{frame}");
+        let preview = selected(&frame).matches('橋').count() * 2;
+        assert_eq!(preview, preview_cells, "{width} columns\n{frame}");
+        let rows: Vec<_> = detail_rows(&frame, "Message").collect();
+        let first = rows.iter().position(|row| row.starts_with('橋')).unwrap();
+        assert_eq!(
+            rows[first..first + 4],
+            [
+                &"橋".repeat(detail_cells / 2),
+                &"橋".repeat(56 - detail_cells / 2),
+                "",
+                "Inspect the pier",
+            ],
+            "{width} columns\n{frame}"
+        );
+        screen.keys(&["R"]);
+        screen.wait("╭ > Reply");
+        screen.keys(&["Escape"]);
+        screen.wait_for("same selected message after cancelling reply", on_message);
+    }
+    screen.close();
+}
+
+#[test]
+fn acknowledging_a_scrolled_need_shows_the_next_detail_from_the_top() {
+    let roads = Roads::new();
+    let tree = roads.create("east");
+    let send = |title, at| {
+        let body = format!("{title}\n{}", "Check each deck panel\n".repeat(20));
+        let id = roads.send(&tree, "lead-owl", "external:owner", &body, &[]);
+        roads.set_message_time(&tree, &id, at);
+        format!("{tree} {id} · {at}")
+    };
+    let next = send("Survey the inlet", "2026-01-01T00:00:00Z");
+    let current = send("Inspect the deck", "2026-01-02T00:00:00Z");
+    let author = format!("From {tree}/lead-owl");
+
+    let screen = Screen::open(&roads.env, &roads.env.cmd(&["status", "-i"]), "60", "24");
+    screen.show_needs();
+    screen.wait_for("top of the selected deck detail", |text| {
+        selected(text).contains("Inspect the deck")
+            && detail_rows(text, "Message").next() == Some(current.as_str())
+            && text.contains("J/K:scroll")
+    });
+    screen.keys(&["J"]);
+    screen.wait_for("deck detail scrolled past its header", |text| {
+        detail_rows(text, "Message").next() == Some(author.as_str())
+    });
+
+    screen.keys(&["e"]);
+    screen.wait_for(
+        "top of the scrollable inlet detail after acknowledging the deck",
+        |text| {
+            selected(text).contains("Survey the inlet")
+                && !needs_rows(text).any(|row| row.contains("Inspect the deck"))
+                && detail_rows(text, "Message").next() == Some(next.as_str())
+                && text.contains("J/K:scroll")
+        },
+    );
+    screen.close();
+}
+
+#[test]
 fn tree_sections_follow_their_newest_message_without_losing_the_selected_request() {
     let roads = Roads::new();
     let east = roads.create("east");
@@ -40,16 +154,17 @@ fn tree_sections_follow_their_newest_message_without_losing_the_selected_request
         needs_rows(text)
             .next()
             .is_some_and(|row| row.contains("roads-east · 2"))
+            && selected(text).contains("Survey the west pier")
+            && detail_rows(text, "Message").any(|row| row == "Survey the west pier")
     });
-    assert!(selected(&moved).contains("Survey the west pier"), "{moved}");
     assert!(
         moved.find("Inspect the east pier") < moved.find("roads-west · 1"),
         "{moved}"
     );
 
-    // Acknowledge from the detail while local rereads are gated.
-    screen.keys(&["g", "Enter"]);
-    screen.wait("╭ > Message");
+    // Acknowledge the displayed request while local rereads are gated.
+    screen.keys(&["g"]);
+    screen.wait(&format!("roads-east {newest}"));
     gate.arm("before-ack", "list-windows");
     screen.keys(&["r"]);
     gate.entered("before-ack");
@@ -81,16 +196,14 @@ fn items(text: &str) -> Vec<usize> {
 }
 
 fn marker_on_complete_page(text: &str, width: usize, height: usize) -> Option<usize> {
-    if !needs_panel_fills_frame(text, width, height)
-        || needs_rows(text).filter(|row| row.starts_with('>')).count() != 1
-    {
+    let border = needs_list_bottom(text, width, height)?;
+    if needs_rows(text).filter(|row| row.starts_with('>')).count() != 1 {
         return None;
     }
     let marker = marker_number(selected(text))?;
     let visible = items(text);
     let range = format!(" {}–{} of 40 ", visible.first()? + 1, visible.last()? + 1);
     // A pane capture may have the new selection and rows above the old range.
-    let border = text.lines().rev().nth(2)?;
     (border.contains(&range) && visible.windows(2).all(|pair| pair[0] + 1 == pair[1]))
         .then_some(marker)
 }
@@ -113,7 +226,7 @@ fn previews_keep_labels_and_cells_while_details_and_reply_keep_explicit_lines() 
     command.env("NO_COLOR", "1");
     let screen = Screen::open(&roads.env, &command, "60", "24");
     screen.show_needs();
-    let list = screen.wait("Review: west deck");
+    let list = screen.wait("J/K:scroll");
     let rows: Vec<_> = needs_rows(&list).collect();
     assert_eq!(
         rows[1].trim_end(),
@@ -123,29 +236,33 @@ fn previews_keep_labels_and_cells_while_details_and_reply_keep_explicit_lines() 
     assert_eq!(rows[2].trim(), "next …+2", "{list}");
     assert_eq!(rows[3].trim(), "999+", "{list}");
     assert!(rows[4].trim().is_empty(), "{list}");
-    assert!(
-        rows[5].contains("need: lower case") && rows[7].contains("Review: west deck"),
-        "{list}"
-    );
+    assert!(rows[5].contains("need: lower case"), "{list}");
+    assert!(list.contains("NEED:   "), "{list}");
+    screen.keys(&["G"]);
+    let last = screen.wait("Review: west deck");
+    assert!(selected(&last).contains("Review: west deck"), "{last}");
+    screen.keys(&["g"]);
+    screen.wait("J/K:scroll");
 
-    screen.keys(&["Enter"]);
+    screen.keys(&["J"]);
     let detail = screen.wait_for("full message with the last explicit line", |text| {
-        text.contains("╭ > Message") && text.lines().any(|row| row.starts_with("│Tail"))
+        detail_rows(text, "Message").any(|row| row == "Tail")
     });
-    let detail_rows: Vec<_> = detail
-        .lines()
-        .map(|row| row.trim_matches('│').trim_end())
-        .collect();
-    let wide_line = detail_rows
+    let lines: Vec<_> = detail_rows(&detail, "Message").collect();
+    let wide_line = lines
         .iter()
         .position(|row| *row == "橋".repeat(29))
         .unwrap();
     assert_eq!(
-        detail_rows[wide_line - 1..wide_line + 3],
+        lines[wide_line - 1..wide_line + 3],
         ["", &"橋".repeat(29), "橋橋", "Tail"],
         "{detail}"
     );
     assert!(detail.contains("NEED:   "), "{detail}");
+    screen.call(&["set-option", "-s", "set-clipboard", "on"]);
+    screen.keys(&["y"]);
+    screen.wait("clipboard copy requested");
+    assert_eq!(screen.call(&["show-buffer"]), body);
 
     screen.keys(&["R"]);
     screen.wait("╭ > Reply");
@@ -162,9 +279,9 @@ fn previews_keep_labels_and_cells_while_details_and_reply_keep_explicit_lines() 
         "{reply}"
     );
     screen.keys(&["Escape"]);
-    screen.wait("╭ > Message");
-    screen.keys(&["Escape"]);
-    screen.wait("enter:details");
+    screen.wait_for("the same detail scroll after cancelling reply", |text| {
+        detail_rows(text, "Message").any(|row| row == "Tail")
+    });
     screen.close();
 }
 
@@ -193,7 +310,15 @@ fn forty_needs_stay_reachable_with_overlapping_pages_across_sections_and_resize(
         )
     };
     let mut current = wait_selected(0, 60, 24);
-    assert!(current.contains("1–8 of 40"), "{current}");
+    let assert_range = |text: &str, width, height, range| {
+        assert!(
+            needs_list_bottom(text, width, height)
+                .unwrap()
+                .contains(range),
+            "{text}"
+        );
+    };
+    assert_range(&current, 60, 24, "1–3 of 40");
     let mut checked_gap = false;
     for (key, end) in [("PageDown", 39), ("PageUp", 0)] {
         let mut seen = std::collections::BTreeSet::new();
@@ -253,30 +378,35 @@ fn forty_needs_stay_reachable_with_overlapping_pages_across_sections_and_resize(
     screen.keys(&["G"]);
     wait_selected(39, 60, 24);
     screen.keys(&["C-u"]);
-    wait_selected(36, 60, 24);
+    wait_selected(38, 60, 24);
     screen.keys(&["C-d"]);
     wait_selected(39, 60, 24);
     screen.keys(&["k"]);
     wait_selected(38, 60, 24);
-    screen.call(&["resize-window", "-x", "60", "-y", "8"]);
-    let short = wait_selected(38, 60, 8);
+    screen.call(&["resize-window", "-x", "60", "-y", "12"]);
+    let short = wait_selected(38, 60, 12);
     assert_eq!(items(&short), [38], "{short}");
     screen.keys(&["PageDown"]);
-    wait_selected(39, 60, 8);
+    wait_selected(39, 60, 12);
     screen.call(&["resize-window", "-x", "200", "-y", "60"]);
     let wide = wait_selected(39, 200, 60);
     assert!(
-        wide.contains("roads-south · 10") && wide.contains("17–40 of 40"),
+        needs_rows(&wide).any(|row| row.trim() == "roads-south · 10"),
         "{wide}"
     );
-    screen.keys(&["Space"]);
+    assert_range(&wide, 200, 60, "17–40 of 40");
     screen.wait_for("details for the selected item after resize", |text| {
-        text.contains("╭ > Message") && text.lines().any(|row| row.starts_with("│Survey marker 39"))
+        marker_on_complete_page(text, 200, 60) == Some(39)
+            && detail_rows(text, "Message").any(|row| row == "Survey marker 39")
     });
-    screen.keys(&["Escape"]);
-    wait_selected(39, 200, 60);
     screen.keys(&["g"]);
-    let top = wait_selected(0, 200, 60);
-    assert!(top.contains("1–24 of 40"), "{top}");
+    let top = screen.wait_for(
+        "first page and message after returning to the top",
+        |text| {
+            marker_on_complete_page(text, 200, 60) == Some(0)
+                && detail_rows(text, "Message").any(|row| row == "Survey marker 00")
+        },
+    );
+    assert_range(&top, 200, 60, "1–24 of 40");
     screen.close();
 }

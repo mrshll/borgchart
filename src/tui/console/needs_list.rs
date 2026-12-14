@@ -106,9 +106,11 @@ impl Viewport {
         }
         let last = self.section_starts.len() - 1;
         let (direction, budget) = match movement {
+            Movement::First => return 0,
+            Movement::Last => return last,
+            Movement::Step(step) => return selected.saturating_add_signed(step).min(last),
             Movement::Page(direction) => (direction, self.height),
             Movement::HalfPage(direction) => (direction, self.height / 2 + 1),
-            _ => return movement.target(selected, last, self.height),
         };
         // Keep the selected item in the page budget for overlap. Step once
         // when a second item cannot fit, including across a section boundary.
@@ -182,6 +184,7 @@ impl Console {
         }
         let visible = &view.visible;
         let notice_only = notice.filter(|_| view.standalone_notice(visible.end));
+        let hidden_items = visible.is_empty() && !items.is_empty();
         let mut y = inner.y;
         if items.is_empty() && (inner.height > 1 || notice_only.is_none()) {
             frame.render_widget(Paragraph::new(" Nothing needs you"), inner);
@@ -246,8 +249,24 @@ impl Console {
             start = end;
         }
         if let Some(notice) = notice_only {
+            let mut line = heading("Reviews", None, Some(notice), panel_width);
+            let cue = Span::raw(" · Enlarge terminal");
+            if hidden_items && inner.height == 1 && line.width() + cue.width() <= panel_width {
+                line.spans.push(cue);
+            }
             frame.render_widget(
-                Paragraph::new(heading("Reviews", None, Some(notice), panel_width)),
+                Paragraph::new(line),
+                Rect {
+                    y,
+                    height: 1,
+                    ..inner
+                },
+            );
+            y += 1;
+        }
+        if hidden_items && y < inner.bottom() {
+            frame.render_widget(
+                Paragraph::new(" Enlarge terminal"),
                 Rect {
                     y,
                     height: 1,

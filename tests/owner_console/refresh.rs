@@ -397,8 +397,7 @@ fn explicit_writes_attach_and_quit_cancel_the_pass_before_resolutions() {
     assert_eq!(roads.record(&tree, &original)["acked"], false);
     assert_eq!(roads.record(&tree, &resolution)["acked"], false);
 
-    screen.keys(&["Enter"]);
-    screen.wait("esc/q:back");
+    screen.wait(&format!("{tree} {detail}"));
     gate.arm("failed-ack", "list-windows");
     let ack = Instant::now();
     screen.keys(&["e"]);

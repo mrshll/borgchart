@@ -15,7 +15,6 @@ use super::{Confirmation, Console, Modal, Need, Pane};
 use crate::tui::{safe_chars, summary_line, tone_style};
 
 const PAGE_KEYS: &str = "g/G  pgup/dn  ^u/^d";
-const SWITCH_KEYS: &str = "tab/shift-tab:switch";
 const PANE_KEYS: &str = "tab/shift-tab:switch  q:quit";
 const MIN_TREE_HEIGHT: u16 = 8;
 const MIN_ACTIVITY_HEIGHT: u16 = 5;
@@ -37,9 +36,14 @@ impl Console {
             Constraint::Length(2),
         ])
         .areas(area);
-        match self.focus {
-            Pane::Needs => self.draw_needs(frame, body, colour),
-            Pane::Tree => {
+        match (&mut self.modal, self.focus) {
+            (Some(modal), _) => draw_modal(frame, body, modal, colour),
+            (None, Pane::Needs) => {
+                let [list, detail] = needs_panes(body);
+                self.draw_needs(frame, list, colour);
+                self.draw_detail(frame, detail, colour);
+            }
+            (None, Pane::Tree) => {
                 let show_activity = body.height >= MIN_TREE_HEIGHT + MIN_ACTIVITY_HEIGHT;
                 let activity_height = if show_activity {
                     (body.height / 3).max(MIN_ACTIVITY_HEIGHT)
@@ -61,10 +65,6 @@ impl Console {
                 }
             }
         }
-        if let Some(modal) = &mut self.modal {
-            (self.detail_page, self.detail_last) = draw_modal(frame, body, modal, colour);
-        }
-
         let mut summary = summary_line(rows, colour);
         for span in &mut summary.spans {
             if let Some(count) = span
@@ -127,25 +127,6 @@ impl Console {
                 };
                 (scope.into(), "n/esc/q:cancel".into())
             }
-            Some(Modal::Detail(..)) if self.detail_page == 0 => {
-                ("esc/q:back  r:refresh".into(), SWITCH_KEYS.into())
-            }
-            Some(Modal::Detail(need, _)) => (
-                format!(
-                    "esc/q:back  {}  r:refresh{}",
-                    action_hint(need),
-                    if matches!(need, Need::Blocked(_)) {
-                        "  prefix+d:detach"
-                    } else {
-                        ""
-                    }
-                ),
-                if self.detail_last > 0 {
-                    format!("j/k:scroll  {PAGE_KEYS}  {SWITCH_KEYS}")
-                } else {
-                    SWITCH_KEYS.into()
-                },
-            ),
             None if self.focus == Pane::Tree => {
                 let fold = if all { "-:fold" } else { "+/=:expand" };
                 (
@@ -153,26 +134,25 @@ impl Console {
                     movement(),
                 )
             }
-            None => self
-                .selected()
-                .filter(|_| !self.needs_view.visible.is_empty())
-                .map_or_else(
-                    || ("r:refresh".into(), PANE_KEYS.into()),
-                    |need| {
-                        (
-                            format!(
-                                "enter:details  {}  r:refresh{}",
-                                action_hint(need),
-                                if matches!(need, Need::Blocked(_)) {
-                                    "  prefix+d:detach"
-                                } else {
-                                    ""
-                                }
-                            ),
-                            movement(),
-                        )
-                    },
-                ),
+            None => self.visible_need().map_or_else(
+                || ("r:refresh".into(), PANE_KEYS.into()),
+                |need| {
+                    let scroll = if self.detail_limit > 0 {
+                        "  J/K:scroll"
+                    } else {
+                        ""
+                    };
+                    let detach = if matches!(need, Need::Blocked(_)) {
+                        "  prefix+d:detach"
+                    } else {
+                        ""
+                    };
+                    (
+                        format!("{}  r:refresh{scroll}{detach}", action_hint(need)),
+                        movement(),
+                    )
+                },
+            ),
         };
         let second = if !notice.is_empty() {
             safe(notice).lines().next().unwrap_or_default().to_owned()
@@ -193,6 +173,54 @@ impl Console {
             Paragraph::new(self.activity.lines(inner.width, inner.height, colour)),
             inner,
         );
+    }
+
+    fn draw_detail(&mut self, frame: &mut Frame, area: Rect, colour: bool) {
+        self.detail_limit = 0;
+        let Some(need) = self.visible_need() else {
+            return;
+        };
+        let (title, text) = detail(need);
+        let block = panel(title, false, colour);
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        if inner.is_empty() {
+            return;
+        }
+        let lines = wrap(&text, usize::from(inner.width).min(90));
+        self.detail_limit = lines.len().saturating_sub(usize::from(inner.height));
+        self.detail_scroll = self.detail_scroll.min(self.detail_limit);
+        draw_lines(frame, inner, lines, self.detail_scroll);
+    }
+}
+
+fn needs_panes(area: Rect) -> [Rect; 2] {
+    if area.width >= 120 {
+        let list = Rect {
+            width: area.width.div_ceil(2),
+            ..area
+        };
+        [
+            list,
+            Rect {
+                x: list.right(),
+                width: area.width - list.width,
+                ..area
+            },
+        ]
+    } else {
+        let list = Rect {
+            height: area.height.div_ceil(2),
+            ..area
+        };
+        [
+            list,
+            Rect {
+                y: list.bottom(),
+                height: area.height - list.height,
+                ..area
+            },
+        ]
     }
 }
 
@@ -217,10 +245,9 @@ fn action_hint(need: &Need) -> &'static str {
     }
 }
 
-fn draw_modal(frame: &mut Frame, area: Rect, modal: &mut Modal, colour: bool) -> (usize, usize) {
-    frame.render_widget(Clear, area);
-    let (title, text, scroll) = match modal {
-        Modal::Detail(Need::Message(m), scroll) => (
+fn detail(need: &Need) -> (&'static str, String) {
+    match need {
+        Need::Message(m) => (
             "Message",
             format!(
                 "{} {} · {}\nFrom {}\n\n{}",
@@ -230,9 +257,8 @@ fn draw_modal(frame: &mut Frame, area: Rect, modal: &mut Modal, colour: bool) ->
                 safe(&m.record.from),
                 safe(&m.record.body)
             ),
-            Some(scroll),
         ),
-        Modal::Detail(Need::Blocked(b), scroll) => (
+        Need::Blocked(b) => (
             "Blocked member",
             format!(
                 "{}/{}\nWaiting at {}\nBlocked since {}\n\n{}",
@@ -242,9 +268,8 @@ fn draw_modal(frame: &mut Frame, area: Rect, modal: &mut Modal, colour: bool) ->
                 crate::bus::time::format_utc(b.since),
                 b.command()
             ),
-            Some(scroll),
         ),
-        Modal::Detail(Need::Review(review), scroll) => (
+        Need::Review(review) => (
             "Pull request",
             format!(
                 "{}\n{}\n{}\n\n{}",
@@ -253,47 +278,41 @@ fn draw_modal(frame: &mut Frame, area: Rect, modal: &mut Modal, colour: bool) ->
                 review.checks(),
                 review.body,
             ),
-            Some(scroll),
         ),
-        Modal::Reply(m, draft, _) => (
-            "Reply",
-            format!(
-                "To {} · reply to {}\n\n{}▏",
-                safe(&m.record.from),
-                m.record.id,
-                safe(draft)
-            ),
-            None,
-        ),
-        Modal::Merge(confirmation) => {
-            draw_confirmation(frame, area, confirmation, colour);
-            return (0, 0);
-        }
+    }
+}
+
+fn draw_modal(frame: &mut Frame, area: Rect, modal: &mut Modal, colour: bool) {
+    frame.render_widget(Clear, area);
+    let (m, draft) = match modal {
+        Modal::Reply(m, draft) => (m, draft),
+        Modal::Merge(confirmation) => return draw_confirmation(frame, area, confirmation, colour),
     };
-    let panel = panel(title, true, colour);
+    let panel = panel("Reply", true, colour);
     let inner = panel.inner(area);
     frame.render_widget(panel, area);
     if inner.is_empty() {
-        return (0, 0);
+        return;
     }
+    let text = format!(
+        "To {} · reply to {}\n\n{}▏",
+        safe(&m.record.from),
+        m.record.id,
+        safe(draft)
+    );
     let lines = wrap(&text, usize::from(inner.width));
-    let height = usize::from(inner.height);
-    let limit = lines.len().saturating_sub(height);
-    let offset = match scroll {
-        Some(scroll) => {
-            *scroll = (*scroll).min(limit);
-            *scroll
-        }
-        None => limit,
-    };
+    let offset = lines.len().saturating_sub(usize::from(inner.height));
+    draw_lines(frame, inner, lines, offset);
+}
+
+fn draw_lines(frame: &mut Frame, inner: Rect, lines: Vec<&str>, offset: usize) {
     let visible: Vec<_> = lines
         .into_iter()
         .skip(offset)
-        .take(height)
+        .take(usize::from(inner.height))
         .map(Line::raw)
         .collect();
     frame.render_widget(Paragraph::new(visible), inner);
-    (height, limit)
 }
 
 fn draw_confirmation(frame: &mut Frame, area: Rect, confirmation: &mut Confirmation, colour: bool) {
@@ -610,7 +629,7 @@ mod tests {
     }
 
     #[test]
-    fn sectioned_needs_keeps_two_rows_and_the_same_text_column_at_three_widths() {
+    fn split_needs_keeps_two_rows_and_the_same_text_column_at_three_widths() {
         for (width, height, expected) in [
             (
                 60,
@@ -630,8 +649,8 @@ mod tests {
         ] {
             let mut console = sectioned_example();
             let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-            let mut render = |console: &mut Console, colour| {
-                paint(&mut terminal, |frame| {
+            let render = |terminal: &mut Terminal<TestBackend>, console: &mut Console, colour| {
+                paint(terminal, |frame| {
                     console.draw(frame, &[], false, "", colour, |_, _| {});
                 })
                 .lines()
@@ -639,35 +658,49 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join("\n")
             };
-            let frame = render(&mut console, false);
-            assert_eq!(frame, render(&mut console, true));
+            let frame = render(&mut terminal, &mut console, false);
+            assert_eq!(frame, render(&mut terminal, &mut console, true));
             let assert_text_column = |frame: &str, text| {
-                let line = frame.lines().find(|line| line.contains(text)).unwrap();
+                let line = frame
+                    .lines()
+                    .skip(3)
+                    .take_while(|line| line.starts_with('│'))
+                    .filter_map(|line| line.split('│').nth(1))
+                    .find(|list| list.contains(text))
+                    .unwrap();
                 assert_eq!(
-                    Span::raw(&line[..line.find(text).unwrap()]).width(),
+                    Span::raw(&line[..line.find(text).unwrap()]).width() + 1,
                     8,
                     "{line}"
                 );
             };
-            for text in [
+            let previews = [
                 "harbor-engineering-c3d4/impl-k7p2",
                 "folder trust",
                 "Deck funding slide",
                 "Tee: pick",
                 "Deck benchmark slide",
                 "Open the catalog",
-            ] {
+                "Fresh-start this lead",
+            ];
+            for &text in &previews[..if width == 60 { 3 } else { previews.len() }] {
                 assert_text_column(&frame, text);
             }
             assert_eq!(frame, expected.trim_end(), "{width}×{height}");
             if width == 60 {
                 assert!(
-                    frame.contains("1–5 of 8 · pgdn:more") && !frame.contains("Reviews · 2"),
+                    frame
+                        .lines()
+                        .nth(11)
+                        .unwrap()
+                        .contains("1–2 of 8 · pgdn:more")
+                        && !frame.contains("Reviews · 2"),
                     "{frame}"
                 );
-                assert!(frame.contains("…+1") && frame.contains("…+2"), "{frame}");
+                assert!(frame.contains("…+1"), "{frame}");
+                terminal.backend_mut().resize(60, 26);
                 console.key(KeyCode::Char('G').into(), &mut String::new(), || {});
-                let reviews = render(&mut console, false);
+                let reviews = render(&mut terminal, &mut console, false);
                 assert_text_column(&reviews, "Fresh-start this lead");
                 assert!(
                     reviews.contains("Reviews · 2") && reviews.contains("Draft lab note:"),
@@ -686,11 +719,8 @@ mod tests {
                     "{reviews}"
                 );
             } else {
-                assert_text_column(&frame, "Fresh-start this lead");
                 assert!(
-                    frame.contains("Reviews · 2")
-                        && !frame.contains("…+")
-                        && !frame.contains("of 8"),
+                    frame.contains("Reviews · 2") && !frame.contains("of 8"),
                     "{frame}"
                 );
             }
@@ -703,7 +733,7 @@ mod tests {
 
         let (mut console, _) = example();
         console.key(KeyCode::Tab.into(), &mut String::new(), || {});
-        let mut terminal = Terminal::new(TestBackend::new(60, 24)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(120, 24)).unwrap();
         for colour in [true, false] {
             for selection in 0..3 {
                 let text = paint(&mut terminal, |frame| {
@@ -721,7 +751,11 @@ mod tests {
                     let (y, line) = text
                         .lines()
                         .enumerate()
-                        .find(|(_, line)| line.starts_with('│') && line.contains(start))
+                        .find(|(_, line)| {
+                            line.split('│')
+                                .nth(1)
+                                .is_some_and(|list| list.contains(start))
+                        })
                         .unwrap();
                     let style = tone_style(tone, colour);
                     for y in [y, y + 1] {
@@ -738,7 +772,11 @@ mod tests {
                     }
                     assert_eq!(line.starts_with("│>"), index == selection, "{text}");
                 }
-                let review = text.lines().find(|line| line.contains("#1234")).unwrap();
+                let review = text
+                    .lines()
+                    .filter_map(|line| line.split('│').nth(1))
+                    .find(|list| list.contains("#1234"))
+                    .unwrap();
                 assert!(
                     review.contains("westbound") && review.contains("…") && !review.contains(REPO),
                     "{text}"
@@ -754,12 +792,11 @@ mod tests {
         });
         assert!(wide.contains(&format!("{REPO} #1234")), "{wide}");
         console.key(KeyCode::Char('G').into(), &mut String::new(), || {});
-        console.key(KeyCode::Enter.into(), &mut String::new(), || {});
         let detail = paint(&mut terminal, |frame| {
             console.draw(frame, &[], false, "", false, |_, _| {});
         });
         assert!(
-            detail.contains("╭ > Pull request") && detail.contains(&format!("{REPO} #1234")),
+            detail.contains("╭ Pull request") && detail.contains(&format!("{REPO} #1234")),
             "{detail}"
         );
     }

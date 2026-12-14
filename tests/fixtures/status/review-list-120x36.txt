@@ -1,36 +1,36 @@
 borgchart    needs you 2  nothing running
 Tree │ [Needs you]
-╭ > Needs you ─────────────────────────────────────────────────────────────────────────────────────────────────────────╮
-│ Reviews · 2                                                                                                          │
-│> 46m  roads/bridges #42                                                                                              │
-│       Repair west pier                                                                                               │
-│  46m  roads/tunnels #42                                                                                              │
-│       Inspect east ramp                                                                                              │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-enter:details  o:open  y:copy  m:merge  r:refresh
+╭ > Needs you ─────────────────────────────────────────────╮╭ Pull request ────────────────────────────────────────────╮
+│ Reviews · 2                                              ││roads/bridges #42                                         │
+│> 46m  roads/bridges #42                                  ││Repair west pier                                          │
+│       Repair west pier                                   ││Checks passing                                            │
+│  46m  roads/tunnels #42                                  ││                                                          │
+│       Inspect east ramp                                  ││A new deck inspection.                                    │
+│                                                          ││]52;c;c3VydmV5                                            │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+│                                                          ││                                                          │
+╰──────────────────────────────────────────────────────────╯╰──────────────────────────────────────────────────────────╯
+o:open  y:copy  m:merge  r:refresh
 j/k:move  g/G  pgup/dn  ^u/^d  tab/shift-tab:switch  q:quit

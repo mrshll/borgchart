@@ -121,12 +121,43 @@ struct Screen<'a> {
     socket: String,
 }
 
-fn needs_panel_fills_frame(text: &str, width: usize, height: usize) -> bool {
-    text.lines().count() == height
-        && text.contains("Tree │ [Needs you]")
-        && text.lines().rev().nth(2).is_some_and(|border| {
-            border.starts_with('╰') && border.ends_with('╯') && border.chars().count() == width
-        })
+fn needs_list_bottom(text: &str, width: usize, height: usize) -> Option<&str> {
+    let mut rows = text.lines();
+    if rows.clone().count() != height || !rows.nth(1)?.starts_with("Tree │ [Needs you]") {
+        return None;
+    }
+    let top = rows.next()?;
+    let side_by_side = width >= 120;
+    let list_width = if side_by_side {
+        width.div_ceil(2)
+    } else {
+        width
+    };
+    if !top.starts_with("╭ > Needs you ")
+        || top.chars().count() != width
+        || top.chars().nth(list_width - 1) != Some('╮')
+    {
+        return None;
+    }
+    let body_height = height.checked_sub(4)?;
+    let list_height = if side_by_side {
+        body_height
+    } else {
+        body_height.div_ceil(2)
+    };
+    let bottom = rows.nth(list_height.checked_sub(2)?)?;
+    let (list, _) = bottom.split_once('╯')?;
+    (list.starts_with('╰') && list.chars().count() + 1 == list_width).then_some(list)
+}
+
+fn detail_rows<'a>(text: &'a str, title: &str) -> impl Iterator<Item = &'a str> {
+    let border = format!("╭ {title} ");
+    let mut rows = text.lines();
+    let column = rows
+        .find(|line| line.contains(&border))
+        .and_then(|line| line.find(&border))
+        .map(|start| if start == 0 { 1 } else { 3 });
+    rows.map_while(move |row| row.split('│').nth(column?).map(str::trim_end))
 }
 
 impl<'a> Screen<'a> {
@@ -638,7 +669,7 @@ fn owner_opens_on_tree_and_switches_to_needs_at_every_size() {
     assert!(!initial.contains("> Needs you"), "{initial}");
 
     screen.keys(&["Tab"]);
-    let needs = screen.wait("enter:details");
+    let needs = screen.wait("e:done");
     assert!(
         needs.contains("needs you 1") && needs.contains("Survey the pier?"),
         "{needs}"
@@ -684,10 +715,12 @@ fn owner_opens_on_tree_and_switches_to_needs_at_every_size() {
             .any(|row| row.starts_with("│>") && row.contains("lead-owl"))
     });
     screen.keys(&["Tab"]);
-    screen.wait("> Needs you");
-    screen.keys(&["Space"]);
-    screen.wait("esc/q:back");
-    screen.keys(&["Escape"]);
+    let short_needs = screen.wait("Enlarge terminal");
+    assert!(!short_needs.contains("╭ Message"), "{short_needs}");
+    screen.call(&["resize-window", "-t", "screen:", "-x", "60", "-y", "24"]);
+    screen.wait_for("the message returns when the terminal has room", |text| {
+        detail_rows(text, "Message").any(|row| row == "Survey the pier?")
+    });
     screen.close();
 }
 
@@ -852,21 +885,17 @@ fn owner_inbox_resolves_only_same_authors_replies_and_other_callers_leave_them_u
     let original_ack = ack(&resolved);
     let done_ack = ack(&done);
 
-    // Opening a request leaves it unread. When the west request disappears,
+    // Reading a request leaves it unread. When the west request disappears,
     // the selected east request must stay selected rather than its neighbour.
-    screen.keys(&["g", "Enter"]);
+    screen.keys(&["g"]);
     assert!(
         screen
             .wait("From roads-west/lead-owl")
             .contains(&west_request)
     );
     assert_eq!(roads.record(&west, &west_request)["acked"], false);
-    screen.keys(&["Escape"]);
-    screen.wait("enter:details");
-    screen.keys(&["Down", "Enter"]);
+    screen.keys(&["Down"]);
     screen.wait("From roads-east/lead-owl");
-    screen.keys(&["Escape"]);
-    screen.wait("enter:details");
     roads
         .env
         .ok(&["msg", "ack", "--team", &west, &west_request]);
@@ -1264,7 +1293,8 @@ fn owner_console_preserves_action_target_over_resize_and_refresh() {
         borgchart::bus::time::format_utc(SystemTime::now() - Duration::from_secs(121)).into();
     fs::write(&observation, serde_json::to_vec(&observed).unwrap()).unwrap();
 
-    let screen = Screen::open(&roads.env, &roads.env.cmd(&["status", "-i"]), "120", "36");
+    let (gate, screen) =
+        refresh::ReadGate::with_command(&roads.env, roads.env.cmd(&["status", "-i"]));
     screen.wait_for("wide Tree with the blocked members", |text| {
         text.contains("needs you 3")
             && text.contains("! 2 alerts")
@@ -1272,39 +1302,46 @@ fn owner_console_preserves_action_target_over_resize_and_refresh() {
             && text.contains("folder trust")
             && text.contains("enter:attach/expand")
     });
-    let needs_list_ready = |text: &str, width, height| {
-        needs_panel_fills_frame(text, width, height)
-            && text.contains("enter:details")
+    let needs_ready = |text: &str, width, height, action: &str| {
+        needs_list_bottom(text, width, height).is_some()
+            && text
+                .lines()
+                .nth(height - 2)
+                .is_some_and(|row| row.contains(action))
             && !text.contains("╭ Activity ")
-            && !text.contains("> Tree")
+            && !text.contains("╭ > Tree ")
+    };
+    let west_needs_ready = |text: &str, width, height| {
+        needs_ready(text, width, height, "e:done")
+            && refresh::needs_rows(text).any(|row| {
+                row.starts_with('>')
+                    && row.contains("Close north tunnel?")
+                    && !row.contains("NEED:")
+            })
+            && detail_rows(text, "Message").any(|row| row == "NEED: Close north tunnel?")
+            && detail_rows(text, "Message").any(|row| row == "After the night test.")
     };
     screen.keys(&["Tab"]);
-    screen.wait_for("wide Needs list with the west block", |text| {
-        needs_list_ready(text, 120, 36)
-            && refresh::needs_rows(text).any(|row| row.contains("roads-west/crew-oak"))
+    screen.wait_for("wide Needs with the selected west block", |text| {
+        needs_ready(text, 120, 36, "t:attach")
+            && refresh::needs_rows(text)
+                .any(|row| row.starts_with('>') && row.contains("roads-west/crew-oak"))
+            && detail_rows(text, "Blocked member")
+                .any(|row| row == "brg attach roads-west/crew-oak")
     });
     screen.call(&["set-option", "-s", "set-clipboard", "on"]);
 
-    // The sustained block comes first. Attaching via the detail must use the
-    // selected tree even though the other tree has a member with the same ID.
-    screen.keys(&["g", "y"]);
-    screen.wait("clipboard copy requested");
-    assert_eq!(
-        screen.call(&["show-buffer"]),
-        "brg attach roads-west/crew-oak"
-    );
-    screen.keys(&["Enter"]);
-    screen.wait("brg attach roads-west/crew-oak");
+    // The sustained block comes first. The other tree has a member with the same ID.
     screen.keys(&["y"]);
     screen.wait("clipboard copy requested");
     assert_eq!(
         screen.call(&["show-buffer"]),
         "brg attach roads-west/crew-oak"
     );
-    screen.keys(&["Escape"]);
-    screen.wait("enter:details");
-    screen.keys(&["G", "Enter"]);
-    screen.wait("After the night test.");
+    screen.keys(&["G"]);
+    screen.wait_for("wide Needs with the selected west message", |text| {
+        west_needs_ready(text, 120, 36) && !text.contains("clipboard copy requested")
+    });
     screen.keys(&["y"]);
     screen.wait("clipboard copy requested");
     assert_eq!(
@@ -1314,21 +1351,23 @@ fn owner_console_preserves_action_target_over_resize_and_refresh() {
     screen.keys(&["R"]);
     screen.wait("To roads-west/lead-owl");
     screen.keys(&["Escape"]);
-    screen.wait("After the night test.");
+    screen.wait_for("wide Needs after cancelling the reply", |text| {
+        west_needs_ready(text, 120, 36)
+    });
     screen.call(&["resize-window", "-x", "60", "-y", "24"]);
     screen.wait_for("60×24 Needs detail for the west message", |text| {
-        needs_panel_fills_frame(text, 60, 24)
-            && text.contains("After the night test.")
-            && text.contains("esc/q:back")
+        west_needs_ready(text, 60, 24)
     });
-    screen.keys(&["Escape"]);
-    screen.wait("enter:details");
     screen.keys(&["BTab"]);
     screen.wait_for("60×24 Tree with the labelled west Activity row", |text| {
-        text.contains("[Tree] │ Needs you")
+        text.lines().count() == 24
+            && text.contains("[Tree] │ Needs you")
             && text.contains("needs you 3")
             && text.contains("╭ > Tree ")
-            && text.contains("enter:attach/expand")
+            && text
+                .lines()
+                .nth(22)
+                .is_some_and(|row| row.starts_with("enter:attach/expand"))
             && text
                 .lines()
                 .skip_while(|row| !row.starts_with("╭ Activity "))
@@ -1338,18 +1377,9 @@ fn owner_console_preserves_action_target_over_resize_and_refresh() {
     screen.keys(&["="]);
     screen.wait("-:fold");
     screen.keys(&["BTab"]);
-    let west_needs_ready = |text: &str| {
-        needs_list_ready(text, 60, 24)
-            && !text.contains("NEED: Close north")
-            && refresh::needs_rows(text).any(|row| {
-                row.starts_with('>')
-                    && row.contains("Close north tunnel?")
-                    && !row.contains("NEED:")
-            })
-    };
     screen.wait_for(
-        "60×24 Needs list with the unlabelled west preview",
-        west_needs_ready,
+        "60×24 Needs with the west preview and full message",
+        |text| west_needs_ready(text, 60, 24),
     );
 
     screen.keys(&["y"]);
@@ -1360,15 +1390,17 @@ fn owner_console_preserves_action_target_over_resize_and_refresh() {
     );
     screen.keys(&["r"]);
     screen.wait_for("refresh returns to the Needs list", |text| {
-        text.contains("enter:details") && !text.contains("clipboard copy requested")
+        west_needs_ready(text, 60, 24) && !text.contains("clipboard copy requested")
     });
     assert_eq!(roads.env.row(&west, "lead")["unacked"], 0);
 
-    screen.keys(&["R", "e", "q", "y", "o", "R", "Space"]);
-    screen.wait("eqyoR ▏");
+    screen.keys(&["R", "e", "q", "y", "o", "R", "Space", "J", "K"]);
+    screen.wait("eqyoR JK▏");
     assert_eq!(roads.record(&west, &original)["acked"], false);
     screen.keys(&["Escape"]);
-    screen.wait("enter:details");
+    screen.wait_for("narrow Needs after cancelling the reply", |text| {
+        west_needs_ready(text, 60, 24)
+    });
     assert_eq!(roads.env.row(&west, "lead")["unacked"], 0);
     screen.keys(&["R"]);
     screen.wait("To roads-west/lead-owl");
@@ -1390,7 +1422,7 @@ fn owner_console_preserves_action_target_over_resize_and_refresh() {
     assert_eq!(roads.env.row(&east, "lead")["unacked"], 0);
 
     // Both trees have a crew-oak. The sustained block belongs to the west.
-    screen.keys(&["g", "Enter"]);
+    screen.keys(&["g"]);
     screen.wait("brg attach roads-west/crew-oak");
     screen.keys(&["t"]);
     screen.wait("Trust and continue");
@@ -1401,7 +1433,10 @@ fn owner_console_preserves_action_target_over_resize_and_refresh() {
             .trim(),
         "brg-roads-west"
     );
+    // Hold the refresh started on return so the selected prompt stays visible.
+    gate.arm("after-detach", "list-windows");
     screen.keys(&["C-b", "d"]);
+    gate.entered("after-detach");
     let detail = screen.wait("back from crew-oak");
     assert!(
         detail.contains("Blocked member") && detail.contains("brg attach roads-west/crew-oak"),
@@ -1416,14 +1451,13 @@ fn owner_console_preserves_action_target_over_resize_and_refresh() {
             roads.env.state_of(&west, "crew") == "idle"
         });
     screen.keys(&["t"]);
-    screen.wait("is no longer at that prompt");
+    screen.wait("roads-west/crew-oak is no longer at that prompt");
     assert!(roads.env.tmux(&["list-clients"]).is_empty());
-    screen.keys(&["Escape"]);
     screen.close();
 }
 
 #[test]
-fn hidden_rows_cannot_open_details_copy_or_attach() {
+fn hidden_rows_clear_details_and_cannot_copy_or_attach() {
     let roads = Roads::new();
     let env = &roads.env;
     let tree = roads.create("east");
@@ -1468,7 +1502,9 @@ exec {guard} "$@"
     screen.keys(&["Tab"]);
     let list = || {
         screen.wait_for("visible blocked Needs row", |text| {
-            text.contains("│>") && text.contains("crew-oak") && text.contains("enter:details")
+            text.contains("│>")
+                && text.contains("Waiting at folder trust")
+                && text.contains("t:attach")
         })
     };
     list();
@@ -1493,33 +1529,15 @@ exec {guard} "$@"
             text.lines().count() == 6 && text.contains("r:refresh") && !text.contains(feedback)
         });
     };
-    for key in ["Enter", "Space"] {
-        prime_clipboard();
-        resize("6");
-        screen.wait_for("Needs without a visible row", |text| {
-            text.lines().count() == 6
-                && text.contains(copy_feedback)
-                && !text.contains("crew-oak")
-                && !text.contains("enter:details")
-        });
-        refresh_after(&[key], copy_feedback);
-        resize("24");
-        let restored = screen.wait("crew-oak");
-        assert!(
-            !restored.contains("╭ > Blocked member"),
-            "{key}: {restored}"
-        );
-        list();
-    }
-
-    screen.keys(&["Enter"]);
-    screen.wait("Waiting at folder trust");
     prime_clipboard();
     resize("6");
-    screen.wait_for("blocked detail without visible content", |text| {
-        text.contains("╭ > Blocked member")
+    screen.wait_for("Needs without a visible row", |text| {
+        text.lines().count() == 6
             && text.contains(copy_feedback)
-            && !text.contains("Waiting at folder trust")
+            && !text.contains("crew-oak")
+            && !text.contains("Blocked member")
+            && !text.contains("t:attach")
+            && !text.contains("J/K:scroll")
     });
     refresh_after(&["y", "t"], copy_feedback);
     resize("24");
@@ -1527,7 +1545,7 @@ exec {guard} "$@"
     let buffer = screen.call(&["show-buffer"]);
     assert!(
         buffer == "clipboard sentinel" && !attach.exists(),
-        "hidden detail left clipboard {buffer:?}; attach attempted: {}",
+        "hidden row left clipboard {buffer:?}; attach attempted: {}",
         attach.exists()
     );
 
@@ -1626,14 +1644,25 @@ fn escape_returns_from_tree_to_the_selected_need_and_clears_feedback() {
     screen.keys(&["Tab", "Enter"]);
     screen.wait("is a team; select one of its members");
     screen.keys(&["Escape"]);
-    let needs = screen.wait_for("selected need after Escape", second_selected);
-    assert!(!needs.contains("select one of its members"), "{needs}");
-    screen.keys(&["Enter"]);
-    screen.wait_for("selected message detail", |text| {
-        text.contains("╭ > Message") && text.contains("Survey the inlet?")
-    });
+    let selected_needs_frame = |text: &str| {
+        let mut footer = text.lines().rev();
+        let movement = footer.next();
+        let actions = footer.next();
+        second_selected(text)
+            && detail_rows(text, "Message").any(|row| row == "Survey the inlet?")
+            && actions.is_some_and(|row| row.starts_with("e:done"))
+            && movement.is_some_and(|row| row.ends_with("q:quit"))
+            && !text.contains("select one of its members")
+    };
+    screen.wait_for(
+        "selected Need and its cleared footer after Escape",
+        selected_needs_frame,
+    );
     screen.keys(&["Escape"]);
-    screen.wait_for("selected need after closing detail", second_selected);
+    screen.wait_for("first need after Escape in Needs you", |text| {
+        refresh::needs_rows(text)
+            .any(|row| row.starts_with('>') && row.contains("Inspect the deck?"))
+    });
     screen.close();
 }
 

@@ -9,16 +9,16 @@ Tree │ [Needs you]
 │                                                          │
 │                                                          │
 │                                                          │
+╰──────────────────────────────────────────────────────────╯
+╭ Pull request ────────────────────────────────────────────╮
+│roads/bridges #42                                         │
+│Repair west pier                                          │
+│Checks passing                                            │
 │                                                          │
-│                                                          │
-│                                                          │
-│                                                          │
-│                                                          │
-│                                                          │
-│                                                          │
-│                                                          │
+│A new deck inspection.                                    │
+│]52;c;c3VydmV5                                            │
 │                                                          │
 │                                                          │
 ╰──────────────────────────────────────────────────────────╯
-enter:details  o:open  y:copy  m:merge  r:refresh
+o:open  y:copy  m:merge  r:refresh
 j/k:move  g/G  pgup/dn  ^u/^d  tab/shift-tab:switch  q:quit
