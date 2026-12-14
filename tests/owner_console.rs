@@ -1293,7 +1293,8 @@ fn owner_console_preserves_action_target_over_resize_and_refresh() {
         borgchart::bus::time::format_utc(SystemTime::now() - Duration::from_secs(121)).into();
     fs::write(&observation, serde_json::to_vec(&observed).unwrap()).unwrap();
 
-    let screen = Screen::open(&roads.env, &roads.env.cmd(&["status", "-i"]), "120", "36");
+    let (gate, screen) =
+        refresh::ReadGate::with_command(&roads.env, roads.env.cmd(&["status", "-i"]));
     screen.wait_for("wide Tree with the blocked members", |text| {
         text.contains("needs you 3")
             && text.contains("! 2 alerts")
@@ -1432,7 +1433,10 @@ fn owner_console_preserves_action_target_over_resize_and_refresh() {
             .trim(),
         "brg-roads-west"
     );
+    // Hold the refresh started on return so the selected prompt stays visible.
+    gate.arm("after-detach", "list-windows");
     screen.keys(&["C-b", "d"]);
+    gate.entered("after-detach");
     let detail = screen.wait("back from crew-oak");
     assert!(
         detail.contains("Blocked member") && detail.contains("brg attach roads-west/crew-oak"),
@@ -1447,7 +1451,7 @@ fn owner_console_preserves_action_target_over_resize_and_refresh() {
             roads.env.state_of(&west, "crew") == "idle"
         });
     screen.keys(&["t"]);
-    screen.wait("is no longer at that prompt");
+    screen.wait("roads-west/crew-oak is no longer at that prompt");
     assert!(roads.env.tmux(&["list-clients"]).is_empty());
     screen.keys(&["Escape"]);
     screen.close();
