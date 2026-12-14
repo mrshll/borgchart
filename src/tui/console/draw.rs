@@ -79,10 +79,7 @@ impl Console {
         }
         summary.spans.insert(
             2,
-            Span::styled(
-                format!("needs you {}  ", self.needs.items.len()),
-                tone_style(Tone::Team, colour),
-            ),
+            Span::raw(format!("needs you {}  ", self.needs.items.len())),
         );
         if let Some(age) = self.stale_age(Instant::now()) {
             summary.spans.insert(
@@ -728,10 +725,11 @@ mod tests {
     }
 
     #[test]
-    fn selection_keeps_each_needs_kind_readable_with_and_without_colour() {
+    fn needs_rows_stay_plain_and_headings_and_selection_still_stand_out() {
         use ratatui::style::Color;
 
         let (mut console, _) = example();
+        console.reviews.notice = Some("GitHub reviews may be missing");
         console.key(KeyCode::Tab.into(), &mut String::new(), || {});
         let mut terminal = Terminal::new(TestBackend::new(120, 24)).unwrap();
         for colour in [true, false] {
@@ -740,13 +738,9 @@ mod tests {
                     console.draw(frame, &[], false, "", colour, |_, _| {});
                 });
                 let buffer = terminal.backend().buffer();
-                for (index, (start, tone)) in [
-                    ("crew-oak", Tone::Alert),
-                    ("Approve bridge detour?", Tone::Plain),
-                    ("#1234", Tone::Team),
-                ]
-                .into_iter()
-                .enumerate()
+                for (index, start) in ["crew-oak", "Approve bridge detour?", "#1234"]
+                    .into_iter()
+                    .enumerate()
                 {
                     let (y, line) = text
                         .lines()
@@ -757,21 +751,41 @@ mod tests {
                                 .is_some_and(|list| list.contains(start))
                         })
                         .unwrap();
-                    let style = tone_style(tone, colour);
+                    let modifier = if index == selection {
+                        Modifier::REVERSED
+                    } else {
+                        Modifier::empty()
+                    };
                     for y in [y, y + 1] {
-                        let cell = &buffer[(8, y as u16)];
-                        assert_eq!(cell.fg, style.fg.unwrap_or(Color::Reset), "{start}: {text}");
-                        assert_eq!(
-                            cell.modifier.contains(Modifier::BOLD),
-                            style.add_modifier.contains(Modifier::BOLD)
-                        );
-                        assert_eq!(
-                            cell.modifier.contains(Modifier::REVERSED),
-                            index == selection
-                        );
+                        for x in [1, 4, 8] {
+                            let cell = &buffer[(x, y as u16)];
+                            assert_eq!(cell.fg, Color::Reset, "{start}, ({x}, {y}): {text}");
+                            assert_eq!(cell.bg, Color::Reset, "{start}, ({x}, {y}): {text}");
+                            assert_eq!(cell.modifier, modifier, "{start}, ({x}, {y}): {text}");
+                        }
                     }
                     assert_eq!(line.starts_with("│>"), index == selection, "{text}");
                 }
+                for (heading, fg) in [
+                    (
+                        "Blocked ·",
+                        tone_style(Tone::Alert, colour).fg.unwrap_or(Color::Reset),
+                    ),
+                    (TEAM, Color::Reset),
+                    ("Reviews · 1 · GitHub reviews may be missing", Color::Reset),
+                ] {
+                    let y = text
+                        .lines()
+                        .position(|line| line.starts_with(&format!("│ {heading}")))
+                        .unwrap_or_else(|| panic!("missing {heading}: {text}"));
+                    let cell = &buffer[(2, y as u16)];
+                    assert_eq!(cell.fg, fg, "{heading}: {text}");
+                    assert_eq!(cell.modifier, Modifier::BOLD, "{heading}: {text}");
+                }
+                let summary = text.lines().next().unwrap();
+                let count = summary.find("needs you").unwrap() as u16;
+                assert_eq!(buffer[(count, 0)].fg, Color::Reset, "{text}");
+                assert_eq!(buffer[(count, 0)].modifier, Modifier::empty(), "{text}");
                 let review = text
                     .lines()
                     .filter_map(|line| line.split('│').nth(1))
@@ -784,6 +798,18 @@ mod tests {
                 console.key(KeyCode::Down.into(), &mut String::new(), || {});
             }
             console.key(KeyCode::Char('g').into(), &mut String::new(), || {});
+            terminal.backend_mut().resize(120, 8);
+            let text = paint(&mut terminal, |frame| {
+                console.draw(frame, &[], false, "", colour, |_, _| {});
+            });
+            let y = text
+                .lines()
+                .position(|line| line.starts_with("│ Reviews · GitHub reviews may be missing"))
+                .unwrap_or_else(|| panic!("missing standalone review warning: {text}"));
+            let cell = &terminal.backend().buffer()[(2, y as u16)];
+            assert_eq!(cell.fg, Color::Reset, "{text}");
+            assert_eq!(cell.modifier, Modifier::BOLD, "{text}");
+            terminal.backend_mut().resize(120, 24);
         }
 
         terminal.backend_mut().resize(200, 60);
@@ -799,6 +825,71 @@ mod tests {
             detail.contains("╭ Pull request") && detail.contains(&format!("{REPO} #1234")),
             "{detail}"
         );
+    }
+
+    #[test]
+    fn only_the_external_owner_route_is_bold_regardless_of_activity_order() {
+        use ratatui::style::Color;
+
+        for (owner_time, member_time) in [("01", "03"), ("03", "01")] {
+            let mut console = Console::default();
+            let clock = |seconds| format!("2026-01-01T12:00:{seconds}Z");
+            for (seq, time, to, preview) in [
+                (1, owner_time, "external:owner", "Owner request"),
+                (2, member_time, "roads-west/owner", "Member update"),
+                (3, "02", "external:archive", "Archive copy"),
+            ] {
+                console.activity.record(
+                    "roads-west",
+                    &Record {
+                        from: "roads-west/crew-owl".into(),
+                        to: to.into(),
+                        ..request(seq, &clock(time), preview)
+                    },
+                );
+            }
+            for colour in [true, false] {
+                for width in [34, 120] {
+                    let mut terminal = Terminal::new(TestBackend::new(width, 5)).unwrap();
+                    let text = paint(&mut terminal, |frame| {
+                        console.draw_activity(frame, frame.area(), colour);
+                    });
+                    let buffer = terminal.backend().buffer();
+                    for (time, preview, owner) in [
+                        (owner_time, "Ow", true),
+                        (member_time, "Me", false),
+                        ("02", "Ar", false),
+                    ] {
+                        let (y, line) = text
+                            .lines()
+                            .enumerate()
+                            .find(|(_, line)| line.starts_with(&format!("│ 12:00:{time} ")))
+                            .unwrap();
+                        let preview = line.find(preview).unwrap_or_else(|| panic!("{line}"));
+                        let preview = Span::raw(&line[..preview]).width() as u16;
+                        let cell = &buffer[(2, y as u16)];
+                        let faded = tone_style(Tone::Faded, colour).fg.unwrap_or(Color::Reset);
+                        assert_eq!(cell.fg, faded, "{line}");
+                        assert_eq!(cell.modifier, Modifier::empty(), "{line}");
+                        let route = if owner && width == 120 {
+                            Modifier::BOLD
+                        } else {
+                            Modifier::empty()
+                        };
+                        for x in 11..preview {
+                            let cell = &buffer[(x, y as u16)];
+                            if cell.symbol() != " " {
+                                assert_eq!(cell.fg, Color::Reset, "{line}");
+                                assert_eq!(cell.modifier, route, "{line}");
+                            }
+                        }
+                        let cell = &buffer[(preview, y as u16)];
+                        assert_eq!(cell.fg, Color::Reset, "{line}");
+                        assert_eq!(cell.modifier, Modifier::empty(), "{line}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
