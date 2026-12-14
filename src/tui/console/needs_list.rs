@@ -329,11 +329,16 @@ fn preview(need: &Need, width: usize) -> [String; 2] {
 fn review_label(repo: &str, number: u64, width: usize) -> String {
     const MARK: &str = "\u{f407} ";
     let number = format!("#{number}");
-    let repo_width = width.saturating_sub(Span::raw(MARK).width() + number.len() + 1);
-    if repo_width == 0 {
-        label(&format!("{MARK}{number}"), width)
+    let marked_width = Span::raw(MARK).width() + number.len();
+    if width < marked_width {
+        label(&number, width)
+    } else if width <= marked_width + 1 {
+        format!("{MARK}{number}")
     } else {
-        format!("{MARK}{} {number}", address_label(repo, repo_width))
+        format!(
+            "{MARK}{} {number}",
+            address_label(repo, width - marked_width - 1)
+        )
     }
 }
 

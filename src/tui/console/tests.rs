@@ -338,6 +338,91 @@ fn tied_requests_pair_once_and_refreshes_keep_the_selected_tree_and_message() {
 }
 
 #[test]
+fn a_vanished_paired_message_selects_its_neighbour_with_unscrolled_detail() {
+    let size = (60, 24);
+    let mut console = Console::default();
+    let mut notice = String::new();
+    let bridge = review("roads/bridges", "Repair west pier");
+    let url = bridge.target.url();
+    let body = format!("East drawing {url}\n\n{}", "Measure the deck.\n".repeat(12));
+    let east = message("roads-east", 1, 30, &body);
+    let north = message("roads-north", 1, 25, "Survey the north gate");
+    let west = message("roads-west", 1, 20, &format!("West drawing {url}"));
+    apply_messages(&mut console, [north.clone()]);
+    publish(&mut console, vec![bridge], false);
+    console.key(KeyCode::Tab.into(), &mut notice, || {});
+    render(&mut console, size, "");
+    console.key(KeyCode::Char('G').into(), &mut notice, || {});
+    let standalone = render(&mut console, size, "");
+    assert!(
+        selected_row(&standalone).contains("\u{f407} roads/bridges #42"),
+        "{standalone}"
+    );
+
+    apply_messages(&mut console, [east, north.clone(), west.clone()]);
+    let paired = render(&mut console, size, "");
+    assert!(
+        selected_row(&paired).contains("\u{f407} roads/bridges #42")
+            && paired.contains("roads-east m1"),
+        "{paired}"
+    );
+    console.key(KeyCode::Char('J').into(), &mut notice, || {});
+    let scrolled = render(&mut console, size, "");
+    assert_eq!(
+        first_detail_line(&scrolled, "── Pull request"),
+        "Repair west pier",
+        "{scrolled}"
+    );
+
+    apply_messages(&mut console, [north, west]);
+    let refreshed = render(&mut console, size, "");
+    assert!(
+        selected_row(&refreshed).contains("Survey the north gate"),
+        "{refreshed}"
+    );
+    assert!(
+        first_detail_line(&refreshed, "── Message").starts_with("roads-north m1"),
+        "{refreshed}"
+    );
+    console.key(KeyCode::Down.into(), &mut notice, || {});
+    let west = render(&mut console, size, "");
+    assert!(
+        selected_row(&west).contains("\u{f407} roads/bridges #42")
+            && west.contains("roads-west m1"),
+        "{west}"
+    );
+}
+
+#[test]
+fn a_narrow_review_row_keeps_the_number_before_the_glyph() {
+    let mut console = Console::default();
+    let mut bridge = review("roads/bridges", "Repair west pier");
+    bridge.target.number = 12345;
+    let url = bridge.target.url();
+    publish(&mut console, vec![bridge], false);
+    console.key(KeyCode::Tab.into(), &mut String::new(), || {});
+
+    // The same number remains visible after a message takes the review's slot.
+    for paired in [false, true] {
+        if paired {
+            apply_messages(&mut console, [message("roads-east", 1, 30, &url)]);
+        }
+        for (width, expected) in [
+            (13, "#123…"),
+            (14, "#12345"),
+            (15, "#12345"),
+            (16, "\u{f407} #12345"),
+        ] {
+            let frame = render(&mut console, (width, 24), "");
+            assert!(
+                selected_row(&frame).trim_end().ends_with(expected),
+                "{frame}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_paired_reply_keeps_its_original_and_draft_when_the_review_disappears() {
     let size = (60, 24);
     let mut console = Console::default();

@@ -299,9 +299,9 @@ enum Command {
         /// Interactive status. The outside console opens on Tree with live
         /// Activity below it. Tab and Shift-Tab switch between Tree and
         /// Needs you. The list shows blocked members, owner messages grouped
-        /// by tree, then standalone reviews. A message linking to one
-        /// matching pull request shares its row with the review. Items are
-        /// newest first within each section.
+        /// by tree, then standalone reviews. A message that names one
+        /// pull request and includes the review's exact link shares its
+        /// row with the review. Items are newest first within each section.
         ///
         /// In the outside console's Needs you and Tree, j/k or arrows
         /// move and g/G go to the ends. Needs you moves by whole items.

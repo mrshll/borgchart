@@ -113,11 +113,13 @@ loading. “Nothing needs you” means all sources are fresh and complete.
 
 Needs you includes open, non-draft pull requests directly requesting the
 caller's review, with passing checks or no checks on the current head.
-A message with one distinct complete pull request URL matching a review
-shares one item with that review in the sending tree. If several messages
-match, the review goes with the newest one. A paired item keeps the
-message's age and counts once in the Needs you total. Standalone reviews
-appear under Reviews and take their age from the latest review request.
+A message shares one item with a review in the sending tree when it names
+only one pull request and includes the review's exact URL. Links with extra
+paths, queries or fragments count as references to their pull request.
+If several messages match, the review goes with the newest one. A paired
+item keeps the message's age and counts once in the Needs you total.
+Standalone reviews appear under Reviews and take their age from the latest
+review request.
 The alerts count tracks member alerts separately.
 
 The console uses `gh` from the caller's PATH and its current login on

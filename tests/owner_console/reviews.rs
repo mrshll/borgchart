@@ -143,12 +143,12 @@ fn a_review_arriving_after_its_message_takes_that_slot_and_counts_once() {
     let standalone = pull("roads/tunnels", "Ventilate the east bore", Value::Null);
     gh.search_page(&[review, standalone], true);
     env.write("home/reviews/search-mode", "hold\n");
-    let screen = Screen::open(env, &gh.command(&["status", "-i"]), "60", "24");
+    let (gate, screen) = ReadGate::with_command(env, gh.command(&["status", "-i"]));
     screen.show_needs();
     screen.wait_for(
         "selected message on a complete frame before reviews arrive",
         |text| {
-            needs_list_bottom(text, 60, 24).is_some()
+            needs_list_bottom(text, 120, 36).is_some()
                 && text.contains("[Needs you 2]")
                 && needs_rows(text).any(|row| row.starts_with('>') && row.contains("pier drawings"))
         },
@@ -213,8 +213,14 @@ fn a_review_arriving_after_its_message_takes_that_slot_and_counts_once() {
         }
     }
     screen.call(&["resize-window", "-x", "60", "-y", "24"]);
-    screen.wait_for("the narrow paired detail reflows", |text| {
+    let duplicate = format!("Previous pier request: {BRIDGE_PR}.");
+    let duplicate_id = roads.send(&tree, "lead-owl", "external:owner", &duplicate, &[]);
+    roads.set_message_time(&tree, &duplicate_id, "2025-01-01T12:00:00Z");
+    screen.keys(&["r"]);
+    screen.wait_for("the narrow paired detail with an older duplicate", |text| {
         needs_list_bottom(text, 60, 24).is_some()
+            && text.contains("[Needs you 4]")
+            && needs_rows(text).any(|row| row.contains("Previous pier request"))
             && detail_rows(text, "Pull request").next() == Some("roads/bridges #42")
     });
     screen.keys(&["J", "J", "J", "J", "J", "J", "J", "J", "J", "J"]);
@@ -226,9 +232,36 @@ fn a_review_arriving_after_its_message_takes_that_slot_and_counts_once() {
         },
     );
     assert!(detail_rows(&scrolled, "Pull request").any(|row| row == BRIDGE_PR));
+
+    gate.arm("before-done", "list-windows");
+    screen.keys(&["r"]);
+    gate.entered("before-done");
+    gate.arm("after-done", "list-windows");
+    screen.keys(&["e"]);
+    let held = gate.entered("after-done");
+    let done = screen.wait_for("acknowledgement on a complete frame", |text| {
+        needs_list_bottom(text, 60, 24).is_some()
+            && text.lines().last() == Some("acknowledged roads-east m2")
+    });
+    assert!(rustix::process::test_kill_process(held).is_ok(), "{done}");
+    // The local read is still held. Done has already moved the review to m3.
+    assert!(
+        done.contains("[Needs you 3]")
+            && needs_rows(&done).any(|row| row.contains("Compare https://"))
+            && needs_rows(&done)
+                .any(|row| row.starts_with('>') && row.contains("\u{f407} roads/bridges #42"))
+            && detail_rows(&done, "Pull request").any(|row| row.contains("roads-east m3"))
+            && needs_rows(&done).any(|row| row.contains("\u{f407} roads/tunnels #42")),
+        "{done}"
+    );
+    gate.release("after-done");
+    assert_eq!(roads.record(&tree, &paired_id)["acked"], true);
+    assert_eq!(roads.record(&tree, &duplicate_id)["acked"], false);
+    assert_eq!(roads.record(&tree, &multi_id)["acked"], false);
+
     screen.keys(&["e"]);
     screen.wait_for(
-        "done leaves both standalone reviews and the multi-PR message",
+        "done on the last matching message leaves both reviews",
         |text| {
             needs_list_bottom(text, 60, 24).is_some()
                 && text.contains("[Needs you 3]")
@@ -239,7 +272,7 @@ fn a_review_arriving_after_its_message_takes_that_slot_and_counts_once() {
         },
     );
     screen.close();
-    assert_eq!(roads.record(&tree, &paired_id)["acked"], true);
+    assert_eq!(roads.record(&tree, &duplicate_id)["acked"], true);
     assert_eq!(roads.record(&tree, &multi_id)["acked"], false);
 }
 
@@ -262,24 +295,32 @@ fn a_message_arriving_after_its_review_keeps_both_exact_action_targets() {
             && needs_rows(text).any(|row| row.starts_with('>') && row.contains("roads/bridges"))
     });
 
-    let older = format!("Older drawing request: {BRIDGE_PR}.");
     let newer = format!("Newer drawing request: `{BRIDGE_PR}`.");
-    let west_id = roads.send(&west, "lead-owl", "external:owner", &older, &[]);
     let east_id = roads.send(&east, "lead-owl", "external:owner", &newer, &[]);
+    roads.set_message_time(&east, &east_id, "2025-01-02T00:00:00Z");
+    let east_pair_selected = |text: &str| {
+        needs_list_bottom(text, 120, 36).is_some()
+            && needs_rows(text)
+                .any(|row| row.starts_with('>') && row.contains("\u{f407} roads/bridges #42"))
+            && detail_rows(text, "Pull request").any(|row| row.contains("roads-east m1"))
+    };
+    screen.keys(&["r"]);
+    screen.wait_for("the standalone review follows into the east pair", |text| {
+        east_pair_selected(text) && text.contains("[Needs you 1]")
+    });
+
+    let older = format!("Older drawing request: {BRIDGE_PR}.");
+    let west_id = roads.send(&west, "lead-owl", "external:owner", &older, &[]);
     assert_eq!(west_id, east_id);
     roads.set_message_time(&west, &west_id, "2025-01-01T00:00:00Z");
-    roads.set_message_time(&east, &east_id, "2025-01-02T00:00:00Z");
     screen.keys(&["r"]);
     let paired = screen.wait_for(
         "the selected pair and its independent older duplicate",
         |text| {
-            needs_list_bottom(text, 120, 36).is_some()
+            east_pair_selected(text)
                 && text.contains("[Needs you 2]")
                 && text.contains("Reviews · GitHub reviews may be missing")
-                && needs_rows(text)
-                    .any(|row| row.starts_with('>') && row.contains("\u{f407} roads/bridges #42"))
                 && needs_rows(text).any(|row| row.contains("Older drawing request"))
-                && detail_rows(text, "Pull request").any(|row| row.contains("roads-east m1"))
         },
     );
     assert!(!paired.contains("Reviews · 1"), "{paired}");
@@ -305,8 +346,7 @@ fn a_message_arriving_after_its_review_keeps_both_exact_action_targets() {
     screen.wait_for(
         "the same pair is actionable again in a full frame",
         |text| {
-            needs_list_bottom(text, 120, 36).is_some()
-                && detail_rows(text, "Pull request").any(|row| row.contains("roads-east m1"))
+            east_pair_selected(text)
                 && text
                     .lines()
                     .last()
@@ -328,6 +368,16 @@ fn a_message_arriving_after_its_review_keeps_both_exact_action_targets() {
     screen.paste("Proceed with the east drawing");
     screen.wait("Proceed with the east drawing");
     screen.keys(&["Enter"]);
+    screen.wait_for(
+        "east reply committed with the pair still selected",
+        |text| {
+            east_pair_selected(text)
+                && text
+                    .lines()
+                    .last()
+                    .is_some_and(|row| row.contains("committed: m2"))
+        },
+    );
     let reply = roads.record(&east, "m2");
     assert_eq!(reply["to"], "roads-east/lead-owl");
     assert_eq!(reply["reply_to"], json!([east_id]));

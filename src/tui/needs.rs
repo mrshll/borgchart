@@ -169,15 +169,11 @@ impl Needs {
                 .items
                 .iter()
                 .position(|need| matches!(need, Need::Blocked(b) if b == blocked)),
-            Need::Review(_) => None,
-        }
-        .or_else(|| {
-            let review = target.review()?;
-            self.items.iter().position(|need| {
+            Need::Review(review) => self.items.iter().position(|need| {
                 need.review()
                     .is_some_and(|other| other.target == review.target)
-            })
-        })
+            }),
+        }
     }
 
     pub(super) fn message_position(&self, message: &Message) -> Option<usize> {

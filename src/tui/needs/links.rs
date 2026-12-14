@@ -9,12 +9,16 @@ use regex::Regex;
 static LINK: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"https?://[^\s<>()\[\]{}"'\x60“”‘’]+"#).unwrap());
 static PULL: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^https?://[a-zA-Z0-9.-]+(?::[0-9]+)?/[a-zA-Z0-9-]+/[a-zA-Z0-9._-]+/pull/[0-9]+$")
-        .unwrap()
+    Regex::new(concat!(
+        r"^(https?://[a-zA-Z0-9.-]+(?::[0-9]+)?/[a-zA-Z0-9-]+/",
+        r"[a-zA-Z0-9._-]+/pull/[0-9]+)(?:[/?#].*)?$"
+    ))
+    .unwrap()
 });
 
 pub(super) fn single_pull(body: &str) -> Option<&str> {
-    let mut found = None;
+    let mut identity = None;
+    let mut exact = None;
     let mut previous_end = 0;
     for link in LINK.find_iter(body) {
         let prefix = &body[..link.start()];
@@ -34,18 +38,26 @@ pub(super) fn single_pull(body: &str) -> Option<&str> {
         let token = link
             .as_str()
             .trim_end_matches(['.', ',', ';', ':', '!', '…']);
-        let Some(url) = token
-            .strip_suffix(emphasis)
-            .filter(|url| PULL.is_match(url))
-        else {
+        let Some(token) = token.strip_suffix(emphasis) else {
             continue;
         };
-        if found.is_some_and(|previous| previous != url) {
+        let Some(url) = PULL.captures(token).and_then(|parts| parts.get(1)) else {
+            continue;
+        };
+        let url = url.as_str();
+        if identity.is_some_and(|previous| previous != url) {
             return None;
         }
-        found = Some(url);
+        identity = Some(url);
+        // A lone question mark can end a sentence. Punctuation that
+        // directly follows it within the URL token can be a query value.
+        let prose_question = token.strip_suffix('?') == Some(url)
+            && (token == link.as_str() || !emphasis.is_empty());
+        if token == url || prose_question {
+            exact = Some(url);
+        }
     }
-    found
+    exact
 }
 
 fn closes_link(left: Option<char>, rest: &str) -> bool {
@@ -113,6 +125,70 @@ mod tests {
         ] {
             assert_eq!(single_pull(other), Some(other));
             assert_eq!(single_pull(&format!("[one]({BRIDGE}) and [{other}]")), None);
+        }
+    }
+
+    #[test]
+    fn a_second_pull_with_a_path_query_or_fragment_makes_either_order_ambiguous() {
+        for other in [
+            "https://github.com/roads/ramps/pull/99/files",
+            "https://github.com/roads/ramps/pull/99/",
+            "https://github.com/roads/ramps/pull/99?w=1",
+            "https://git.example.test/roads/bridges/pull/42#discussion",
+        ] {
+            for body in [
+                format!("{BRIDGE} and {other}"),
+                format!("{other} and {BRIDGE}"),
+            ] {
+                assert_eq!(single_pull(&body), None, "{body}");
+            }
+        }
+    }
+
+    #[test]
+    fn links_into_the_same_pull_count_once_but_need_an_exact_mention_to_pair() {
+        for suffix in ["/files", "/", "?tab=files?", "#discussion"] {
+            let deep = format!("{BRIDGE}{suffix}");
+            let repeated = format!("{deep} and {deep}");
+            assert_eq!(single_pull(&repeated), None, "{repeated}");
+            for body in [
+                format!("{BRIDGE} and {repeated}"),
+                format!("{repeated} and {BRIDGE}"),
+            ] {
+                assert_eq!(single_pull(&body), Some(BRIDGE), "{body}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_nested_or_lookalike_pull_url_does_not_make_a_real_reference_ambiguous() {
+        let other = "https://git.example.test/roads/ramps/pull/99";
+        for body in [
+            format!("{BRIDGE} and https://example.test/?link=({other}/files)"),
+            format!("prefix{other}/files and {BRIDGE}"),
+            format!("{BRIDGE} and {other}.diff"),
+            format!("{other}files and {BRIDGE}"),
+        ] {
+            assert_eq!(single_pull(&body), Some(BRIDGE), "{body}");
+        }
+    }
+
+    #[test]
+    fn a_question_ending_in_a_pull_url_pairs_without_stripping_a_query() {
+        for body in [
+            format!("Review {BRIDGE}?"),
+            format!("Review ({BRIDGE})?"),
+            format!("Review **{BRIDGE}?**."),
+        ] {
+            assert_eq!(single_pull(&body), Some(BRIDGE), "{body}");
+        }
+        for body in [
+            format!("{BRIDGE}?tab=files?"),
+            format!("{BRIDGE}??"),
+            format!("{BRIDGE}?.,"),
+            format!("{BRIDGE})?tab=files"),
+        ] {
+            assert_eq!(single_pull(&body), None, "{body}");
         }
     }
 }

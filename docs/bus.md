@@ -181,8 +181,9 @@ Damage to open work or the records needed to validate it can leave Needs you
 incomplete and delay automatic acknowledgements. A full audit can find damage
 throughout settled history.
 Blocked members come first, followed by one section per tree with owner
-messages and then standalone Reviews. A message linked to one matching
-pull request can share an item with its review in the message's tree.
+messages and then standalone Reviews. A message that names one pull request
+and includes the review's exact URL can share an item with that review in
+the message's tree.
 Each item section heading shows its count.
 A standalone Reviews warning has no count when review rows are off screen or
 unavailable. A tree's newest message sets its section's position. Items are
@@ -191,8 +192,9 @@ publication, the blocked observation, or the latest review request.
 One blank line separates visible item sections.
 Every item takes two lines and the selected item has a `>` marker. Message
 previews join lines with spaces and omit an initial `NEED:`. A pull request
-shows its glyph, repository and number above its title, and a blocked member shows
-its address above the prompt kind. `…+N` marks omitted wrapped lines. When
+shows its glyph, repository and number above its title. When space is
+tight, the number takes priority. A blocked member shows its address above
+the prompt kind. `…+N` marks omitted wrapped lines. When
 some items are off screen, the rule below the list shows the visible range and
 total.
 Items use plain text. Section headings are bold, and the Blocked heading
