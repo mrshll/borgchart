@@ -193,7 +193,8 @@ shows its repository and number above its title, and a blocked member shows
 its address above the prompt kind. `…+N` marks omitted wrapped lines. When
 some items are off screen, the list pane's bottom border shows the visible range
 and total.
-Amber identifies reviews and red identifies blocked members.
+Items use plain text. Section headings are bold, and the Blocked heading
+uses the alert colour when colour is enabled.
 A named team limits only Tree. The selected need's full detail appears to
 the right of the list at 120 columns or more and below it at narrower widths.
 Press J or K to scroll long details down or up one line. Esc returns from
