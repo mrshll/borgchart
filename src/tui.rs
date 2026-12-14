@@ -21,6 +21,7 @@ use crate::tree;
 mod activity;
 mod console;
 mod needs;
+mod refresh_progress;
 mod reviews;
 
 const REFRESH: Duration = Duration::from_secs(2);
@@ -1219,10 +1220,14 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
     let mut last = Instant::now();
     let mut last_spin = Instant::now();
     let mut spin: usize = 0;
-    let mut refresh = console::Refresh::new();
+    let mut refresh = console::Refresh::new(
+        owner
+            .as_ref()
+            .map_or_else(Default::default, |owner| owner.local_progress),
+    );
     let mut redraw = true;
     let mut animate = false;
-    let mut age_at = None;
+    let mut header_at = None;
     let mut lines = Vec::new();
     let (mut tree_height, mut tree_rows) = (0, Vec::new());
     let result = 'interactive: loop {
@@ -1232,7 +1237,9 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
                 refresh.request();
                 redraw = true;
             }
-            if let Some(local) = refresh.take_ready() {
+            let ready = refresh.take_ready();
+            redraw |= ready.is_some();
+            if let Some(Ok(local)) = ready {
                 let mut new = owner.apply(local);
                 if all {
                     for section in &mut new {
@@ -1240,9 +1247,9 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
                     }
                 }
                 replace_sections(new, headers, &mut sections, &mut table_state);
-                redraw = true;
             }
-            refresh.start_due(one);
+            redraw |= refresh.start_due(one);
+            owner.local_progress = refresh.progress;
         } else if last.elapsed() >= REFRESH {
             reload(one, all, headers, &mut sections, &mut table_state);
             last = Instant::now();
@@ -1257,9 +1264,10 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
             last_spin = now;
             redraw = true;
         }
-        if !owner_mode || redraw || age_at.is_some_and(|at| now >= at) {
+        let header_changed = header_at.is_some_and(|at| now >= at);
+        header_at = owner.as_ref().map(|owner| owner.next_header_change(now));
+        if !owner_mode || redraw || header_changed {
             redraw = false;
-            age_at = owner.as_ref().map(|owner| owner.next_age(now));
             lines = entries(&sections, headers);
             // The list can shrink on a refresh.
             if owner_mode {
@@ -1337,7 +1345,7 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
         {
             timeout = timeout.min(interval);
         }
-        if let Some(at) = age_at {
+        if let Some(at) = header_at {
             timeout = timeout.min(at.saturating_duration_since(Instant::now()));
         }
         let polled = event::poll(timeout).map_err(|e| e.to_string());

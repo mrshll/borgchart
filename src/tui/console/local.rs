@@ -11,6 +11,7 @@ use crate::tmux::StatusRead;
 
 use super::{Activity, Needs, Section};
 use crate::tui::REFRESH;
+use crate::tui::refresh_progress::{Outcome, Progress};
 
 pub(super) const COMPLETION_POLL: Duration = Duration::from_millis(40);
 
@@ -20,11 +21,20 @@ pub(in crate::tui) struct Local {
     pub(super) needs: Needs,
     pub(super) activity: Activity,
     pub(super) empty_note: Option<String>,
+    tree_partial: bool,
     #[cfg(feature = "test-support")]
     elapsed: Duration,
 }
 
 impl Local {
+    pub(super) fn outcome(&self) -> Outcome {
+        if self.tree_partial || !self.needs.unavailable.is_empty() {
+            Outcome::Partial
+        } else {
+            Outcome::Complete
+        }
+    }
+
     pub(super) fn collect(one: Option<&Instance>, read: &StatusRead<'_>) -> Result<Self, String> {
         #[cfg(feature = "test-support")]
         let started = Instant::now();
@@ -34,10 +44,15 @@ impl Local {
         let mut needs = Needs::default();
         let mut activity = Activity::default();
         let mut sections = Vec::new();
+        let mut tree_partial = false;
         for inst in instances {
             read.check()?;
             let (rows, messages) = runtime::status_with_messages(&inst, true, read);
             read.check()?;
+            tree_partial |= rows.as_ref().map_or(true, |rows| {
+                rows.iter()
+                    .any(|row| row.kind == "team" && row.state == "unreadable")
+            });
             let section = Section::from_status(inst, rows, false);
             read.check()?;
             needs.read_inbox(&section.inst, messages, &mut activity, read);
@@ -59,6 +74,7 @@ impl Local {
                     .and_then(|section| child_section(section, inst))
                     .unwrap_or_else(|| {
                         let (rows, _) = runtime::status_with_messages(inst, false, read);
+                        tree_partial |= rows.is_err();
                         Section::from_status(inst.clone(), rows, false)
                     })
             };
@@ -70,6 +86,7 @@ impl Local {
             needs,
             activity,
             empty_note,
+            tree_partial,
             #[cfg(feature = "test-support")]
             elapsed: started.elapsed(),
         })
@@ -79,21 +96,23 @@ impl Local {
 struct Pending {
     cancelled: Arc<AtomicBool>,
     // The handle also owns the single result slot until the terminal takes it.
-    result: JoinHandle<Result<Local, String>>,
+    result: JoinHandle<(Instant, Result<Local, String>)>,
 }
 
 pub(in crate::tui) struct Refresh {
     pending: Option<Pending>,
     due: Instant,
     requested: bool,
+    pub(in crate::tui) progress: Progress,
 }
 
 impl Refresh {
-    pub(in crate::tui) fn new() -> Self {
+    pub(in crate::tui) fn new(progress: Progress) -> Self {
         Self {
             pending: None,
             due: Instant::now() + REFRESH,
             requested: false,
+            progress,
         }
     }
 
@@ -108,16 +127,20 @@ impl Refresh {
     pub(in crate::tui) fn stop(&mut self) {
         self.requested = false;
         if let Some(pending) = self.pending.take() {
+            self.progress.cancel();
             pending.cancelled.store(true, Ordering::Relaxed);
             let _ = pending.result.join();
         }
     }
 
-    pub(in crate::tui) fn take_ready(&mut self) -> Option<Local> {
+    pub(in crate::tui) fn take_ready(&mut self) -> Option<Result<Local, ()>> {
         let ready = self
             .pending
             .take_if(|pending| pending.result.is_finished())?;
-        let result = ready.result.join();
+        let (finished, result) = ready
+            .result
+            .join()
+            .map_or_else(|_| (Instant::now(), None), |(at, result)| (at, result.ok()));
         self.due = Instant::now()
             + if std::mem::take(&mut self.requested) {
                 Duration::ZERO
@@ -127,7 +150,13 @@ impl Refresh {
         // A failed pass leaves the displayed data and age in place while the
         // scheduler retries. Voluntary cancellation is handled by stop(),
         // which joins and discards the result before the caller continues.
-        let local = result.ok()?.ok()?;
+        self.progress.finish(
+            finished,
+            result.as_ref().map_or(Outcome::Failed, Local::outcome),
+        );
+        let Some(local) = result else {
+            return Some(Err(()));
+        };
         #[cfg(feature = "test-support")]
         if let Some(path) = std::env::var_os("BORGCHART_TEST_CONSOLE_REFRESH_READY") {
             let path = std::path::PathBuf::from(path);
@@ -135,21 +164,33 @@ impl Refresh {
             let _ = std::fs::write(&temp, local.elapsed.as_nanos().to_string())
                 .and_then(|()| std::fs::rename(temp, path));
         }
-        Some(local)
+        Some(Ok(local))
     }
 
-    pub(in crate::tui) fn start_due(&mut self, one: Option<&Instance>) {
+    /// Returns true if starting a due pass failed and needs a redraw.
+    pub(in crate::tui) fn start_due(&mut self, one: Option<&Instance>) -> bool {
         if self.pending.is_some() || Instant::now() < self.due {
-            return;
+            return false;
         }
         let one = one.cloned();
         let cancelled = Arc::new(AtomicBool::new(false));
         let worker = Arc::clone(&cancelled);
-        match thread::Builder::new()
-            .spawn(move || Local::collect(one.as_ref(), &StatusRead::background(&worker)))
-        {
-            Ok(result) => self.pending = Some(Pending { cancelled, result }),
-            Err(_) => self.due = Instant::now() + REFRESH,
+        let started = Instant::now();
+        match thread::Builder::new().spawn(move || {
+            let local = Local::collect(one.as_ref(), &StatusRead::background(&worker));
+            (Instant::now(), local)
+        }) {
+            Ok(result) => {
+                self.pending = Some(Pending { cancelled, result });
+                self.progress.start(started);
+                false
+            }
+            Err(_) => {
+                let now = Instant::now();
+                self.due = now + REFRESH;
+                self.progress.finish(now, Outcome::Failed);
+                true
+            }
         }
     }
 

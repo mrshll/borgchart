@@ -14,6 +14,8 @@ pub(super) mod tests;
 
 use crate::config::ReviewMergeMethod;
 
+use super::refresh_progress::{Outcome, Progress};
+
 const REFRESH: Duration = Duration::from_secs(60);
 
 #[derive(Clone, PartialEq, Eq)]
@@ -120,6 +122,7 @@ pub(super) struct Inbox {
     first_read_done: bool,
     next: Option<Instant>,
     pending: Option<Pending>,
+    pub(super) progress: Progress,
     disabled: bool,
     merge: Option<Merge>,
     merged: Vec<Target>,
@@ -163,8 +166,10 @@ impl Drop for Merge {
     }
 }
 
+type SearchResult = (Instant, Result<github::Page, github::Unavailable>);
+
 struct Pending {
-    result: Receiver<Result<github::Page, github::Unavailable>>,
+    result: Receiver<SearchResult>,
     cancelled: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -179,12 +184,18 @@ impl Drop for Pending {
 }
 
 impl Inbox {
-    pub(super) fn checking(&self) -> bool {
+    pub(super) fn awaiting_first_read(&self) -> bool {
         !self.first_read_done
     }
 
-    fn record_result(&mut self, result: Result<github::Page, github::Unavailable>) {
+    fn record_result(&mut self, (at, result): SearchResult) {
         self.first_read_done = true;
+        let outcome = match &result {
+            Ok(page) if page.limited => Outcome::Partial,
+            Ok(_) => Outcome::Complete,
+            Err(_) => Outcome::Failed,
+        };
+        self.progress.finish(at, outcome);
         match result {
             Ok(page) => {
                 self.items = page
@@ -215,7 +226,9 @@ impl Inbox {
             let result = match pending.result.try_recv() {
                 Ok(result) => result,
                 Err(TryRecvError::Empty) => return false,
-                Err(TryRecvError::Disconnected) => Err(github::Unavailable::Retry),
+                Err(TryRecvError::Disconnected) => {
+                    (Instant::now(), Err(github::Unavailable::Retry))
+                }
             };
             self.pending = None;
             self.record_result(result);
@@ -230,7 +243,8 @@ impl Inbox {
         let worker_cancelled = Arc::clone(&cancelled);
         self.next = Some(now + REFRESH);
         match std::thread::Builder::new().spawn(move || {
-            let _ = sender.send(github::search(&worker_cancelled));
+            let result = github::search(&worker_cancelled);
+            let _ = sender.send((Instant::now(), result));
         }) {
             Ok(thread) => {
                 self.pending = Some(Pending {
@@ -238,9 +252,10 @@ impl Inbox {
                     cancelled,
                     thread: Some(thread),
                 });
+                self.progress.start(now);
             }
             Err(_) => {
-                self.record_result(Err(github::Unavailable::Retry));
+                self.record_result((Instant::now(), Err(github::Unavailable::Retry)));
                 updated = true;
             }
         }
@@ -327,6 +342,7 @@ impl Inbox {
             MergeOutcome::Merged(notice) | MergeOutcome::Closed(notice) => {
                 // Discard a search that may predate the confirmed closure.
                 self.pending = None;
+                self.progress.cancel();
                 self.items
                     .retain(|review| !target.same_node(&review.target));
                 if merged {

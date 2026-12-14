@@ -11,6 +11,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::activity::Activity;
 use super::needs::{Blocked, Message, Need, Needs};
+use super::refresh_progress::Progress;
 use super::reviews::{Inbox as ReviewInbox, Review};
 use super::{REFRESH, Section};
 use needs_list::Viewport;
@@ -42,6 +43,7 @@ pub(super) struct Console {
     merge_notice: Option<String>,
     pub(super) refreshed: SystemTime,
     displayed: Instant,
+    pub(super) local_progress: Progress,
     pub(super) empty_note: Option<String>,
 }
 
@@ -158,6 +160,7 @@ impl Default for Console {
             merge_notice: None,
             refreshed: SystemTime::now(),
             displayed: Instant::now(),
+            local_progress: Progress::default(),
             empty_note: None,
         }
     }
@@ -166,6 +169,7 @@ impl Default for Console {
 impl Console {
     pub(super) fn load(&mut self, one: Option<&Instance>) -> Result<Vec<Section>, String> {
         let local = local::Local::collect(one, &StatusRead::default())?;
+        self.local_progress.finish(Instant::now(), local.outcome());
         Ok(self.apply(local))
     }
 
@@ -256,11 +260,16 @@ impl Console {
         (age >= STALE_AFTER).then_some(age.as_secs())
     }
 
-    pub(super) fn next_age(&self, now: Instant) -> Instant {
-        self.displayed
+    pub(super) fn next_header_change(&self, now: Instant) -> Instant {
+        let stale = self.displayed
             + self
                 .stale_age(now)
-                .map_or(STALE_AFTER, |secs| Duration::from_secs(secs + 1))
+                .map_or(STALE_AFTER, |secs| Duration::from_secs(secs + 1));
+        self.local_progress
+            .next_change(now)
+            .into_iter()
+            .chain(self.reviews.progress.next_change(now))
+            .fold(stale, Instant::min)
     }
 
     fn selected(&self) -> Option<&Need> {

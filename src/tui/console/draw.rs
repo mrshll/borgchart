@@ -612,6 +612,24 @@ mod tests {
     const REPO: &str = "westbound-bridge-repair-crew-a/green-river-upper-deck-repairs";
     const LONG_TRAFFIC: &str = "The west pier survey finished before the rain. The crew packed the survey equipment, checked the ramp, and reopened the bridge to traffic.";
 
+    fn without_progress(header: &str) -> &str {
+        header
+            .split_once(" │ ")
+            .map_or(header, |(summary, _)| summary)
+            .trim_end()
+    }
+
+    fn assert_layout(frame: &str, expected: &str, width: u16, height: u16) {
+        let (header, body) = frame.trim_end().split_once('\n').unwrap();
+        let (expected_header, expected_body) = expected.trim_end().split_once('\n').unwrap();
+        assert_eq!(
+            without_progress(header),
+            expected_header,
+            "{width}×{height}"
+        );
+        assert_eq!(body, expected_body, "{width}×{height}");
+    }
+
     fn request(seq: u64, at: &str, body: &str) -> Record {
         Record {
             ack_required: true,
@@ -751,11 +769,11 @@ mod tests {
                     })
                 };
                 let frame = render(&mut terminal, false);
-                assert_eq!(frame.lines().next().unwrap().trim_end(), expected);
+                assert_eq!(without_progress(frame.lines().next().unwrap()), expected);
                 terminal.backend_mut().resize((below + 1) as u16, 24);
                 expected.push_str(group);
                 let plain = render(&mut terminal, false);
-                assert_eq!(plain.lines().next().unwrap().trim_end(), expected);
+                assert_eq!(without_progress(plain.lines().next().unwrap()), expected);
                 for colour in [false, true] {
                     assert_eq!(plain, render(&mut terminal, colour));
                     let at = |label| {
@@ -883,7 +901,7 @@ mod tests {
         ] {
             terminal.backend_mut().resize(width, height);
             let tree = render(&mut terminal, &mut console);
-            assert_eq!(tree.trim_end(), expected_tree.trim_end());
+            assert_layout(&tree, expected_tree, width, height);
             if width == 200 {
                 let lead_in = LONG_TRAFFIC.rsplit_once(' ').unwrap().0;
                 assert!(tree.contains(lead_in), "{tree}");
@@ -895,9 +913,11 @@ mod tests {
             short.contains("Activity hidden") && short.contains(MEMBER),
             "{short}"
         );
-        assert_eq!(
-            short,
-            include_str!("../../../tests/fixtures/status/tree-60x10.txt").trim_end()
+        assert_layout(
+            &short,
+            include_str!("../../../tests/fixtures/status/tree-60x10.txt"),
+            60,
+            10,
         );
 
         terminal.backend_mut().resize(60, 4);
@@ -1021,7 +1041,7 @@ mod tests {
             for &text in &previews[..if width == 60 { 3 } else { previews.len() }] {
                 assert_text_column(&frame, text);
             }
-            assert_eq!(frame, expected.trim_end(), "{width}×{height}");
+            assert_layout(&frame, expected, width, height);
             if width == 60 {
                 assert!(
                     frame

@@ -97,17 +97,23 @@ Press q to quit from the top level or Ctrl-C to quit from any view.
 The owner header brackets the current view and shows the Needs you count in
 both views. Member alerts, working and idle members, and unacked messages
 follow as space allows. Each summary group is shown whole.
+The right side of the header shows Local and Reviews separately. Reads that
+take about 180 milliseconds show as reading. A complete read shows its age,
+and a partial or failed read is marked as such. On narrow screens the header
+keeps the count, its qualifications, and member alerts visible, and can shorten
+read progress to `Local…` or `Reviews…` and failures to `Local!` or `Reviews!`.
 The Needs you count covers known actionable items. It is
-qualified with `checking reviews` until the first review search finishes,
+qualified with `reviews unknown` until the first review search finishes,
 `reviews partial` when reviews may be missing, and `inbox partial` when an
 inbox could not be read. The warning line names the affected trees when space
 allows.
-Narrow views shorten combined warnings and may show just `checking` or
+Narrow views shorten combined warnings and may show just `unknown` or
 `partial`. If a warning cannot fit, a question mark after the count, as in
 `0?`, shows that a source is partial or still loading. If the whole count
 and its question mark cannot fit, the number is hidden.
-An empty list says “No items found” while a source is stale, partial or still
-loading. “Nothing needs you” means all sources are fresh and complete.
+An empty list says “No items found” when a source is stale, partial, has
+failed, or is awaiting its first result. “Nothing needs you” means the
+latest results are fresh and complete.
 
 ## Owner console reviews
 

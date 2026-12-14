@@ -216,6 +216,15 @@ fn stalled_refresh_keeps_keys_live_and_only_a_landed_pass_clears_age() {
     // Let the scheduled pass reach its pane read after taking the old snapshot.
     gate.arm("stalled", "capture-pane");
     let pid = gate.entered("stalled");
+    let refreshing = screen.wait_for("local refresh shown without a key press", |text| {
+        text.lines()
+            .next()
+            .is_some_and(|header| header.contains("Local reading"))
+    });
+    assert_eq!(
+        super::header_height(&current),
+        super::header_height(&refreshing)
+    );
     let passes = gate.passes();
     let incoming = roads.send(
         &tree,
