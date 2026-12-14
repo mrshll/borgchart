@@ -829,27 +829,34 @@ fn draw_tree(
             .map(|c| c[i].chars().count())
             .max()
             .unwrap_or(0) as u16
-            + 2
     };
     let inner = top.inner(Margin::new(1, 1));
     let selecting = table_state.selected().is_some();
     let selection_width = if selecting { SELECTION.len() as u16 } else { 0 };
-    // Keep room for inline details on narrow screens. The model yields space
-    // first. Give the blocked prompt and age room even when they take more
-    // than half the budget.
+    // Keep room for names and inline details when the blocked state grows.
     let budget = inner.width.saturating_sub(selection_width + 3);
-    let (mut name_width, mut state_width, mut vendor_width) = (width(0), width(1), width(2));
+    let (name_text, vendor_text) = (width(0), width(2));
+    let (mut name_width, mut state_width, mut vendor_width) =
+        (name_text + 2, width(1) + 2, vendor_text + 2);
     let mut detail_min = 10;
     if blocked_state_width > 0 && name_width + state_width + vendor_width + detail_min > budget {
-        state_width = state_width.min((budget / 2).max(blocked_state_width).min(budget));
-        let remaining = budget - state_width;
+        state_width = state_width.min(budget / 2);
+        let fallback_space = budget - state_width;
         detail_min = if has_inline_detail {
-            detail_min.min(remaining / 2)
+            detail_min.min(fallback_space / 2)
         } else {
             0
         };
-        name_width = name_width.min(remaining - detail_min);
-        vendor_width = vendor_width.min(remaining - detail_min - name_width);
+        let name_min = name_text.min(fallback_space - detail_min);
+        if blocked_state_width <= budget - detail_min - name_min {
+            state_width = state_width.max(blocked_state_width);
+        }
+        let remaining = budget - state_width - detail_min;
+        // Use spare name padding for visible model text before clipping it.
+        name_width = name_width
+            .min(remaining)
+            .min(remaining.saturating_sub(vendor_text).max(name_text));
+        vendor_width = vendor_width.min(remaining - name_width);
     }
     let continuation_indent = |s, row| {
         let prefix_width = prefix(s, row).chars().count() as u16 + 2;
@@ -2453,6 +2460,46 @@ mod fold_tests {
             assert_eq!(continuation.concat(), command, "{rendered}");
             assert_eq!(continuation.len(), if width == 60 { 2 } else { 1 });
         }
+    }
+
+    #[test]
+    fn narrow_tree_keeps_member_marks_and_names_visible_beside_a_block() {
+        let mut blocked = status("demo", "oak", None, "member", "blocked");
+        blocked.rule = Some("trust-dialog".into());
+        blocked.blocked_since = Some("2026-01-01T12:00:00Z".into());
+        let mut worker = status("demo", "ash", None, "member", "gate-inactive");
+        worker.detail = Some("gate not active: gets no input".into());
+        let section = section(vec![blocked, worker], false);
+        let rendered = paint(
+            &mut Terminal::new(TestBackend::new(36, 16)).unwrap(),
+            |frame| {
+                draw(
+                    frame,
+                    &section.header,
+                    std::slice::from_ref(&section),
+                    false,
+                    &mut TableState::default().with_selected(Some(1)),
+                    "",
+                    None,
+                    false,
+                    None,
+                    false,
+                    parse_utc("2026-01-01T12:20:00Z").unwrap(),
+                );
+            },
+        );
+        assert!(
+            rendered.lines().any(|line| line.starts_with("│>")
+                && line.contains("? oak")
+                && line.contains("blocked")),
+            "{rendered}"
+        );
+        assert!(
+            rendered
+                .lines()
+                .any(|line| line.contains("! ash") && line.contains("gate no")),
+            "{rendered}"
+        );
     }
 
     #[test]

@@ -2,8 +2,8 @@ borgchart    needs you 3  ! 1 alert  · 1 idle
 [Tree] │ Needs you
 ╭ > Tree ──────────────────────────────────────────────────╮
 │> roads-west-bridge-inspection  folder /example/bridges   │
-│  └─ · crew-owl-01    idle                       - defaul │
-│     └─ ? crew-oak    blocked (folder trust) 20m Λ        │
+│  └─ · crew-owl-01   idle                       - default │
+│     └─ ? crew-oak   blocked (folder trust) 20m Λ         │
 ╰──────────────────────────────────────────────────────────╯
 Activity hidden · enlarge terminal
 enter:attach/expand  +/=:expand  r:refresh  prefix+d:detach
