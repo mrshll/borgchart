@@ -353,7 +353,7 @@ impl Console {
             return Input::Handled;
         }
         if !key.modifiers.is_empty()
-            && !(matches!(code, KeyCode::Char('R' | '+')) && unmodified_or_shift(key.modifiers))
+            && !(code == KeyCode::Char('R') && unmodified_or_shift(key.modifiers))
         {
             return Input::Handled;
         }

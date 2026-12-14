@@ -127,9 +127,9 @@ fn needs_list_bottom(text: &str, width: usize, height: usize) -> Option<&str> {
         return None;
     }
     let header = header_height(text);
-    let body = height.checked_sub(header + 2)?;
+    let body = height.checked_sub(header + 1)?;
     let (list, expected_width) = if width >= 120 {
-        let rule = rows.get(height.checked_sub(3)?)?;
+        let rule = rows.get(height.checked_sub(2)?)?;
         let (list, _) = rule.split_once('┴')?;
         if !rule.ends_with('─') || rule.chars().count() != width {
             return None;
@@ -154,7 +154,7 @@ fn header_height(text: &str) -> usize {
 fn detail_rows<'a>(text: &'a str, title: &str) -> impl Iterator<Item = &'a str> {
     let title = format!("── {title} ");
     let mut rows: Vec<_> = text.lines().collect();
-    rows.truncate(rows.len().saturating_sub(2));
+    rows.truncate(rows.len().saturating_sub(1));
     let rule = rows.iter().position(|row| row.contains(&title));
     let side_by_side = rule.is_some_and(|i| rows[i].contains('┴'));
     let (start, end) = match (rule, side_by_side) {
@@ -552,9 +552,13 @@ fn outside_activity_shows_published_traffic_across_trees_without_exposing_it_els
     for args in [&["status"][..], &["status", "--json"]] {
         assert!(!both(&roads.env.ok(args)).contains(member_text));
     }
-    let tree_ready = |text: &str, height: usize, footer: &str| {
+    let tree_ready = |text: &str, height: usize, footer: &str, watch: bool| {
         text.lines().count() == height
-            && text.lines().nth(height - 3).unwrap().starts_with('╰')
+            && text
+                .lines()
+                .nth(height - 2 - usize::from(watch))
+                .unwrap()
+                .starts_with('╰')
             && text.lines().last().unwrap().contains(footer)
     };
     for command in [
@@ -572,14 +576,16 @@ fn outside_activity_shows_published_traffic_across_trees_without_exposing_it_els
     ] {
         let screen = Screen::open(&roads.env, &command, "120", "36");
         let rendered = screen.wait_for("full in-team Tree with scout-fox", |text| {
-            tree_ready(text, 36, "q quit") && text.contains("scout-fox")
+            tree_ready(text, 36, "q quit", false) && text.contains("scout-fox")
         });
         assert!(
             !rendered.contains("Activity") && !rendered.contains(member_text),
             "{rendered}"
         );
         screen.call(&["resize-window", "-x", "120", "-y", "7"]);
-        let short = screen.wait_for("short in-team Tree", |text| tree_ready(text, 7, "q quit"));
+        let short = screen.wait_for("short in-team Tree", |text| {
+            tree_ready(text, 7, "q quit", false)
+        });
         assert!(!short.contains(" row "), "{short}");
         screen.close();
     }
@@ -587,7 +593,9 @@ fn outside_activity_shows_published_traffic_across_trees_without_exposing_it_els
     watch_command.env("NO_COLOR", "");
     let watch = Screen::open(&roads.env, &watch_command, "120", "36");
     let watch_tree = watch.wait_for("full watch Tree with scout-fox", |text| {
-        tree_ready(text, 36, "Tab messages") && text.contains("▸tree") && text.contains("scout-fox")
+        tree_ready(text, 36, "Tab messages", true)
+            && text.contains("▸tree")
+            && text.contains("scout-fox")
     });
     assert!(
         !watch_tree.contains("Activity") && !watch_tree.contains(member_text),
@@ -611,7 +619,7 @@ fn outside_activity_shows_published_traffic_across_trees_without_exposing_it_els
     watch.keys(&["Tab"]);
     watch.call(&["resize-window", "-x", "120", "-y", "7"]);
     let short = watch.wait_for("short watch Tree", |text| {
-        tree_ready(text, 7, "Tab messages") && text.contains("▸tree")
+        tree_ready(text, 7, "Tab messages", true) && text.contains("▸tree")
     });
     assert!(!short.contains(" row "), "{short}");
     watch.close();
@@ -709,7 +717,7 @@ fn owner_opens_on_tree_and_switches_to_needs_at_every_size() {
     let command = roads.env.cmd(&["status", "-i"]);
     let screen = Screen::open(&roads.env, &command, "200", "60");
     let initial = screen.wait_for("complete Tree frame", |text| {
-        text.contains("Survey the pier?") && text.contains("q:quit")
+        text.contains("Survey the pier?") && text.contains("q quit")
     });
     assert!(initial.starts_with("[Tree]  Needs you 1"), "{initial}");
     assert!(initial.lines().nth(1).unwrap().contains(&tree), "{initial}");
@@ -717,7 +725,7 @@ fn owner_opens_on_tree_and_switches_to_needs_at_every_size() {
     assert!(!initial.contains('╭'), "{initial}");
 
     screen.keys(&["Tab"]);
-    let needs = screen.wait("e:done");
+    let needs = screen.wait("e done");
     assert!(
         needs.contains("Needs you 1") && needs.contains("Survey the pier?"),
         "{needs}"
@@ -728,7 +736,7 @@ fn owner_opens_on_tree_and_switches_to_needs_at_every_size() {
     screen.keys(&["BTab"]);
     let narrow_tree = screen.wait("lead-owl → owner  Survey the pier?");
     assert!(narrow_tree.starts_with("[Tree]"), "{narrow_tree}");
-    screen.keys(&["+", "g"]);
+    screen.keys(&["a", "g"]);
     let expanded = screen.wait("parked-00");
     let last_visible = expanded
         .lines()
@@ -742,7 +750,7 @@ fn owner_opens_on_tree_and_switches_to_needs_at_every_size() {
         text.lines()
             .any(|row| row.starts_with(">") && row.contains(&member))
     });
-    screen.keys(&["g", "-"]);
+    screen.keys(&["g", "a"]);
     roads.send(
         &tree,
         "lead-owl",
@@ -763,7 +771,7 @@ fn owner_opens_on_tree_and_switches_to_needs_at_every_size() {
             .any(|row| row.starts_with(">") && row.contains("lead-owl"))
     });
     screen.keys(&["Tab"]);
-    screen.call(&["resize-window", "-t", "screen:", "-x", "60", "-y", "6"]);
+    screen.call(&["resize-window", "-t", "screen:", "-x", "60", "-y", "5"]);
     let short_needs = screen.wait("Enlarge terminal");
     assert!(!short_needs.contains("── Message"), "{short_needs}");
     screen.call(&["resize-window", "-t", "screen:", "-x", "60", "-y", "24"]);
@@ -1269,9 +1277,8 @@ fn named_child_tree_keeps_its_descendants_and_attaches_with_the_cross_tree_inbox
         text.starts_with("[Tree]")
             && text
                 .lines()
-                .rev()
-                .nth(1)
-                .is_some_and(|line| line.starts_with("enter:attach/expand"))
+                .last()
+                .is_some_and(|line| line.ends_with("tab needs you  q quit"))
             && text
                 .split_once("\n── Activity · UTC ")
                 .is_some_and(|(_, activity)| activity.contains(request))
@@ -1280,9 +1287,8 @@ fn named_child_tree_keeps_its_descendants_and_attaches_with_the_cross_tree_inbox
         needs_list_bottom(text, 120, 36).is_some()
             && text
                 .lines()
-                .rev()
-                .nth(1)
-                .is_some_and(|row| row.contains("e:done"))
+                .last()
+                .is_some_and(|row| row.contains("e done"))
             && refresh::needs_rows(text).any(|row| row.starts_with('>') && row.contains(request))
     };
     // A capture can see the new header before the old Activity is overwritten.
@@ -1316,7 +1322,7 @@ fn named_child_tree_keeps_its_descendants_and_attaches_with_the_cross_tree_inbox
             "{visible}"
         );
     }
-    screen.call(&["resize-window", "-x", "120", "-y", "6"]);
+    screen.call(&["resize-window", "-x", "120", "-y", "5"]);
     screen.keys(&["G"]);
     let nested = screen.wait(&format!("{grandchild}/{nested_lead} · row "));
     assert!(
@@ -1401,19 +1407,19 @@ fn owner_console_preserves_action_target_over_resize_and_refresh() {
             && text.contains("! 2 alerts")
             && text.contains("── Activity ")
             && has_sustained_trust_block(text)
-            && text.contains("enter:attach/expand")
+            && text.contains("tab needs you")
     });
     assert!(!wide_tree.contains("brg attach"), "{wide_tree}");
     let needs_ready = |text: &str, width, height, action: &str| {
         needs_list_bottom(text, width, height).is_some()
             && text
                 .lines()
-                .nth(height - 2)
+                .nth(height - 1)
                 .is_some_and(|row| row.contains(action))
             && !text.contains("── Activity ")
     };
     let west_needs_ready = |text: &str, width, height| {
-        needs_ready(text, width, height, "e:done")
+        needs_ready(text, width, height, "e done")
             && refresh::needs_rows(text).any(|row| {
                 row.starts_with('>')
                     && row.contains("Close north tunnel?")
@@ -1424,7 +1430,7 @@ fn owner_console_preserves_action_target_over_resize_and_refresh() {
     };
     screen.keys(&["Tab"]);
     screen.wait_for("wide Needs with the selected west block", |text| {
-        needs_ready(text, 120, 36, "t:attach")
+        needs_ready(text, 120, 36, "t attach")
             && refresh::needs_rows(text)
                 .any(|row| row.starts_with('>') && row.contains("roads-west/crew-oak"))
             && detail_rows(text, "Blocked member")
@@ -1473,15 +1479,15 @@ fn owner_console_preserves_action_target_over_resize_and_refresh() {
                 == 2
             && text
                 .lines()
-                .nth(22)
-                .is_some_and(|row| row.starts_with("enter:attach/expand"))
+                .last()
+                .is_some_and(|row| row.ends_with("tab needs you  q quit"))
             && text
                 .lines()
                 .skip_while(|row| !row.starts_with("── Activity "))
                 .any(|row| row.contains(&west) && row.contains("NEED: Close north"))
     });
-    screen.keys(&["="]);
-    screen.wait("-:fold");
+    screen.keys(&["a"]);
+    screen.wait("a fold");
     screen.keys(&["BTab"]);
     screen.wait_for(
         "60×24 Needs with the west preview and full message",
@@ -1500,8 +1506,22 @@ fn owner_console_preserves_action_target_over_resize_and_refresh() {
     });
     assert_eq!(roads.env.row(&west, "lead")["unacked"], 0);
 
-    screen.keys(&["R", "e", "q", "y", "o", "R", "Space", "J", "K"]);
-    screen.wait("eqyoR JK▏");
+    screen.keys(&["R"]);
+    screen.wait_for("empty reply offers cancellation", |text| {
+        text.contains("To roads-west/lead-owl")
+            && text
+                .lines()
+                .last()
+                .is_some_and(|row| row.trim_end() == "esc cancel")
+    });
+    screen.keys(&["e", "q", "y", "o", "R", "Space", "J", "K", "a"]);
+    screen.wait_for("reply letters and the available send action", |text| {
+        text.contains("eqyoR JKa▏")
+            && text
+                .lines()
+                .last()
+                .is_some_and(|row| row.trim_end() == "enter send  esc cancel")
+    });
     assert_eq!(roads.record(&west, &original)["acked"], false);
     screen.keys(&["Escape"]);
     screen.wait_for("narrow Needs after cancelling the reply", |text| {
@@ -1610,7 +1630,7 @@ exec {guard} "$@"
         screen.wait_for("visible blocked Needs row", |text| {
             text.lines().any(|line| line.starts_with('>'))
                 && text.contains("Waiting at folder trust")
-                && text.contains("t:attach")
+                && text.contains("t attach")
         })
     };
     list();
@@ -1632,20 +1652,19 @@ exec {guard} "$@"
         let keys: Vec<_> = keys.iter().copied().chain(["r"]).collect();
         screen.keys(&keys);
         screen.wait_for("prior feedback cleared by the key sequence", |text| {
-            text.lines().count() == height && text.contains("r:refresh") && !text.contains(feedback)
+            text.lines().count() == height && text.contains("r refresh") && !text.contains(feedback)
         });
     };
     prime_clipboard();
-    resize("6");
+    resize("5");
     screen.wait_for("Needs without a visible row", |text| {
-        text.lines().count() == 6
+        text.lines().count() == 5
             && text.contains(copy_feedback)
             && !text.contains("crew-oak")
             && !text.contains("Blocked member")
-            && !text.contains("t:attach")
-            && !text.contains("J/K:scroll")
+            && !text.contains("t attach")
     });
-    refresh_after(&["y", "t"], 6, copy_feedback);
+    refresh_after(&["y", "t"], 5, copy_feedback);
     resize("24");
     screen.wait("Waiting at folder trust");
     let buffer = screen.call(&["show-buffer"]);
@@ -1667,15 +1686,25 @@ exec {guard} "$@"
     screen.wait("back from crew-oak");
     assert_eq!(fs::read_to_string(&attach).unwrap(), "attach\n");
     fs::remove_file(&attach).unwrap();
-    resize("3");
+    resize("2");
     screen.wait_for("Tree without a visible row", |text| {
-        text.lines().count() == 3
+        text.lines().count() == 2
             && text.starts_with("[Tree]")
             && !text.lines().any(|line| line.starts_with('>'))
+            && text
+                .lines()
+                .last()
+                .is_some_and(|row| row.contains("back from crew-oak"))
     });
-    refresh_after(&["Enter", "G"], 3, "back from crew-oak");
+    refresh_after(&["Enter", "G"], 2, "back from crew-oak");
     resize("24");
-    let tree = screen.wait_for("Tree restores the selected crew", crew_selected);
+    let tree = screen.wait_for("Tree restores the selected crew", |text| {
+        crew_selected(text)
+            && text
+                .lines()
+                .last()
+                .is_some_and(|row| row.starts_with("enter attach"))
+    });
     assert!(!tree.contains("back from"), "{tree}");
     assert!(!attach.exists(), "hidden Tree invoked attach");
     screen.close();
@@ -1696,8 +1725,18 @@ fn tree_folding_keeps_the_selected_team_when_rows_above_it_disappear() {
     let west = roads.create("west");
     let screen = Screen::open(&roads.env, &roads.env.cmd(&["status", "-i"]), "60", "24");
     screen.wait("[Tree]");
-    screen.keys(&["=", "g"]);
-    let expanded = screen.wait("parked-03");
+    let tree_footer = |text: &str, fold| {
+        text.lines().last().is_some_and(|line| {
+            line.trim_end() == format!("a {fold}  r refresh  tab needs you  q quit")
+        })
+    };
+    screen.wait_for("the selected team header's footer", |text| {
+        text.starts_with("[Tree]") && tree_footer(text, "all")
+    });
+    screen.keys(&["a", "g"]);
+    let expanded = screen.wait_for("expanded Tree with header selected", |text| {
+        text.contains("parked-03") && tree_footer(text, "fold")
+    });
     let header_index = |text: &str, team: &str| {
         text.lines()
             .position(|line| line.contains("  folder ") && line.contains(team))
@@ -1707,16 +1746,20 @@ fn tree_folding_keeps_the_selected_team_when_rows_above_it_disappear() {
     screen.keys(&vec!["Down"; distance]);
     let selected = format!("> {west}");
     screen.wait(&selected);
-    screen.keys(&["-"]);
-    let folded = screen.wait("+/=:expand");
+    screen.keys(&["a", "r"]);
+    let folded = screen.wait_for("refreshed folded Tree", |text| {
+        text.contains(&selected) && tree_footer(text, "all")
+    });
     assert!(!folded.contains("parked-"), "{folded}");
     assert!(folded.contains(&selected), "{folded}");
     assert!(
         header_index(&folded, &west) < header_index(&expanded, &west),
         "{folded}"
     );
-    screen.keys(&["+"]);
-    let expanded = screen.wait("parked-03");
+    screen.keys(&["a", "r"]);
+    let expanded = screen.wait_for("refreshed expanded Tree", |text| {
+        text.contains("parked-03") && tree_footer(text, "fold")
+    });
     assert!(expanded.contains(&selected), "{expanded}");
     let cue = expanded
         .lines()
@@ -1727,6 +1770,41 @@ fn tree_folding_keeps_the_selected_team_when_rows_above_it_disappear() {
         "{expanded}"
     );
     assert!(!cue.contains(&west), "{expanded}");
+    screen.close();
+
+    roads
+        .env
+        .ok(&["create", &format!("{east}/scout"), "--name", "fox"]);
+    roads.env.ok(&["stop", &format!("{east}/scout-fox")]);
+    let screen = Screen::open(
+        &roads.env,
+        &roads.as_member(&east, "lead-owl", &["status", &east, "-i"]),
+        "60",
+        "24",
+    );
+    let footer_and_row = |hint: &str, member: &str| {
+        screen.wait_for(hint, |text| {
+            text.lines()
+                .any(|row| row.starts_with("│>") && row.contains(member))
+                && text.lines().last().is_some_and(|row| row.starts_with(hint))
+        })
+    };
+    footer_and_row("enter attach  a all", "lead-owl");
+    screen.keys(&["Down"]);
+    footer_and_row("enter expand  a all", "▸");
+    screen.keys(&["Enter"]);
+    screen.wait_for("in-team Enter expands the selected fold", |text| {
+        text.contains("parked-03")
+            && text
+                .lines()
+                .last()
+                .is_some_and(|row| row.starts_with("a fold"))
+    });
+    screen.keys(&["Up", "r"]);
+    footer_and_row("enter attach  a fold", "lead-owl");
+    screen.keys(&["a", "r"]);
+    let folded = footer_and_row("enter attach  a all", "lead-owl");
+    assert!(!folded.contains("parked-"), "{folded}");
     screen.close();
 }
 
@@ -1762,13 +1840,12 @@ fn escape_returns_from_tree_to_the_selected_need_and_clears_feedback() {
     screen.wait("is a team; select one of its members");
     screen.keys(&["Escape"]);
     let selected_needs_frame = |text: &str| {
-        let mut footer = text.lines().rev();
-        let movement = footer.next();
-        let actions = footer.next();
         second_selected(text)
             && detail_rows(text, "Message").any(|row| row == "Survey the inlet?")
-            && actions.is_some_and(|row| row.starts_with("e:done"))
-            && movement.is_some_and(|row| row.ends_with("q:quit"))
+            && text
+                .lines()
+                .last()
+                .is_some_and(|row| row.starts_with("e done") && row.ends_with("q quit"))
             && !text.contains("select one of its members")
     };
     screen.wait_for(

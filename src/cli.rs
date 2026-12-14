@@ -305,14 +305,16 @@ enum Command {
         /// move and g/G go to the ends. Needs you moves by whole items.
         /// Section headings and gaps take up space in the list pane.
         /// Page Up/Down moves by a page. Ctrl-u/Ctrl-d moves by half a page.
-        /// In Tree, - folds quiet rows, + or = shows all, and Enter expands a
-        /// fold or attaches. In Needs you, the selected item's details appear
+        /// The footer shows available actions and feedback. In Tree, a shows
+        /// all rows or folds quiet rows, and Enter expands a fold or attaches
+        /// to a member. Detach with the tmux prefix, then d.
+        /// In Needs you, the selected item's details appear
         /// to the right at 120 columns or more and below the list at narrower
         /// widths. J/K scrolls the details one line. For the selected item,
         /// y copies via OSC 52, R replies, and t attaches to a blocked member.
         /// The e key marks a message done by acknowledging it
         /// and removes it from Needs you. On a GitHub review, o opens it in
-        /// a browser and m opens the merge confirmation. There y requests a
+        /// a browser and m opens the merge confirmation when available. There y requests a
         /// merge of the shown head, and n, Esc or q cancels. In Needs you and
         /// Tree, r rereads local status in the background. A warning below
         /// the header shows the data's age after four seconds without a

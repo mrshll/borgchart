@@ -5,6 +5,6 @@
 
 
 
+
 ── Activity hidden ─────────────────────────────────────────
-enter:attach/expand  +/=:expand  r:refresh  prefix+d:detach
-j/k:move  g/G  pgup/dn  ^u/^d  tab/shift-tab:switch  q:quit
+a all  r refresh  tab needs you  q quit

@@ -12,10 +12,8 @@ use crate::runtime;
 use crate::tree::Tone;
 
 use super::{Confirmation, Console, Modal, Need, Pane};
-use crate::tui::{TreePane, activity::label, safe_chars, tone_style};
+use crate::tui::{TreePane, activity::label, draw_footer, fold_action, safe_chars, tone_style};
 
-const PAGE_KEYS: &str = "g/G  pgup/dn  ^u/^d";
-const PANE_KEYS: &str = "tab/shift-tab:switch  q:quit";
 const MIN_TREE_HEIGHT: u16 = 8;
 const MIN_ACTIVITY_HEIGHT: u16 = 5;
 
@@ -27,7 +25,7 @@ impl Console {
         all: bool,
         notice: &str,
         colour: bool,
-        draw_tree: impl FnOnce(&mut Frame, Rect, TreePane<'_>),
+        draw_tree: impl FnOnce(&mut Frame, Rect, TreePane<'_>) -> Option<Hint>,
     ) {
         let area = frame.area();
         let stale_age = self.stale_age(Instant::now());
@@ -36,7 +34,7 @@ impl Console {
         let [band, body, footer] = Layout::vertical([
             Constraint::Length(1 + u16::from(has_warning)),
             Constraint::Min(0),
-            Constraint::Length(2),
+            Constraint::Length(1),
         ])
         .areas(area);
         let summary = self.summary_header(rows, usize::from(band.width), colour);
@@ -44,6 +42,7 @@ impl Console {
             Paragraph::new(std::iter::once(summary).chain(warning).collect::<Vec<_>>()),
             band,
         );
+        let mut enter = None;
         match (&mut self.modal, self.focus) {
             (Some(modal), _) => draw_modal(frame, body, modal, has_warning, colour),
             (None, Pane::Needs) => self.draw_needs_panes(frame, body, colour, stale_age.is_some()),
@@ -64,69 +63,81 @@ impl Console {
                 } else {
                     "Activity hidden"
                 };
-                draw_tree(frame, tree, TreePane::Open { rule, title });
+                enter = draw_tree(frame, tree, TreePane::Open { rule, title });
                 if show_activity {
                     self.draw_activity(frame, content, colour);
                 }
             }
         }
 
-        let movement = || {
-            let full = format!("j/k:move  {PAGE_KEYS}  {PANE_KEYS}");
-            if full.len() <= usize::from(footer.width) {
-                full
-            } else {
-                format!("j/k:move  {PAGE_KEYS}  tab:switch  q:quit")
+        if !notice.is_empty() {
+            draw_footer(frame, footer, notice, [], colour);
+            return;
+        }
+        match &self.modal {
+            Some(Modal::Reply(_, draft)) => {
+                let send = (!draft.trim().is_empty()).then_some(("enter", "send"));
+                draw_footer(
+                    frame,
+                    footer,
+                    "",
+                    send.into_iter().chain([("esc", "cancel")]),
+                    colour,
+                );
             }
-        };
-        let (keys, more) = match &self.modal {
-            Some(Modal::Reply(..)) => ("enter:send  esc:cancel".into(), String::new()),
             Some(Modal::Merge(confirmation)) => {
-                let scope = if confirmation.stale {
+                let status = if confirmation.stale {
                     "PR changed"
-                } else if confirmation.drawn_at.is_some() {
-                    "y:merge"
-                } else {
+                } else if confirmation.drawn_at.is_none() {
                     "Widen or enlarge to confirm"
+                } else {
+                    ""
                 };
-                (scope.into(), "n/esc/q:cancel".into())
+                let merge = status.is_empty().then_some(("y", "merge"));
+                let width = usize::from(footer.width);
+                let cancel = if width >= status.len() + "  n/esc/q cancel".len() {
+                    "n/esc/q"
+                } else {
+                    "esc"
+                };
+                let cancel_width = cancel.len() + " cancel".len();
+                let status_width = if width >= cancel_width {
+                    width.saturating_sub(cancel_width + 2)
+                } else {
+                    width
+                };
+                draw_footer(
+                    frame,
+                    footer,
+                    &label(status, status_width),
+                    merge.into_iter().chain([(cancel, "cancel")]),
+                    colour,
+                );
             }
-            None if self.focus == Pane::Tree => {
-                let fold = if all { "-:fold" } else { "+/=:expand" };
-                (
-                    format!("enter:attach/expand  {fold}  r:refresh  prefix+d:detach"),
-                    movement(),
-                )
-            }
-            None => self.visible_need().map_or_else(
-                || ("r:refresh".into(), PANE_KEYS.into()),
-                |need| {
-                    let scroll = if self.detail_limit > 0 {
-                        "  J/K:scroll"
-                    } else {
-                        ""
-                    };
-                    let detach = if matches!(need, Need::Blocked(_)) {
-                        "  prefix+d:detach"
-                    } else {
-                        ""
-                    };
-                    (
-                        format!("{}  r:refresh{scroll}{detach}", action_hint(need)),
-                        movement(),
-                    )
-                },
+            None if self.focus == Pane::Tree => draw_footer(
+                frame,
+                footer,
+                "",
+                enter.into_iter().chain([
+                    fold_action(all),
+                    ("r", "refresh"),
+                    ("tab", "needs you"),
+                    ("q", "quit"),
+                ]),
+                colour,
             ),
-        };
-        let second = if !notice.is_empty() {
-            safe(notice).lines().next().unwrap_or_default().to_owned()
-        } else {
-            more
-        };
-        frame.render_widget(
-            Paragraph::new(vec![Line::raw(keys), Line::raw(second)]),
-            footer,
-        );
+            None => draw_footer(
+                frame,
+                footer,
+                "",
+                action_hints(self.visible_need()).iter().copied().chain([
+                    ("r", "refresh"),
+                    ("tab", "tree"),
+                    ("q", "quit"),
+                ]),
+                colour,
+            ),
+        }
     }
 
     fn draw_activity(&self, frame: &mut Frame, area: Rect, colour: bool) {
@@ -278,11 +289,17 @@ pub(in crate::tui) fn draw_rule(
     frame.render_widget(Paragraph::new(line), area);
 }
 
-fn action_hint(need: &Need) -> &'static str {
+type Hint = (&'static str, &'static str);
+
+fn action_hints(need: Option<&Need>) -> &'static [Hint] {
     match need {
-        Need::Message(_) => "e:done  R:reply  y:copy",
-        Need::Blocked(_) => "t:attach  y:copy",
-        Need::Review(_) => "o:open  y:copy  m:merge",
+        Some(Need::Message(_)) => &[("e", "done"), ("R", "reply"), ("y", "copy")],
+        Some(Need::Blocked(_)) => &[("t", "attach"), ("y", "copy")],
+        Some(Need::Review(review)) if review.allows_direct_merge() => {
+            &[("o", "open"), ("y", "copy"), ("m", "merge")]
+        }
+        Some(Need::Review(_)) => &[("o", "open"), ("y", "copy")],
+        None => &[],
     }
 }
 
@@ -584,7 +601,7 @@ mod tests {
                 let mut terminal = Terminal::new(TestBackend::new(below as u16, 24)).unwrap();
                 let mut render = |terminal: &mut Terminal<TestBackend>, colour| {
                     paint(terminal, |frame| {
-                        console.draw(frame, &rows, false, "", colour, |_, _, _| {});
+                        console.draw(frame, &rows, false, "", colour, |_, _, _| None);
                     })
                 };
                 let frame = render(&mut terminal, false);
@@ -662,7 +679,7 @@ mod tests {
                 for &(width, gap, rest) in cases {
                     terminal.backend_mut().resize(width, 24);
                     let screen = paint(&mut terminal, |frame| {
-                        console.draw(frame, &section.rows, false, "", false, |_, _, _| {});
+                        console.draw(frame, &section.rows, false, "", false, |_, _, _| None);
                     });
                     let header = screen.lines().next().unwrap().trim_end();
                     assert_eq!(header, format!("{tree}{gap}{needs}{rest}"), "{width} cells");
@@ -687,18 +704,12 @@ mod tests {
                     "",
                     true,
                     |f, area, pane| {
-                        draw_tree(
-                            f,
-                            area,
-                            pane,
-                            &sections,
-                            &lines,
-                            &mut TableState::default().with_selected(Some(0)),
-                            None,
-                            true,
-                            None,
+                        let mut table = TableState::default().with_selected(Some(0));
+                        let (height, _) = draw_tree(
+                            f, area, pane, &sections, &lines, &mut table, None, true, None,
                             refreshed,
                         );
+                        crate::tui::tree_enter_hint(&sections, &lines, table.selected(), height)
                     },
                 );
             })
@@ -743,7 +754,7 @@ mod tests {
             include_str!("../../../tests/fixtures/status/tree-60x10.txt").trim_end()
         );
 
-        terminal.backend_mut().resize(60, 5);
+        terminal.backend_mut().resize(60, 4);
         let minimal = render(&mut terminal, &mut console);
         let cue = minimal.lines().nth(2).unwrap();
         assert!(
@@ -829,7 +840,7 @@ mod tests {
             let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
             let render = |terminal: &mut Terminal<TestBackend>, console: &mut Console, colour| {
                 paint(terminal, |frame| {
-                    console.draw(frame, &[], false, "", colour, |_, _, _| {});
+                    console.draw(frame, &[], false, "", colour, |_, _, _| None);
                 })
                 .lines()
                 .map(str::trim_end)
@@ -916,7 +927,7 @@ mod tests {
         for colour in [true, false] {
             for selection in 0..3 {
                 let text = paint(&mut terminal, |frame| {
-                    console.draw(frame, &[], false, "", colour, |_, _, _| {});
+                    console.draw(frame, &[], false, "", colour, |_, _, _| None);
                 });
                 let buffer = terminal.backend().buffer();
                 for (index, start) in ["crew-oak", "Approve bridge detour?", "#1234"]
@@ -974,9 +985,9 @@ mod tests {
                 console.key(KeyCode::Down.into(), &mut String::new(), || {});
             }
             console.key(KeyCode::Char('g').into(), &mut String::new(), || {});
-            terminal.backend_mut().resize(120, 5);
+            terminal.backend_mut().resize(120, 4);
             let text = paint(&mut terminal, |frame| {
-                console.draw(frame, &[], false, "", colour, |_, _, _| {});
+                console.draw(frame, &[], false, "", colour, |_, _, _| None);
             });
             let y = text
                 .lines()
@@ -990,12 +1001,12 @@ mod tests {
 
         terminal.backend_mut().resize(200, 60);
         let wide = paint(&mut terminal, |frame| {
-            console.draw(frame, &[], false, "", false, |_, _, _| {});
+            console.draw(frame, &[], false, "", false, |_, _, _| None);
         });
         assert!(wide.contains(&format!("{REPO} #1234")), "{wide}");
         console.key(KeyCode::Char('G').into(), &mut String::new(), || {});
         let detail = paint(&mut terminal, |frame| {
-            console.draw(frame, &[], false, "", false, |_, _, _| {});
+            console.draw(frame, &[], false, "", false, |_, _, _| None);
         });
         assert!(
             detail.contains("── Pull request") && detail.contains(&format!("{REPO} #1234")),
@@ -1240,7 +1251,7 @@ mod tests {
 
         let mut terminal = Terminal::new(TestBackend::new(90, 220)).unwrap();
         let screen = paint(&mut terminal, |frame| {
-            console.draw(frame, &[], false, "", false, |_, _, _| {});
+            console.draw(frame, &[], false, "", false, |_, _, _| None);
         });
         let traffic: Vec<_> = screen.lines().filter(|row| row.contains(" → ")).collect();
         assert_eq!(traffic.len(), 64);

@@ -20,5 +20,5 @@ Method: merge
 
 
 
-y:merge
-n/esc/q:cancel
+
+y merge  n/esc/q cancel

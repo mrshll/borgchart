@@ -31,6 +31,6 @@ Tree  [Needs you 8]   nothing running
                                                            │
                                                            │
                                                            │
+                                                           │
 ───────────────────────────────────────────────────────────┴── Blocked member ──────────────────────────────────────────
-t:attach  y:copy  r:refresh  prefix+d:detach
-j/k:move  g/G  pgup/dn  ^u/^d  tab/shift-tab:switch  q:quit
+t attach  y copy  r refresh  tab tree  q quit

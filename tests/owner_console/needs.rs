@@ -46,7 +46,7 @@ fn selected_message_wraps_to_90_cells_or_the_pane_width_across_resizes() {
                 && text
                     .lines()
                     .last()
-                    .is_some_and(|row| row.ends_with("q:quit"))
+                    .is_some_and(|row| row.ends_with("q quit"))
                 && on_message(text)
         });
         let message_border = frame
@@ -55,7 +55,7 @@ fn selected_message_wraps_to_90_cells_or_the_pane_width_across_resizes() {
             .unwrap();
         assert_eq!(
             message_border,
-            if width < 120 { 11 } else { height - 3 },
+            if width < 120 { 12 } else { height - 2 },
             "{frame}"
         );
         let preview = selected(&frame).matches('橋').count() * 2;
@@ -99,7 +99,10 @@ fn acknowledging_a_scrolled_need_shows_the_next_detail_from_the_top() {
     screen.wait_for("top of the selected deck detail", |text| {
         selected(text).contains("Inspect the deck")
             && detail_rows(text, "Message").next() == Some(current.as_str())
-            && text.contains("J/K:scroll")
+            && text
+                .lines()
+                .last()
+                .is_some_and(|row| row.starts_with("e done"))
     });
     screen.keys(&["J"]);
     screen.wait_for("deck detail scrolled past its header", |text| {
@@ -113,8 +116,16 @@ fn acknowledging_a_scrolled_need_shows_the_next_detail_from_the_top() {
             selected(text).contains("Survey the inlet")
                 && !needs_rows(text).any(|row| row.contains("Inspect the deck"))
                 && detail_rows(text, "Message").next() == Some(next.as_str())
-                && text.contains("J/K:scroll")
+                && text
+                    .lines()
+                    .last()
+                    .is_some_and(|row| row.starts_with("acknowledged"))
         },
+    );
+    screen.keys(&["J"]);
+    screen.wait_for(
+        "inlet detail still scrolls after acknowledging the deck",
+        |text| detail_rows(text, "Message").next() == Some(author.as_str()),
     );
     screen.close();
 }
@@ -179,7 +190,33 @@ fn tree_sections_follow_their_newest_message_without_losing_the_selected_request
         "{removed}"
     );
     assert_eq!(roads.record(&east, &newest)["acked"], true);
+    let feedback = format!("acknowledged {east} {newest}");
+    let footer_has_feedback = |text: &str| {
+        text.lines()
+            .last()
+            .is_some_and(|row| row.trim_end() == feedback)
+    };
+    screen.wait_for("acknowledgement survives the stale warning", |text| {
+        super::refresh::displayed_age(text).is_some() && footer_has_feedback(text)
+    });
     gate.release("after-ack");
+    screen.wait_for("acknowledgement survives the fresh read", |text| {
+        super::refresh::displayed_age(text).is_none()
+            && footer_has_feedback(text)
+            && detail_rows(text, "Message").any(|row| row == "Inspect the east pier")
+    });
+    screen.keys(&["k"]);
+    screen.wait_for(
+        "next key dismisses acknowledgement and selects the previous need",
+        |text| {
+            selected(text).contains("Survey the west pier")
+                && detail_rows(text, "Message").any(|row| row == "Survey the west pier")
+                && text
+                    .lines()
+                    .last()
+                    .is_some_and(|row| row.starts_with("e done"))
+        },
+    );
     screen.close();
 }
 
@@ -222,7 +259,16 @@ fn previews_keep_labels_and_cells_while_details_and_reply_keep_explicit_lines() 
     command.env("NO_COLOR", "1");
     let screen = Screen::open(&roads.env, &command, "60", "18");
     screen.show_needs();
-    let list = screen.wait("J/K:scroll");
+    let first_message = |text: &str| {
+        needs_list_bottom(text, 60, 18).is_some()
+            && selected(text).contains(&narrow_word)
+            && detail_rows(text, "Message").any(|row| row.starts_with("NEED:   "))
+            && text
+                .lines()
+                .last()
+                .is_some_and(|row| row.starts_with("e done"))
+    };
+    let list = screen.wait_for("complete initial message", first_message);
     let rows: Vec<_> = needs_rows(&list).collect();
     assert_eq!(
         rows[1].trim_end(),
@@ -238,7 +284,7 @@ fn previews_keep_labels_and_cells_while_details_and_reply_keep_explicit_lines() 
     let last = screen.wait("Review: west deck");
     assert!(selected(&last).contains("Review: west deck"), "{last}");
     screen.keys(&["g"]);
-    screen.wait("J/K:scroll");
+    screen.wait_for("complete initial message after g", first_message);
 
     screen.keys(&["J"]);
     let detail = screen.wait_for("full message with the last explicit line", |text| {
@@ -390,7 +436,7 @@ fn forty_needs_stay_reachable_with_overlapping_pages_across_sections_and_resize(
         needs_rows(&wide).any(|row| row.trim() == "roads-south · 10"),
         "{wide}"
     );
-    assert_range(&wide, 200, 60, "16–40 of 40");
+    assert_range(&wide, 200, 60, "15–40 of 40");
     screen.wait_for("details for the selected item after resize", |text| {
         marker_on_complete_page(text, 200, 60) == Some(39)
             && detail_rows(text, "Message").any(|row| row == "Survey marker 39")
@@ -403,6 +449,6 @@ fn forty_needs_stay_reachable_with_overlapping_pages_across_sections_and_resize(
                 && detail_rows(text, "Message").any(|row| row == "Survey marker 00")
         },
     );
-    assert_range(&top, 200, 60, "1–25 of 40");
+    assert_range(&top, 200, 60, "1–26 of 40");
     screen.close();
 }

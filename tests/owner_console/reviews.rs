@@ -133,11 +133,21 @@ fn an_empty_console_waits_for_the_first_review_result_before_giving_the_all_clea
     env.wait_for("the first search to start", || {
         gh.calls("reads") == "search\n"
     });
-    let tree = screen.wait("[Tree]");
+    let tree = screen.wait_for("empty Tree and its shared actions", |text| {
+        text.starts_with("[Tree]")
+            && text
+                .lines()
+                .last()
+                .is_some_and(|row| row.trim_end() == "a all  r refresh  tab needs you  q quit")
+    });
     screen.show_needs();
     let pending = screen.wait_for("painted Needs you empty state", |text| {
         text.contains("[Needs you ")
             && (text.contains("No items found") || text.contains("Nothing needs you"))
+            && text
+                .lines()
+                .last()
+                .is_some_and(|row| row.trim_end() == "r refresh  tab tree  q quit")
     });
     env.write("home/reviews/search-release", "");
     let complete = screen.wait("Nothing needs you");
@@ -204,7 +214,7 @@ fn github_results_and_merge_update_needs_while_local_reads_fail() {
         },
     );
     screen.keys(&["r", "r", "G", "m"]);
-    screen.wait("y:merge");
+    screen.wait("y merge");
     screen.keys(&["y"]);
     let merged = screen.wait("Merged roads/bridges #42");
     assert!(
@@ -289,7 +299,7 @@ fn first_needs_visit_starts_at_the_top_after_reviews_and_local_updates_in_tree()
         tree_ready(1 + pulls.len() + 1);
 
         screen.keys(&[key]);
-        let first = screen.wait("e:done");
+        let first = screen.wait("e done");
         let first_need = needs_rows(&first).nth(1);
         assert!(
             first_need.is_some_and(|row| row.starts_with('>') && row.contains("Check the deck?")),
@@ -336,12 +346,12 @@ fn reviews_open_the_selected_repository_and_show_the_full_confirmation_at_both_s
             && detail_rows(text, "Pull request").any(|row| row == "A new deck inspection.")
             && text
                 .lines()
-                .nth(height - 2)
-                .is_some_and(|row| row.starts_with("o:open"))
+                .last()
+                .is_some_and(|row| row.starts_with("o open"))
             && text
                 .lines()
                 .last()
-                .is_some_and(|row| row.ends_with("q:quit"))
+                .is_some_and(|row| row.ends_with("q quit"))
     };
     let wide = screen.wait_for("wide Needs with the selected bridges review", |text| {
         bridges_ready(text, 120, 36)
@@ -400,14 +410,14 @@ fn reviews_open_the_selected_repository_and_show_the_full_confirmation_at_both_s
     assert_eq!(screen.call(&["show-buffer"]), "clipboard sentinel");
     open_and_yank("roads/tunnels");
     screen.keys(&["k", "m"]);
-    let wide_confirm = screen.wait("y:merge");
+    let wide_confirm = screen.wait("y merge");
     assert_eq!(
         wide_confirm,
         include_str!("../fixtures/status/review-confirm-120x36.txt")
     );
     screen.call(&["resize-window", "-x", "60", "-y", "24"]);
     let narrow_confirm = screen.wait_for("60-column merge confirmation", |text| {
-        text.contains("y:merge")
+        text.contains("y merge")
             && text.lines().any(|line| line.chars().count() == 60)
             && text.lines().count() == 24
     });
@@ -449,28 +459,71 @@ fn a_new_warning_prevents_merge_when_it_displaces_a_confirmation_field() {
     gh.exact(&review);
     let (gate, screen) = ReadGate::with_command(env, gh.command(&["status", "-i"]));
     screen.show_needs();
-    screen.wait("o:open");
+    screen.wait("o open");
     gate.arm("held-for-warning", "list-windows");
     screen.keys(&["m"]);
-    screen.wait("y:merge");
-    screen.call(&["resize-window", "-x", "60", "-y", "9"]);
-    screen.wait_for("all fields visible at 60×9", |text| {
-        text.lines().count() == 9 && text.contains("Method: merge") && text.contains("y:merge")
+    screen.wait("y merge");
+    screen.call(&["resize-window", "-x", "60", "-y", "8"]);
+    screen.wait_for("all fields visible at 60×8", |text| {
+        text.lines().count() == 8 && text.contains("Method: merge") && text.contains("y merge")
     });
     gate.entered("held-for-warning");
     let cramped = screen.wait_for("the stale warning takes one confirmation row", |text| {
-        text.lines().count() == 9 && displayed_age(text).is_some()
+        text.lines().count() == 8 && displayed_age(text).is_some()
     });
     assert!(
         cramped.contains("Widen or enlarge to confirm")
             && !cramped.contains("Method: merge")
-            && !cramped.contains("y:merge"),
+            && !cramped.contains("y merge"),
         "{cramped}"
     );
     screen.keys(&["y", "n"]);
     screen.wait("Merge cancelled");
     assert!(gh.calls("actions").is_empty());
     gate.release("held-for-warning");
+    screen.close();
+}
+
+#[test]
+fn a_review_in_a_merge_queue_only_offers_open_and_copy() {
+    let env = Env::new();
+    let gh = Reviews::install(&env);
+    let mut queued = pull("roads/bridges", "Repair west pier", passing());
+    queued["isMergeQueueEnabled"] = true.into();
+    gh.search(&[queued]);
+    let screen = Screen::open(&env, &gh.command(&["status", "-i"]), "60", "24");
+    screen.show_needs();
+    let review_footer = |text: &str| {
+        needs_rows(text).any(|row| row.starts_with('>') && row.contains("roads/bridges"))
+            && text
+                .lines()
+                .last()
+                .is_some_and(|row| row.contains("q quit"))
+    };
+    let selected = screen.wait_for("the selected queued review and its footer", review_footer);
+    assert_eq!(
+        selected.lines().last().unwrap().trim_end(),
+        "o open  y copy  r refresh  tab tree  q quit"
+    );
+    screen.keys(&["m"]);
+    let refused = screen.wait("Use GitHub for this PR's merge queue");
+    assert!(!refused.contains("Merge pull request?"), "{refused}");
+    assert!(gh.calls("actions").is_empty());
+
+    screen.call(&["resize-window", "-x", "34", "-y", "24"]);
+    screen.wait_for("the refusal survives redraw", |text| {
+        text.starts_with("Tree  [Needs you 1]")
+            && text
+                .lines()
+                .last()
+                .is_some_and(|row| row.starts_with("Use GitHub for this"))
+    });
+    screen.keys(&["x"]);
+    let narrow = screen.wait_for("complete key pairs after the next key", review_footer);
+    assert_eq!(
+        narrow.lines().last().unwrap().trim_end(),
+        "o open  y copy  r refresh  q quit"
+    );
     screen.close();
 }
 
@@ -488,7 +541,7 @@ fn confirmation_refuses_a_changed_or_unreadable_review_and_merges_only_the_shown
     changed["commits"]["nodes"][0]["commit"]["oid"] = NEW_HEAD.into();
     gh.exact(&changed);
     screen.keys(&["m"]);
-    screen.wait("y:merge");
+    screen.wait("y merge");
     screen.keys(&["y"]);
     screen.wait("PR head changed");
     assert!(gh.calls("actions").is_empty());
@@ -534,7 +587,7 @@ fn confirmation_refuses_a_changed_or_unreadable_review_and_merges_only_the_shown
     ] {
         gh.exact(&current);
         screen.keys(&["m"]);
-        screen.wait("y:merge");
+        screen.wait("y merge");
         screen.keys(&["y"]);
         screen.wait(notice);
         assert!(gh.calls("actions").is_empty());
@@ -543,7 +596,7 @@ fn confirmation_refuses_a_changed_or_unreadable_review_and_merges_only_the_shown
     gh.exact(&original);
     env.write("home/reviews/exact-mode", "error\n");
     screen.keys(&["m"]);
-    screen.wait("y:merge");
+    screen.wait("y merge");
     screen.keys(&["y"]);
     let refused = screen.wait("Cannot verify PR");
     assert!(!refused.contains("upstream error"), "{refused}");
@@ -552,7 +605,7 @@ fn confirmation_refuses_a_changed_or_unreadable_review_and_merges_only_the_shown
 
     gh.exact(&original);
     screen.keys(&["m"]);
-    screen.wait("y:merge");
+    screen.wait("y merge");
     screen.keys(&["y"]);
     screen.wait("Merged roads/bridges #42");
     assert_eq!(
@@ -639,14 +692,14 @@ fn missing_auth_and_failed_search_leave_tree_usable() {
             text.contains("[Needs you 0]  reviews partial")
                 && text.contains("No items found")
                 && !text.contains("Nothing needs you")
-                && text.contains("tab/shift-tab:switch"),
+                && text.contains("tab tree"),
             "{text}"
         );
         assert_eq!(text.matches("Install gh").count(), 1, "{text}");
         screen.keys(&["Tab"]);
-        let tree = screen.wait("prefix+d:detach");
+        let tree = screen.wait("tab needs you");
         assert!(
-            tree.contains("Needs you 0  reviews partial") && tree.contains("q:quit"),
+            tree.contains("Needs you 0  reviews partial") && tree.contains("q quit"),
             "{tree}"
         );
         screen.close();
@@ -671,12 +724,12 @@ fn missing_auth_and_failed_search_leave_tree_usable() {
             text.contains("[Needs you 0]  reviews partial")
                 && text.contains("No items found")
                 && !text.contains("Nothing needs you")
-                && text.contains("tab/shift-tab:switch")
+                && text.contains("tab tree")
                 && !text.contains("upstream error"),
             "{text}"
         );
         screen.keys(&["Tab"]);
-        assert!(screen.wait("prefix+d:detach").starts_with("[Tree]"));
+        assert!(screen.wait("tab needs you").starts_with("[Tree]"));
         screen.keys(&["r", "Tab"]);
         screen.wait("[Needs you ");
         screen.close();
@@ -714,7 +767,7 @@ fn paging_uses_the_list_pane_and_review_scroll_clamps_across_resizes() {
         let text = screen.wait("reviews may be missing");
         assert_eq!(text.matches("reviews may be missing").count(), 1, "{text}");
         assert!(
-            text.contains("Needs you 20") && text.contains("tab/shift-tab:switch"),
+            text.contains("Needs you 20") && text.contains("tab tree"),
             "{text}"
         );
         let selected = |i: usize| {
@@ -724,11 +777,11 @@ fn paging_uses_the_list_pane_and_review_scroll_clamps_across_resizes() {
             })
         };
         // The Reviews heading and its notice share one row in either layout.
-        let page = if width == "120" { 9 } else { 4 };
+        let page = if width == "120" { 10 } else { 4 };
         screen.keys(&["PageDown"]);
         selected(page - 1);
         screen.keys(&["C-d"]);
-        selected(if width == "120" { 12 } else { 4 });
+        selected(if width == "120" { 13 } else { 4 });
         screen.keys(&["g"]);
         selected(0);
         screen.keys(&["PageDown"]);
@@ -744,11 +797,13 @@ fn paging_uses_the_list_pane_and_review_scroll_clamps_across_resizes() {
         let first_line = |expected: &str| {
             screen.wait_for(expected, |text| {
                 detail_rows(text, "Pull request").next() == Some(expected)
-                    && text.contains("o:open")
+                    && text.contains("o open")
             })
         };
         let top = screen.wait_for("top of the scrolling review", |text| {
-            text.contains("J/K:scroll")
+            text.lines()
+                .last()
+                .is_some_and(|row| row.starts_with("o open") && row.ends_with("q quit"))
                 && detail_rows(text, "Pull request").next() == Some("roads/span-19 #42")
                 && detail_rows(text, "Pull request").any(|row| row == body[0])
         });
@@ -784,11 +839,11 @@ fn paging_uses_the_list_pane_and_review_scroll_clamps_across_resizes() {
             text.lines()
                 .nth(8)
                 .is_some_and(|row| row.starts_with("── Pull request"))
-                && detail_rows(text, "Pull request").count() == 7
+                && detail_rows(text, "Pull request").count() == 8
                 && text
                     .lines()
                     .nth(17)
-                    .is_some_and(|row| row.contains("q:quit"))
+                    .is_some_and(|row| row.contains("q quit"))
         });
         let narrow_end = end_offset(&narrow);
         assert_eq!(
@@ -805,9 +860,9 @@ fn paging_uses_the_list_pane_and_review_scroll_clamps_across_resizes() {
             text.lines().count() == 36
                 && text
                     .lines()
-                    .nth(33)
+                    .nth(34)
                     .is_some_and(|row| row.contains("┴── Pull request"))
-                && detail_rows(text, "Pull request").count() == 32
+                && detail_rows(text, "Pull request").count() == 33
                 && detail_rows(text, "Pull request").last() == Some(last_line.as_str())
         });
         let wide_end = end_offset(&wide);
@@ -822,12 +877,12 @@ fn paging_uses_the_list_pane_and_review_scroll_clamps_across_resizes() {
         screen.keys(&["j"]);
         first_line("roads/span-19 #42");
         screen.keys(&["Tab"]);
-        assert!(screen.wait("prefix+d:detach").contains("q:quit"));
+        assert!(screen.wait("tab needs you").contains("q quit"));
         screen.keys(&["g", "G", "PageDown", "C-u", "BTab"]);
         selected(19);
         screen.call(&["set-option", "-s", "set-clipboard", "on"]);
         screen.call(&["set-buffer", "clipboard sentinel"]);
-        screen.call(&["resize-window", "-x", "60", "-y", "6"]);
+        screen.call(&["resize-window", "-x", "60", "-y", "5"]);
         screen.wait_for("Needs has no room for a row", |text| {
             text.contains("[Needs you ") && !text.contains("roads/span-")
         });
@@ -917,11 +972,11 @@ fn a_review_notice_follows_the_heading_while_paging_one_item_at_a_time() {
         assert_visible(expected);
     }
     for width in [64, 44] {
-        screen.call(&["resize-window", "-x", &width.to_string(), "-y", "7"]);
+        screen.call(&["resize-window", "-x", &width.to_string(), "-y", "6"]);
         let frame = screen.wait_for("standalone review warning with hidden items", |text| {
-            needs_list_bottom(text, width, 7).is_some_and(|row| row.contains("0 of 4"))
+            needs_list_bottom(text, width, 6).is_some_and(|row| row.contains("0 of 4"))
                 && needs_rows(text).any(|row| row.contains("reviews may be missing"))
-                && !text.contains("e:done")
+                && !text.contains("e done")
         });
         let row = needs_rows(&frame).next().unwrap();
         assert!(row.trim_start().starts_with("Reviews · GitHub"), "{frame}");
@@ -966,7 +1021,7 @@ fn truncated_review_pages_leave_verified_rows_and_show_one_notice() {
                 "{text}"
             );
             assert!(!text.contains("Unverified construction"), "{text}");
-            assert!(text.contains("tab/shift-tab:switch"), "{text}");
+            assert!(text.contains("tab tree"), "{text}");
             eprintln!("Truncated {field} {width}x{height}\n{text}");
             screen.close();
         }
@@ -1185,7 +1240,7 @@ fn merge_needs_a_visible_confirmation_and_uses_only_an_allowed_method() {
     screen.call(&["set-option", "-s", "set-clipboard", "on"]);
     screen.call(&["set-buffer", "clipboard sentinel"]);
     screen.keys(&["m"]);
-    screen.wait("y:merge");
+    screen.wait("y merge");
     screen.keys(&["Tab"]);
     screen.wait("[Tree]");
     screen.keys(&["m", "o", "y", "BTab"]);
@@ -1200,7 +1255,7 @@ fn merge_needs_a_visible_confirmation_and_uses_only_an_allowed_method() {
 
     env.config("review_merge_method: squash\n");
     screen.keys(&["m"]);
-    let confirm = screen.wait("y:merge");
+    let confirm = screen.wait("y merge");
     assert!(
         confirm.contains("Method: squash") && !confirm.contains('\u{202e}'),
         "{confirm}"
@@ -1212,20 +1267,24 @@ fn merge_needs_a_visible_confirmation_and_uses_only_an_allowed_method() {
     assert_eq!(screen.call(&["show-buffer"]), "clipboard sentinel");
 
     screen.keys(&["m"]);
-    screen.wait("y:merge");
+    screen.wait("y merge");
     screen.keys(&["Escape"]);
     screen.wait("Merge cancelled");
     screen.keys(&["m"]);
-    screen.wait("y:merge");
-    screen.call(&["resize-window", "-x", "60", "-y", "10"]);
+    screen.wait("y merge");
+    screen.call(&["resize-window", "-x", "60", "-y", "9"]);
     screen.wait("Widen or enlarge to confirm");
     screen.keys(&["y"]);
     assert!(gh.calls("actions").is_empty());
-    screen.call(&["resize-window", "-x", "38", "-y", "9"]);
-    screen.wait("Widen or enlarge to confirm");
+    screen.call(&["resize-window", "-x", "38", "-y", "8"]);
+    screen.wait_for("narrow confirmation warning and cancellation", |text| {
+        text.lines()
+            .last()
+            .is_some_and(|row| row.starts_with("Widen or enlarge") && row.ends_with("esc cancel"))
+    });
     screen.keys(&["y"]);
     screen.call(&["resize-window", "-x", "60", "-y", "24"]);
-    screen.wait("y:merge");
+    screen.wait("y merge");
     assert!(gh.calls("actions").is_empty());
     assert_eq!(screen.call(&["show-buffer"]), "clipboard sentinel");
     assert_eq!(gh.calls("reads"), "search\n");

@@ -10,7 +10,7 @@ fn render(console: &mut Console, (width, height): (u16, u16), notice: &str) -> S
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     terminal
         .draw(|frame| {
-            console.draw(frame, &[], false, notice, false, |_, _, _| {});
+            console.draw(frame, &[], false, notice, false, |_, _, _| None);
         })
         .unwrap();
     terminal
@@ -276,7 +276,6 @@ fn detail_scroll_survives_a_local_reorder_and_resets_for_a_replacement_at_the_sa
         first_detail_line(&top, "── Message"),
         "roads-east m1 · 2026-01-01T12:00:20Z"
     );
-    assert!(top.contains("J/K:scroll"), "{top}");
     for (key, modifiers, expected) in [
         (
             'J',
@@ -331,7 +330,7 @@ fn detail_scroll_clamps_when_a_delayed_review_read_shortens_the_same_item() {
     original.body = "Work at the pier\n".repeat(20);
     publish(&mut console, vec![original.clone()], false);
     console.key(KeyCode::Tab.into(), &mut notice, || {});
-    let size = (60, 20);
+    let size = (60, 19);
     render(&mut console, size, "");
     for _ in 0..6 {
         console.key(KeyCode::Char('J').into(), &mut notice, || {});
@@ -361,7 +360,7 @@ fn detail_scroll_clamps_when_a_delayed_review_read_shortens_the_same_item() {
         "Repair west pier"
     );
     assert!(
-        clamped.lines().any(|line| line.starts_with("Five")) && clamped.contains("J/K:scroll"),
+        clamped.lines().any(|line| line.starts_with("Five")),
         "{clamped}"
     );
     original.body = "One".into();
@@ -371,7 +370,11 @@ fn detail_scroll_clamps_when_a_delayed_review_read_shortens_the_same_item() {
         first_detail_line(&fits, "── Pull request"),
         "roads/bridges #42"
     );
-    assert!(!fits.contains("J/K:scroll"), "{fits}");
+    console.key(KeyCode::Char('J').into(), &mut notice, || {});
+    assert_eq!(
+        first_detail_line(&render(&mut console, size, ""), "── Pull request"),
+        "roads/bridges #42"
+    );
 }
 
 #[test]
@@ -385,10 +388,10 @@ fn tiny_needs_panes_keep_an_unrenderable_selection_inert() {
     console.key(KeyCode::Tab.into(), &mut notice, || {});
     let visible = render(&mut console, (60, 24), "");
     assert!(visible.contains("Inspect the bridge"), "{visible}");
-    for size in [(1, 1), (3, 8), (11, 24), (119, 6), (120, 5)] {
+    for size in [(1, 1), (3, 8), (11, 24), (119, 5), (120, 4)] {
         let frame = render(&mut console, size, "");
         assert!(
-            !frame.contains("Inspect the bridge") && !frame.contains("e:done"),
+            !frame.contains("Inspect the bridge") && !frame.contains("e done"),
             "{frame}"
         );
         console.key(KeyCode::Char('e').into(), &mut notice, || {
@@ -439,10 +442,10 @@ fn a_resize_after_drawing_blocks_y_until_confirmation_is_drawn_again() {
 
     let below_fence = render(&mut console, (45, 24), "");
     assert!(
-        below_fence.contains("Method: merge") && !below_fence.contains("y:merge"),
+        below_fence.contains("Method: merge") && !below_fence.contains("y merge"),
         "{below_fence}"
     );
-    assert!(render(&mut console, (46, 24), "").contains("y:merge"));
+    assert!(render(&mut console, (46, 24), "").contains("y merge"));
 }
 
 #[test]
@@ -456,7 +459,7 @@ fn a_new_warning_blocks_y_before_repaint_and_disarms_the_clipped_confirmation() 
     show_confirmation(&mut console, &review);
     let size = (5..=24)
         .map(|height| (60, height))
-        .find(|&size| render(&mut console, size, "").contains("y:merge"))
+        .find(|&size| render(&mut console, size, "").contains("y merge"))
         .expect("the complete confirmation fits at 60×24");
     let try_y_before_repaint = |console: &mut Console| {
         let mut requested = false;
@@ -480,12 +483,12 @@ fn a_new_warning_blocks_y_before_repaint_and_disarms_the_clipped_confirmation() 
     assert!(
         stale.contains("s old")
             && stale.contains("Widen or enlarge to confirm")
-            && !stale.contains("y:merge"),
+            && !stale.contains("y merge"),
         "{stale}"
     );
 
     console.apply(local::Local::default());
-    assert!(render(&mut console, size, "").contains("y:merge"));
+    assert!(render(&mut console, size, "").contains("y merge"));
 
     let mut unavailable = local::Local::default();
     unavailable.needs.unavailable.push("roads-west".into());
@@ -496,7 +499,7 @@ fn a_new_warning_blocks_y_before_repaint_and_disarms_the_clipped_confirmation() 
         partial.contains("! inbox unavailable: roads-west"),
         "{partial}"
     );
-    assert!(!partial.contains("y:merge"), "{partial}");
+    assert!(!partial.contains("y merge"), "{partial}");
 }
 
 #[test]
@@ -511,14 +514,14 @@ fn a_refreshed_head_keeps_the_selected_review_and_invalidates_its_confirmation()
     publish(&mut console, vec![original.clone(), other.clone()], false);
     show_confirmation(&mut console, &original);
     console.displayed -= Duration::from_secs(5);
-    assert!(render(&mut console, size, "").contains("y:merge"));
+    assert!(render(&mut console, size, "").contains("y merge"));
 
     let mut changed = original.clone();
     changed.head = "99cd413a699767f1e37719fea9150e31788b8afe".into();
     publish(&mut console, vec![other, changed.clone()], false);
     let text = render(&mut console, size, "");
     assert!(
-        text.contains("PR changed") && !text.contains("y:merge") && text.contains("s old"),
+        text.contains("PR changed") && !text.contains("y merge") && text.contains("s old"),
         "{text}"
     );
     assert!(
@@ -572,7 +575,7 @@ fn a_complete_refresh_removes_the_incomplete_notice_and_preserves_action_feedbac
         let text = render(&mut console, size, "");
         assert!(!text.contains("reviews may be missing"), "{text}");
         assert!(
-            text.contains("Repair west pier") && text.contains("tab/shift-tab:switch"),
+            text.contains("Repair west pier") && text.contains("tab tree"),
             "{text}"
         );
     }

@@ -31,6 +31,6 @@ borgchart     ! 3 need you   · 1 idle
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
+│                                                                                                                      │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-
-j/k move · enter attach/expand (detach: tmux prefix, then d) · a show all · r refresh · q quit
+enter attach  a all  r refresh  q quit

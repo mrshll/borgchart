@@ -13,6 +13,7 @@
 
 
 
+
 ── Activity · UTC ──────────────────────────────────────────
  11:59:57 roads…an-fir  cre…ash → crew-elm  The west pier s…
  11:30:00 roads-west    lea…owl → …s-east/l…wl  Inspect the…
@@ -20,5 +21,4 @@
 
 
 
-enter:attach/expand  +/=:expand  r:refresh  prefix+d:detach
-j/k:move  g/G  pgup/dn  ^u/^d  tab/shift-tab:switch  q:quit
+a all  r refresh  tab needs you  q quit

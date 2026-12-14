@@ -110,7 +110,7 @@ exec {guard} "$@"
 
 pub(super) fn needs_rows(text: &str) -> impl Iterator<Item = &str> {
     text.lines()
-        .take(text.lines().count().saturating_sub(2))
+        .take(text.lines().count().saturating_sub(1))
         .skip(super::header_height(text))
         .take_while(|line| !line.starts_with('─'))
         .map(|line| line.split_once('│').map_or(line, |(list, _)| list))
@@ -231,20 +231,29 @@ fn stalled_refresh_keeps_keys_live_and_only_a_landed_pass_clears_age() {
         text.lines()
             .any(|line| line.contains("scout-fox") && line.contains("stopped"))
     };
-    screen.keys(&["j", "+"]);
+    screen.keys(&["j", "a"]);
     screen.wait_for(
         "Tree selection and local unfold while the read is held",
         |text| {
             text.lines().any(|line| {
                 line.contains("> ") && line.contains("lead-owl") && line.contains("idle")
             }) && scout_expanded(text)
+                && text
+                    .lines()
+                    .last()
+                    .is_some_and(|row| row.starts_with("enter attach  a fold"))
         },
     );
-    screen.keys(&["-"]);
+    screen.keys(&["a"]);
     screen.wait_for("quiet scout folded again", |text| {
-        text.starts_with("[Tree]") && !scout_expanded(text)
+        text.starts_with("[Tree]")
+            && !scout_expanded(text)
+            && text
+                .lines()
+                .last()
+                .is_some_and(|row| row.starts_with("enter attach  a all"))
     });
-    screen.keys(&["+", "r", "r", "r", "Tab"]);
+    screen.keys(&["a", "r", "r", "r", "Tab"]);
     screen.wait("[Needs you ");
     screen.keys(&["R"]);
     screen.wait("To roads-east/lead-owl");

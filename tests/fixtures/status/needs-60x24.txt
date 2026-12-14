@@ -20,5 +20,5 @@ brg attach harbor-engineering-c3d4/impl-k7p2
 
 
 
-t:attach  y:copy  r:refresh  prefix+d:detach
-j/k:move  g/G  pgup/dn  ^u/^d  tab/shift-tab:switch  q:quit
+
+t attach  y copy  r refresh  tab tree  q quit

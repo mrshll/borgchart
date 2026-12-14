@@ -127,7 +127,7 @@ fn watch_draw(
             None,
             true,
             working(sections).then(|| (now.as_millis() / SPIN_INTERVAL.as_millis()) as usize),
-            all,
+            None,
             refreshed,
         );
     }
@@ -700,6 +700,73 @@ fn all_hint(all: bool) -> &'static str {
     if all { "a fold" } else { "a show all" }
 }
 
+fn fold_action(all: bool) -> (&'static str, &'static str) {
+    ("a", if all { "fold" } else { "all" })
+}
+
+enum TreeEnter {
+    Expand,
+    Attach,
+}
+
+impl TreeEnter {
+    fn for_row(row: &StatusRow) -> Option<Self> {
+        if is_fold(row) {
+            Some(Self::Expand)
+        } else if row.kind == "member"
+            && row.state != runtime::STOPPED
+            && row.state != runtime::NOT_STARTED
+        {
+            Some(Self::Attach)
+        } else {
+            None
+        }
+    }
+}
+
+fn tree_enter_hint(
+    sections: &[Section],
+    lines: &[(usize, Option<usize>)],
+    selected: Option<usize>,
+    height: usize,
+) -> Option<(&'static str, &'static str)> {
+    let &(section, row) = lines.get(selected.filter(|_| height > 0)?)?;
+    let action = TreeEnter::for_row(&sections[section].tree[row?])?;
+    Some((
+        "enter",
+        match action {
+            TreeEnter::Expand => "expand",
+            TreeEnter::Attach => "attach",
+        },
+    ))
+}
+
+fn draw_footer(
+    frame: &mut ratatui::Frame,
+    area: Rect,
+    text: &str,
+    hints: impl IntoIterator<Item = (&'static str, &'static str)>,
+    colour: bool,
+) {
+    let text: String = safe_chars(text.lines().next().unwrap_or_default()).collect();
+    let mut line = Line::raw(text);
+    let width = usize::from(area.width);
+    let key_style = Style::default().add_modifier(Modifier::BOLD);
+    let action_style = tone_style(tree::Tone::Faded, colour);
+    for (key, action) in hints {
+        // Key names and actions are ASCII. Leave out a pair if it would clip.
+        let used = line.width();
+        let gap = if used == 0 { "" } else { "  " };
+        if used + gap.len() + key.len() + 1 + action.len() <= width {
+            line.push_span(Span::raw(gap));
+            line.push_span(Span::styled(key, key_style));
+            line.push_span(Span::raw(" "));
+            line.push_span(Span::styled(action, action_style));
+        }
+    }
+    frame.render_widget(Paragraph::new(line), area);
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw(
     frame: &mut ratatui::Frame,
@@ -711,39 +778,46 @@ fn draw(
     note: Option<&str>,
     colour: bool,
     spin: Option<usize>,
-    all: bool,
+    interactive_all: Option<bool>,
     refreshed: SystemTime,
-) {
+) -> usize {
+    // Watch paints its own footer and keeps the two rows beneath the tree.
+    let interactive = interactive_all.is_some();
     let [band, top, bottom] = Layout::vertical([
         Constraint::Length(2),
-        Constraint::Min(3),
-        Constraint::Length(2),
+        Constraint::Min(if interactive { 0 } else { 3 }),
+        Constraint::Length(if interactive { 1 } else { 2 }),
     ])
     .areas(frame.area());
-    draw_tree(
+    let lines = entries(sections, headers);
+    let (height, _) = draw_tree(
         frame,
         top,
         TreePane::Boxed(title),
         sections,
-        &entries(sections, headers),
+        &lines,
         table_state,
         note,
         colour,
         spin,
         refreshed,
     );
-    let help = Line::from(format!(
-        "j/k move · enter attach/expand (detach: tmux prefix, then d) · {} · r refresh · q quit",
-        all_hint(all),
-    ))
-    .style(tone_style(tree::Tone::Faded, colour));
     let every: Vec<StatusRow> = sections.iter().flat_map(|s| s.rows.clone()).collect();
     let summary = summary_line(&every, colour);
     frame.render_widget(Paragraph::new(summary), band);
-    frame.render_widget(
-        Paragraph::new(vec![Line::from(message.to_string()), help]),
-        bottom,
-    );
+    if let Some(all) = interactive_all {
+        let hints = tree_enter_hint(sections, &lines, table_state.selected(), height)
+            .into_iter()
+            .chain([fold_action(all), ("r", "refresh"), ("q", "quit")]);
+        draw_footer(
+            frame,
+            bottom,
+            message,
+            hints.take_while(|_| message.is_empty()),
+            colour,
+        );
+    }
+    height
 }
 
 enum TreePane<'a> {
@@ -1224,9 +1298,10 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
                             animate.then_some(spin),
                             refreshed,
                         );
+                        tree_enter_hint(&sections, &lines, table_state.selected(), tree_height)
                     });
                 } else {
-                    draw(
+                    tree_height = draw(
                         f,
                         &title,
                         &sections,
@@ -1236,7 +1311,7 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
                         note.as_deref(),
                         colour,
                         animate.then_some(spin),
-                        all,
+                        Some(all),
                         SystemTime::now(),
                     );
                 }
@@ -1273,6 +1348,7 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
             Err(error) if owner_mode => break Err(error.to_string()),
             _ => continue,
         };
+        message.clear();
         let blocked_target = if let Some(owner) = &mut owner {
             match owner.key(key, &mut message, || refresh.stop()) {
                 console::Input::Quit => break Ok(()),
@@ -1290,7 +1366,6 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
                             &tree_rows,
                         )));
                     }
-                    message.clear();
                     continue;
                 }
                 console::Input::Attach(blocked) => {
@@ -1326,18 +1401,13 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
                 KeyCode::Char('k') | KeyCode::Up => {
                     table_state.select(Some(selected.saturating_sub(1)))
                 }
-                KeyCode::Char('a') if !owner_mode => {
+                KeyCode::Char('a') => {
                     all = !all;
-                    reload(one, all, headers, &mut sections, &mut table_state);
-                    message.clear();
-                }
-                KeyCode::Char('-' | '+' | '=') if owner_mode => {
-                    let show_all = key.code != KeyCode::Char('-');
-                    if all != show_all {
-                        all = show_all;
+                    if owner_mode {
                         refold_sections(&mut sections, all, headers, &mut table_state);
+                    } else {
+                        reload(one, all, headers, &mut sections, &mut table_state);
                     }
-                    message.clear();
                 }
                 KeyCode::Char('r') => {
                     if owner_mode {
@@ -1345,10 +1415,9 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
                     } else {
                         reload(one, all, headers, &mut sections, &mut table_state);
                     }
-                    message.clear();
                 }
                 KeyCode::Enter => {
-                    if owner_mode && tree_height == 0 {
+                    if tree_height == 0 {
                         continue 'interactive;
                     }
                     let Some(&(s, r)) = lines.get(selected) else {
@@ -1360,24 +1429,25 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
                             format!("{} is a team; select one of its members", section.inst.id);
                         continue 'interactive;
                     };
-                    if is_fold(row) {
-                        all = true;
-                        if owner_mode {
-                            refold_sections(&mut sections, all, headers, &mut table_state);
-                        } else {
-                            reload(one, all, headers, &mut sections, &mut table_state);
+                    match TreeEnter::for_row(row) {
+                        Some(TreeEnter::Expand) => {
+                            all = true;
+                            if owner_mode {
+                                refold_sections(&mut sections, all, headers, &mut table_state);
+                            } else {
+                                reload(one, all, headers, &mut sections, &mut table_state);
+                            }
+                            continue 'interactive;
                         }
-                        message.clear();
-                        continue 'interactive;
-                    }
-                    if row.kind != "member" {
-                        message =
-                            format!("{} is a {}; select one of its members", row.name, row.kind);
-                        continue 'interactive;
-                    }
-                    if row.state == runtime::STOPPED || row.state == runtime::NOT_STARTED {
-                        message = format!("{} is not running", row.name);
-                        continue 'interactive;
+                        Some(TreeEnter::Attach) => {}
+                        None => {
+                            message = if row.kind == "member" {
+                                format!("{} is not running", row.name)
+                            } else {
+                                format!("{} is a {}; select one of its members", row.name, row.kind)
+                            };
+                            continue 'interactive;
+                        }
                     }
                     let name = row.name.clone();
                     if owner_mode {
@@ -1468,18 +1538,22 @@ mod tests {
                         None,
                         colour,
                         None,
-                        false,
+                        Some(false),
                         super::UNIX_EPOCH,
-                    )
+                    );
                 })
                 .unwrap();
             let screen = terminal.backend().buffer();
             assert_eq!(screen[(0, 2)].symbol(), "╭");
             assert!(screen[(2, 2)].modifier.contains(Modifier::BOLD));
+            assert_eq!(screen[(0, 11)].symbol(), "a");
+            assert!(screen[(0, 11)].modifier.contains(Modifier::BOLD));
+            assert_eq!(screen[(2, 11)].symbol(), "a");
+            assert!(!screen[(2, 11)].modifier.contains(Modifier::BOLD));
             if colour {
                 let grey = super::rgb(super::tree::palette::FADED);
                 assert_eq!(screen[(0, 2)].fg, grey);
-                assert_eq!(screen[(0, 11)].fg, grey);
+                assert_eq!(screen[(2, 11)].fg, grey);
             } else {
                 assert!(screen.content.iter().all(|cell| cell.fg == Color::Reset));
             }
@@ -1599,9 +1673,9 @@ mod tests {
                     None,
                     false,
                     None,
-                    true,
+                    Some(true),
                     super::UNIX_EPOCH,
-                )
+                );
             })
             .unwrap();
         let screen: String = terminal
@@ -2006,9 +2080,9 @@ mod watch_tests {
                 None,
                 true,
                 Some(1),
-                false,
+                None,
                 UNIX_EPOCH,
-            )
+            );
         })
         .unwrap();
         watch
@@ -2466,7 +2540,7 @@ mod fold_tests {
                             None,
                             colour,
                             None,
-                            false,
+                            Some(false),
                             parse_utc("2026-01-01T12:55:00Z").unwrap(),
                         );
                     });
@@ -2656,7 +2730,7 @@ mod fold_tests {
                         None,
                         true,
                         None,
-                        false,
+                        Some(false),
                         now,
                     );
                 } else {
@@ -2848,7 +2922,7 @@ mod fold_tests {
                     None,
                     false,
                     None,
-                    false,
+                    Some(false),
                     parse_utc("2026-01-01T12:20:00Z").unwrap(),
                 );
             },
@@ -2906,7 +2980,7 @@ mod fold_tests {
                     None,
                     false,
                     None,
-                    false,
+                    Some(false),
                     now,
                 );
             },
@@ -3157,7 +3231,7 @@ mod fold_tests {
                 None,
                 true,
                 None,
-                false,
+                Some(false),
                 UNIX_EPOCH,
             );
         });

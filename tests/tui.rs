@@ -198,7 +198,7 @@ fn status_i_attaches_detaches_and_quits() {
 
     // The short pane has room for one Tree row. Move past alpha and attach
     // to the trust prompt from the row scrolled into view.
-    tmux(&private, &outer, &["resize-window", "-x", "60", "-y", "6"]);
+    tmux(&private, &outer, &["resize-window", "-x", "60", "-y", "5"]);
     wait(
         "only the selected alpha row fits",
         || {
@@ -206,6 +206,10 @@ fn status_i_attaches_detaches_and_quits() {
             tree.lines()
                 .any(|line| line.starts_with('>') && line.contains("alpha"))
                 && !tree.contains("beta")
+                && tree
+                    .lines()
+                    .last()
+                    .is_some_and(|row| row == format!("back from {alpha}"))
         },
         dump,
     );
@@ -213,11 +217,15 @@ fn status_i_attaches_detaches_and_quits() {
     wait(
         "the selected blocked beta row fits after scrolling",
         || {
-            screen().lines().any(|line| {
+            let tree = screen();
+            tree.lines().any(|line| {
                 line.starts_with('>')
                     && line.contains("beta")
                     && line.contains("blocked (folder trust)")
-            })
+            }) && tree
+                .lines()
+                .last()
+                .is_some_and(|row| row.starts_with("enter attach"))
         },
         dump,
     );
@@ -266,13 +274,13 @@ fn status_i_attaches_detaches_and_quits() {
         || selected().contains("watcher"),
         dump,
     );
-    tmux(&private, &outer, &["send-keys", "-t", "=o:", "+"]);
+    tmux(&private, &outer, &["send-keys", "-t", "=o:", "a"]);
     wait("the hidden role and stopped member shown", expanded, dump);
     // The 2 s refresh keeps it.
     std::thread::sleep(Duration::from_millis(2500));
     assert!(expanded(), "{}", dump());
     assert!(selected().contains("watcher"), "{}", dump());
-    tmux(&private, &outer, &["send-keys", "-t", "=o:", "-"]);
+    tmux(&private, &outer, &["send-keys", "-t", "=o:", "a"]);
     wait(
         "the role hidden and the stopped member folded",
         folded,
@@ -283,11 +291,35 @@ fn status_i_attaches_detaches_and_quits() {
     tmux(&private, &outer, &["send-keys", "-t", "=o:", "j", "j"]);
     wait(
         "the fold line selected",
-        || selected().contains("▸ 1 stopped"),
+        || {
+            selected().contains("▸ 1 stopped")
+                && screen()
+                    .lines()
+                    .last()
+                    .is_some_and(|row| row.starts_with("enter expand"))
+        },
         dump,
     );
     tmux(&private, &outer, &["send-keys", "-t", "=o:", "Enter"]);
     wait("Enter expands the folded rows", expanded, dump);
+    tmux(&private, &outer, &["send-keys", "-t", "=o:", "G"]);
+    wait(
+        "the stopped member has no Enter hint",
+        || {
+            selected().contains("spare-parked")
+                && screen()
+                    .lines()
+                    .last()
+                    .is_some_and(|row| row.starts_with("a fold"))
+        },
+        dump,
+    );
+    tmux(&private, &outer, &["send-keys", "-t", "=o:", "Enter"]);
+    wait(
+        "the stopped member refuses attachment",
+        || screen().contains("spare-parked is not running"),
+        dump,
+    );
 
     tmux(&private, &outer, &["send-keys", "-t", "=o:", "q"]);
     wait(
@@ -412,7 +444,7 @@ fn bare_status_i_shows_every_team_and_attaches_in_the_selected_one() {
     assert!(!s.contains(" · row "), "{s}");
 
     // Rows: first header, its alpha, second header, its alpha.
-    tmux(&private, &outer, &["resize-window", "-x", "100", "-y", "7"]);
+    tmux(&private, &outer, &["resize-window", "-x", "100", "-y", "6"]);
     wait(
         "the first header shows its position",
         || screen().contains(" row 1/4 "),

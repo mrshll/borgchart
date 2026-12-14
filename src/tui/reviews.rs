@@ -82,8 +82,12 @@ impl Review {
         github::open_browser(&self.target)
     }
 
+    pub(super) fn allows_direct_merge(&self) -> bool {
+        !self.merge_queue
+    }
+
     pub(super) fn merge_method(&self) -> Result<ReviewMergeMethod, &'static str> {
-        if self.merge_queue {
+        if !self.allows_direct_merge() {
             return Err("Use GitHub for this PR's merge queue");
         }
         configured_method()

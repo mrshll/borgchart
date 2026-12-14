@@ -20,5 +20,5 @@ A new deck inspection.
 
 
 
-o:open  y:copy  m:merge  r:refresh
-j/k:move  g/G  pgup/dn  ^u/^d  tab/shift-tab:switch  q:quit
+
+o open  y copy  m merge  r refresh  tab tree  q quit
