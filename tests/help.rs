@@ -42,6 +42,7 @@ fn msg_exposes_all_message_commands() {
         "list",
         "read",
         "ack",
+        "resolve",
         "wait",
         "integrity-check",
         "pack",

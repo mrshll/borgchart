@@ -46,8 +46,6 @@ struct ConfigRaw {
     plugins_dir: Option<String>,
     tmux: Option<TmuxRaw>,
     github: Option<Github>,
-    #[serde(default)]
-    review_merge_method: ReviewMergeMethod,
 }
 
 fn auto_pack_messages<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
@@ -56,26 +54,6 @@ fn auto_pack_messages<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D:
         _ => Err(serde::de::Error::custom(
             "`auto_pack_messages` needs a boolean",
         )),
-    }
-}
-
-/// How the outside caller merges a review from Needs you.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ReviewMergeMethod {
-    #[default]
-    Merge,
-    Squash,
-    Rebase,
-}
-
-impl ReviewMergeMethod {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Merge => "merge",
-            Self::Squash => "squash",
-            Self::Rebase => "rebase",
-        }
     }
 }
 
@@ -171,7 +149,6 @@ pub struct Config {
     /// Your own tmux config, loaded on brg's server when you opt in.
     pub tmux_user_config: Option<UserTmuxConfig>,
     pub github: Option<Github>,
-    pub review_merge_method: ReviewMergeMethod,
 }
 
 fn home() -> Option<PathBuf> {
@@ -205,7 +182,6 @@ impl Default for Config {
             plugins_dir: None,
             tmux_user_config: None,
             github: None,
-            review_merge_method: ReviewMergeMethod::default(),
         }
     }
 }
@@ -286,7 +262,6 @@ pub fn load_file(file: &Path, report: &mut Report) -> Option<Config> {
         plugins_dir: raw.plugins_dir.as_deref().map(|p| expand_home(base, p)),
         tmux_user_config,
         github: raw.github,
-        review_merge_method: raw.review_merge_method,
     })
 }
 

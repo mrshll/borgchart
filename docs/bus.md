@@ -170,62 +170,40 @@ Delete needs `--force` for unacked messages to the team's kept members, unacked 
 
 `brg status` and `-i` show positive unacked counts beside members. Each count uses the tree's open messages, including messages to child teams. `--json` includes zero for readable counts. An unreadable store omits counts throughout the tree and adds a short check note; a busy store asks for a retry.
 
-Outside a team, `brg status -i` opens **Tree** with live Activity below it.
-Tab and Shift-Tab switch between Tree and **Needs you**. Needs you shows
-unacked owner messages, members observed blocked for at least two minutes across all trees,
-and [GitHub pull requests ready for your review](cli.md#owner-console-reviews).
-Needs you includes owner messages regardless of age and looks up the records
-needed to validate open replies. Activity reads a [recent window](cli.md#owner-console-activity).
-An unreadable message used only for Activity leaves a gap in the panel.
-Damage to open work or the records needed to validate it can leave Needs you
-incomplete and delay automatic acknowledgements. A full audit can find damage
-throughout settled history.
-Blocked members come first, followed by one section per tree with owner
-messages and then standalone Reviews. A message that names one pull request
-and includes the review's exact URL can share an item with that review in
-the message's tree.
-Each item section heading shows its count.
-A standalone Reviews warning has no count when review rows are off screen or
-unavailable. A tree's newest message sets its section's position. Items are
-newest first within a section, with unknown times last. Age starts at message
-publication, the blocked observation, or the latest review request.
-One blank line separates visible item sections.
-Every item takes two lines and the selected item has a `>` marker. Message
-previews join lines with spaces and omit an initial `NEED:`. A pull request
-shows its glyph, repository and number above its title. When space is
-tight, the number takes priority. A blocked member shows its address above
-the prompt kind. `…+N` marks omitted wrapped lines. When
-some items are off screen, the rule below the list shows the visible range and
-total.
-Items use plain text. Section headings are bold, and the Blocked heading
-uses the alert colour when colour is enabled.
-A named team limits only Tree. The selected need's full detail appears to
-the right of the list at 120 columns or more and below it at narrower widths.
-Press J or K to scroll long details down or up one line. Esc returns from
-Tree to the selected need and clears feedback. Esc in Needs you selects the
-first need. Press e to acknowledge the selected message. A paired review
-can remain in Needs you after the message is done. Press R to compose a
-reply to the message's author. The original message
-replaces the list and the draft replaces the detail. Use Page Up and Page
-Down to scroll the original while typing. Enter sends a nonblank reply and
-Esc cancels it. Press t to attach to a blocked member. Detach with the tmux
-prefix, then d. Press r to reread local status in the background. GitHub keeps
-its own refresh interval.
+Outside a team, `brg status -i` shows **Tree** with live [Activity](cli.md#owner-console-activity)
+below it. A named team limits Tree. Activity shows recent traffic across
+trees. An unreadable message used only for Activity leaves a gap in the panel.
+Viewing Activity leaves message state untouched. Use `brg msg list --team ROOT --full` to
+read owner requests and `brg msg ack --team ROOT <id>` to acknowledge them.
 
-Use y to copy a plain message's full text, a blocked member's attach
-command or a review's pull request link. A paired item copies the review
-link. The terminal must allow OSC 52 clipboard writes.
-This works over SSH. If running inside tmux, enable
-`set -s set-clipboard on` and use a terminal with OSC 52 support.
+### Resolving owner requests
 
 The root lead sends an owner request with
 `brg msg send external:owner "<exact command or decision>"`. Once met, reply
 to that message with `brg msg send external:owner done --reply-to <id>`.
-The reply relationship marks the request resolved, regardless of the reply
-body. Use `done` by convention. The outside console acknowledges the root
-lead's own request before acknowledging its resolution reply. Selecting a
-message leaves it unread.
 Inside a team, ask your parent if you need the root lead to reach the owner.
+
+From outside any team, the owner can acknowledge these resolutions in one pass.
+
+```sh
+brg msg resolve --team roads-east --external owner --json
+```
+
+Give the exact root team ID. `--external owner` is the default. A reply from
+the same root lead to its own request closes that request by reference, regardless
+of the reply body. The command acknowledges the original before the reply.
+If the reply is already acknowledged, it can still close the pending original.
+The JSON `acked` array reports newly acknowledged IDs in write order and is
+empty when no acknowledgements were needed. In text mode, each acknowledgement
+appears on its own line.
+
+The command recomputes resolutions under the write lock. Retry if the store is
+busy. On exit 7 (`corrupt`), run `brg msg integrity-check --team ROOT` and
+repair the reported damage before retrying. If a batch stops after committing
+some acknowledgements, the result includes their IDs, the stopping ID and
+any unattempted IDs. If durability is uncertain, inspect the reported ID with
+`brg msg read`. Run `brg msg list --team ROOT --full` again after either outcome
+to see what remains before retrying.
 
 ## Attention
 

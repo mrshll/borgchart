@@ -20,9 +20,7 @@ use crate::tree;
 
 mod activity;
 mod console;
-mod needs;
 mod refresh_progress;
-mod reviews;
 
 const REFRESH: Duration = Duration::from_secs(2);
 const SELECTION: &str = "> ";
@@ -1192,8 +1190,11 @@ fn tree_position(
 pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
     let colour = tree::colour_wanted(true);
     let mut all = false;
-    let mut owner = matches!(crate::bus::context::caller(None), Ok(c) if c == needs::caller())
-        .then(console::Console::default);
+    let mut owner = matches!(
+        crate::bus::context::caller(None),
+        Ok(crate::bus::context::Caller::External { name }) if name == crate::bus::context::OWNER
+    )
+    .then(console::Console::default);
     let owner_mode = owner.is_some();
     let (mut sections, mut terminal) = match &mut owner {
         Some(owner) => {
@@ -1232,11 +1233,6 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
     let (mut tree_height, mut tree_rows) = (0, Vec::new());
     let result = 'interactive: loop {
         if let Some(owner) = &mut owner {
-            redraw |= owner.refresh_reviews();
-            if owner.poll_merge() {
-                refresh.request();
-                redraw = true;
-            }
             let ready = refresh.take_ready();
             redraw |= ready.is_some();
             if let Some(Ok(local)) = ready {
@@ -1339,12 +1335,6 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
         if animate {
             timeout = timeout.min(SPIN_INTERVAL.saturating_sub(last_spin.elapsed()));
         }
-        if let Some(interval) = owner
-            .as_ref()
-            .and_then(console::Console::merge_poll_interval)
-        {
-            timeout = timeout.min(interval);
-        }
         if let Some(at) = header_at {
             timeout = timeout.min(at.saturating_duration_since(Instant::now()));
         }
@@ -1357,55 +1347,30 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
         redraw = true;
         let key = match event::read() {
             Ok(Event::Key(key)) if key.kind == KeyEventKind::Press => key,
-            Ok(Event::Paste(text)) => {
-                if let Some(owner) = &mut owner {
-                    owner.paste(&text, &mut message);
-                }
-                continue;
-            }
             Err(error) if owner_mode => break Err(error.to_string()),
             _ => continue,
         };
         message.clear();
-        let blocked_target = if let Some(owner) = &mut owner {
-            match owner.key(key, &mut message, || refresh.stop()) {
-                console::Input::Quit => break Ok(()),
-                console::Input::Handled => continue,
-                console::Input::Refresh => {
-                    refresh.request();
-                    continue;
-                }
-                console::Input::Tree => None,
-                console::Input::MoveTree(movement) => {
-                    if let Some(selected) = table_state.selected() {
-                        table_state.select(Some(movement.tree_target(
-                            selected,
-                            tree_height,
-                            &tree_rows,
-                        )));
-                    }
-                    continue;
-                }
-                console::Input::Attach(blocked) => {
-                    refresh.stop();
-                    match blocked.target() {
-                        Ok(inst) => Some((inst, blocked.member)),
-                        Err(e) => {
-                            message = e;
-                            refresh.request();
-                            continue;
-                        }
-                    }
-                }
-            }
-        } else {
-            None
-        };
         let selected = table_state.selected().unwrap_or(0);
-        let (inst, name) = 'target: {
-            if let Some(target) = blocked_target {
-                break 'target target;
+        if owner_mode {
+            if let Some(movement) = console::Movement::from_key(key) {
+                if let Some(selected) = table_state.selected() {
+                    table_state.select(Some(movement.tree_target(
+                        selected,
+                        tree_height,
+                        &tree_rows,
+                    )));
+                }
+                continue;
             }
+            if !key.modifiers.is_empty()
+                && !(key.code == KeyCode::Char('c')
+                    && key.modifiers.contains(KeyModifiers::CONTROL))
+            {
+                continue;
+            }
+        }
+        let (inst, name) = 'target: {
             match key.code {
                 KeyCode::Char('q') | KeyCode::Esc => break 'interactive Ok(()),
                 KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
@@ -1504,27 +1469,7 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
         }
     };
     refresh.stop();
-    if let Some(owner) = &mut owner
-        && let Some(wait) = owner.merge_wait_notice()
-    {
-        let mut stdout = std::io::stdout();
-        // Keep Ctrl-C as terminal input until the confirmed operation finishes.
-        let _ = crossterm::execute!(
-            stdout,
-            DisableBracketedPaste,
-            crossterm::terminal::LeaveAlternateScreen,
-            crossterm::cursor::Show,
-            crossterm::style::Print(format!("{wait}\r\n")),
-        );
-        let outcome = owner.finish_merge();
-        let _ = rustix::termios::tcflush(&stdout, rustix::termios::QueueSelector::IFlush);
-        let _ = crossterm::terminal::disable_raw_mode();
-        if let Some(outcome) = outcome {
-            let _ = writeln!(stdout, "{outcome}");
-        }
-    } else {
-        restore_interactive(owner_mode);
-    }
+    restore_interactive(owner_mode);
     result
 }
 
@@ -1533,7 +1478,7 @@ fn interactive_terminal(owner: bool) -> Result<ratatui::DefaultTerminal, String>
         return Err("interactive status needs a terminal".into());
     }
     let mut terminal = ratatui::try_init().map_err(|e| {
-        ratatui::restore();
+        restore_interactive(owner);
         format!("cannot start the screen: {e}")
     })?;
     // Alternate-screen entry may leave old terminal contents visible.

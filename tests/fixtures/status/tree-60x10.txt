@@ -1,4 +1,4 @@
-[Tree]  Needs you 3   ! 1 alert  · 1 idle
+Tree   ! 1 alert  · 1 idle
 > roads-west-bridge-inspection  folder /example/bridges
   └─ · crew-owl-01    idle                        - default
      └─ ? crew-oak    blocked (folder trust) 20m  Λ
@@ -7,4 +7,4 @@
 
 
 ── Activity hidden ─────────────────────────────────────────
-a all  r refresh  tab needs you  q quit
+a all  r refresh  q quit

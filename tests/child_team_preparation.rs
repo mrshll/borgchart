@@ -593,11 +593,11 @@ fn nested_status_screens_keep_healthy_members_visible_when_a_child_team_becomes_
             let text = screen();
             if watch {
                 Some(text)
-            } else if text.starts_with("[Tree]")
+            } else if text.starts_with("Tree")
                 && text
                     .lines()
                     .last()
-                    .is_some_and(|line| line.ends_with("tab needs you  q quit"))
+                    .is_some_and(|line| line.ends_with("q quit"))
             {
                 text.split_once("\n── Activity · UTC ")
                     .map(|(tree, _)| tree.to_owned())

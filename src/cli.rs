@@ -296,50 +296,22 @@ enum Command {
         /// Seconds between refreshes with --watch.
         #[arg(long, default_value_t = 2)]
         interval: u64,
-        /// Interactive status. The outside console opens on Tree with live
-        /// Activity below it. Tab and Shift-Tab switch between Tree and
-        /// Needs you. The list shows blocked members, owner messages grouped
-        /// by tree, then standalone reviews. A message that names one
-        /// pull request and includes the review's exact link shares its
-        /// row with the review. Items are newest first within each section.
+        /// Interactive status. Outside a team, Tree shows live Activity below it
+        /// when height allows. A team argument scopes Tree. Activity shows
+        /// recent messages across trees, drawing from the last 64 message IDs
+        /// per tree. Each line shows the root tree, UTC HH:MM,
+        /// sender -> recipient, and a preview. Outside names start with @.
         ///
-        /// In the outside console's Needs you and Tree, j/k or arrows
-        /// move and g/G go to the ends. Needs you moves by whole items.
-        /// Section headings and gaps take up space in the list pane.
-        /// Page Up/Down moves by a page. Ctrl-u/Ctrl-d moves by half a page.
-        /// The footer shows available actions and feedback. In Tree, a shows
-        /// all rows or folds quiet rows, and Enter expands a fold or attaches
-        /// to a member. Detach with the tmux prefix, then d.
-        /// In Needs you, the selected item's details appear
-        /// to the right at 120 columns or more and below the list at narrower
-        /// widths. J/K scrolls the details one line. For the selected item,
-        /// y copies via OSC 52, R replies, and t attaches to a blocked member.
-        /// On a paired item, y copies the review link and R uses the message.
-        /// While replying, the original replaces the list and the draft
-        /// replaces the detail. Page Up/Down scrolls the original.
-        /// Enter sends a nonblank reply and Esc cancels it.
-        /// The e key marks only the message done by acknowledging it.
-        /// On a GitHub review, o opens it in a browser and m opens a merge
-        /// popover when available. There y requests a merge of the shown head,
-        /// and n, Esc or q cancels. A confirmed merge runs in the background
-        /// and marks its review as merging. Merge any open PRs lower in a
-        /// stack first. The result stays visible during navigation and
-        /// replies. Quitting waits for submission and stops polling. Check
-        /// the named PR on GitHub if it may still be processing.
-        /// In Needs you and Tree, r rereads local status in the background.
-        /// The header shows local and review reads that take a moment, the age
-        /// of complete results, and partial or failed reads. A warning below the header shows
-        /// the local data's age after four seconds without a fresh read.
-        /// GitHub keeps its own refresh interval.
-        /// Esc returns from Tree to the selected need.
-        /// Esc in the Needs list selects the first need.
-        /// Activity shows recent messages across trees when height allows.
-        /// Each line shows the root tree, UTC HH:MM, sender -> recipient,
-        /// and a preview. Outside names start with @. Activity draws from
-        /// the last 64 message IDs per tree.
-        /// q quits from the top level. Inside a team, j/k or arrows move,
-        /// a shows all or folds quiet rows, Enter expands or attaches,
-        /// and r refreshes.
+        /// Press j/k or the arrow keys to move. In the outside console, g/G
+        /// go to the ends, Page Up/Down moves by a page, and Ctrl-u/Ctrl-d
+        /// moves by half a page. Press a to show all rows or fold quiet rows.
+        /// Enter expands a fold or attaches to a member. Detach with the tmux
+        /// prefix, then d. The footer shows available actions and feedback.
+        ///
+        /// Press r to refresh. The outside console reads in the background.
+        /// The header shows slow reads, the age of complete results, and
+        /// partial or failed reads. A warning shows the data's age after four
+        /// seconds without a fresh read. Press q, Esc or Ctrl-C to quit.
         #[arg(short, long)]
         interactive: bool,
     },
@@ -366,7 +338,7 @@ enum Command {
         #[arg(short = 'n', long, default_value_t = 200)]
         lines: usize,
     },
-    /// Send, list, read, acknowledge, wait for, check and pack messages.
+    /// Send, list, read, ack, resolve, wait for, check and pack messages.
     Msg {
         /// The team (outside a member; inside one, only its own).
         #[arg(long = "team", value_name = "TEAM", global = true, add = crate::complete::instances())]

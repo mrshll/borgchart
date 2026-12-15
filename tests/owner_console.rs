@@ -6,9 +6,9 @@ mod team_env;
 
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::process::Command;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use serde_json::Value;
 use team_env::{Env, both, stdout};
@@ -121,55 +121,12 @@ struct Screen<'a> {
     socket: String,
 }
 
-fn needs_list_bottom(text: &str, width: usize, height: usize) -> Option<&str> {
-    let rows: Vec<_> = text.lines().collect();
-    if rows.len() != height || !rows.first()?.starts_with("Tree  [Needs you ") {
-        return None;
-    }
-    let header = header_height(text);
-    let body = height.checked_sub(header + 1)?;
-    let (list, expected_width) = if width >= 120 {
-        let rule = rows.get(height.checked_sub(2)?)?;
-        let (list, _) = rule.split_once('┴')?;
-        if !rule.ends_with('─') || rule.chars().count() != width {
-            return None;
-        }
-        (list, width.div_ceil(2) - 1)
-    } else {
-        let row = (header + body.div_ceil(2)).checked_sub(1)?;
-        (*rows.get(row)?, width)
-    };
-    (list.starts_with('─') && list.ends_with('─') && list.chars().count() == expected_width)
-        .then_some(list)
-}
-
 fn header_height(text: &str) -> usize {
     1 + usize::from(
         text.lines()
             .nth(1)
             .is_some_and(|line| line.starts_with('!')),
     )
-}
-
-fn detail_rows<'a>(text: &'a str, title: &str) -> impl Iterator<Item = &'a str> {
-    let title = format!("── {title} ");
-    let mut rows: Vec<_> = text.lines().collect();
-    rows.truncate(rows.len().saturating_sub(1));
-    let rule = rows.iter().position(|row| row.contains(&title));
-    let side_by_side = rule.is_some_and(|i| rows[i].contains('┴'));
-    let (start, end) = match (rule, side_by_side) {
-        (Some(rule), true) => (header_height(text), rule),
-        (Some(rule), false) => (rule + 1, rows.len()),
-        (None, _) => (0, 0),
-    };
-    rows.into_iter().take(end).skip(start).map(move |row| {
-        let detail = if side_by_side {
-            row.split_once('│').unwrap().1
-        } else {
-            row
-        };
-        detail.trim_end()
-    })
 }
 
 impl<'a> Screen<'a> {
@@ -231,12 +188,6 @@ impl<'a> Screen<'a> {
         self.wait_for(contains, |text| text.contains(contains))
     }
 
-    fn show_needs(&self) {
-        self.wait("[Tree]");
-        self.keys(&["Tab"]);
-        self.wait("[Needs you ");
-    }
-
     fn wait_for(&self, description: &str, matches: impl Fn(&str) -> bool) -> String {
         let deadline = std::time::Instant::now() + Duration::from_secs(12);
         loop {
@@ -260,11 +211,6 @@ impl<'a> Screen<'a> {
             .args(keys)
             .status()
             .unwrap();
-    }
-
-    fn paste(&self, text: &str) {
-        self.call(&["set-buffer", "-b", "paste", text]);
-        self.call(&["paste-buffer", "-p", "-d", "-b", "paste", "-t", "screen:"]);
     }
 
     fn close(&self) {
@@ -330,7 +276,7 @@ exec {guard} "$@"
 }
 
 #[test]
-fn owner_panes_see_publication_after_status_on_the_next_refresh() {
+fn tree_and_activity_see_publication_after_status_on_the_next_refresh() {
     let roads = Roads::new();
     let tree = roads.create("east");
     roads.send(&tree, "lead-owl", "external:owner", "Survey the pier?", &[]);
@@ -354,32 +300,15 @@ fn owner_panes_see_publication_after_status_on_the_next_refresh() {
     roads.env.wait_for("the second status read", || {
         roads.env.path("gates/second.waiting").exists()
     });
-    let first_tree = screen.wait("Survey the pier?");
-    screen.show_needs();
-    let first_needs = screen.wait_for("the first request in Needs you", |text| {
-        refresh::needs_rows(text).any(|row| row.contains("Survey the pier?"))
-    });
+    let first = screen.wait("Survey the pier?");
+    assert!(!first.contains("Inspect the ramp?"), "{first}");
     roads.env.write("gates/second.go", "");
-    let second_needs = screen.wait("Inspect the ramp?");
-    screen.keys(&["BTab"]);
-    let second_tree = screen.wait("lead-owl -> @owner  Inspect the ramp?");
+    screen.wait("lead-owl -> @owner  Inspect the ramp?");
     screen.close();
-    for frame in [first_tree, first_needs] {
-        assert!(
-            frame.contains("Needs you 1") && !frame.contains("Inspect the ramp?"),
-            "{frame}"
-        );
-    }
-    for frame in [second_tree, second_needs] {
-        assert!(
-            frame.contains("Needs you 2") && frame.contains("Inspect the ramp?"),
-            "{frame}"
-        );
-    }
 }
 
 #[test]
-fn owner_panes_discard_a_snapshot_when_the_same_tree_name_gets_a_new_store() {
+fn tree_and_activity_discard_a_snapshot_when_the_same_tree_name_gets_a_new_store() {
     let roads = Roads::new();
     let tree = roads.create("east");
     let old = roads.send(&tree, "lead-owl", "external:owner", "Survey the pier?", &[]);
@@ -410,17 +339,14 @@ fn owner_panes_discard_a_snapshot_when_the_same_tree_name_gets_a_new_store() {
     roads.env.wait_for("the next status read", || {
         roads.env.path("gates/second.waiting").exists()
     });
-    let tree_frame = screen.wait("Inspect the ramp?");
-    screen.show_needs();
-    let needs_frame = screen.wait_for("the replacement request in Needs you", |text| {
-        refresh::needs_rows(text).any(|row| row.contains("Inspect the ramp?"))
-    });
+    let frame = screen.wait("Inspect the ramp?");
+    assert!(!frame.contains("Survey the pier?"), "{frame}");
+    assert!(
+        frame.contains("activity unavailable: roads-east"),
+        "{frame}"
+    );
     roads.env.write("gates/second.go", "");
     screen.close();
-    for frame in [tree_frame, needs_frame] {
-        assert!(!frame.contains("Survey the pier?"), "{frame}");
-        assert!(frame.contains("inbox unavailable: roads-east"), "{frame}");
-    }
     fs::remove_file(damaged_record).unwrap();
     assert_eq!(roads.record(&tree, &new)["acked"], false);
 }
@@ -484,7 +410,7 @@ fn outside_activity_shows_published_traffic_across_trees_without_exposing_it_els
     );
     let busy = screen.wait(member_text);
     assert!(
-        busy.contains("inbox unavailable: roads-closed, roads-west"),
+        busy.contains("activity unavailable: roads-closed, roads-west"),
         "{busy}"
     );
     assert!(
@@ -493,7 +419,7 @@ fn outside_activity_shows_published_traffic_across_trees_without_exposing_it_els
     );
     drop(lock);
     let wide = screen.wait_for("both readable trees in Activity", |text| {
-        text.contains("Needs you 2") && text.contains("West bridge survey")
+        text.contains("West bridge survey") && text.contains("activity unavailable: roads-closed")
     });
     let mut lines = wide
         .lines()
@@ -786,312 +712,67 @@ fn activity_keeps_a_generated_name_when_a_stopped_or_deleted_rival_is_offscreen(
     }
 }
 
-#[test]
-fn owner_opens_on_tree_and_switches_to_needs_at_every_size() {
-    const NARROW_WIDTH: usize = 60;
-    const NARROW_HEIGHT: usize = 24;
-    // Activity occupies seven rows at this size, followed by the footer.
-    const ACTIVITY_RULE: usize = NARROW_HEIGHT - 7 - 1;
-
-    fn bottom_parked_role(text: &str) -> Option<&str> {
-        text.lines()
-            .nth(ACTIVITY_RULE - 1)?
-            .split_whitespace()
-            .find(|word| {
-                word.strip_prefix("parked-")
-                    .is_some_and(|id| id.len() == 2 && id.bytes().all(|byte| byte.is_ascii_digit()))
-            })
-    }
-
-    let roads = Roads::new();
-    let template = roads.env.path("templates/roads/template.yaml");
-    let mut roles = fs::read_to_string(&template).unwrap();
-    for index in 0..20 {
-        roles.push_str(&format!(
-            "  parked-{index:02}: {{prompt: scout.md, start: false}}\n"
-        ));
-    }
-    fs::write(template, roles).unwrap();
-    let tree = roads.create("east");
-    roads.send(&tree, "lead-owl", "external:owner", "Survey the pier?", &[]);
-    let command = roads.env.cmd(&["status", "-i"]);
-    let screen = Screen::open(&roads.env, &command, "200", "60");
-    let initial = screen.wait_for("complete Tree frame", |text| {
-        text.contains("Survey the pier?") && text.contains("q quit")
-    });
-    assert!(initial.starts_with("[Tree]  Needs you 1"), "{initial}");
-    assert!(initial.lines().nth(1).unwrap().contains(&tree), "{initial}");
-    assert!(initial.contains("── Activity · UTC "), "{initial}");
-    assert!(!initial.contains('╭'), "{initial}");
-
-    screen.keys(&["Tab"]);
-    let needs = screen.wait("e done");
-    assert!(
-        needs.contains("Needs you 1") && needs.contains("Survey the pier?"),
-        "{needs}"
-    );
-    assert!(!needs.contains("── Activity "), "{needs}");
-
-    let narrow_tree_at_top = |text: &str, fold_hint: &str| {
-        let rows: Vec<_> = text.lines().collect();
-        rows.len() == NARROW_HEIGHT
-            && rows[0].starts_with("[Tree]")
-            && rows[header_height(text)]
-                .strip_prefix("> ")
-                .and_then(|row| row.split_whitespace().next())
-                == Some(tree.as_str())
-            && rows[ACTIVITY_RULE].starts_with("── Activity · UTC ")
-            && rows[ACTIVITY_RULE].ends_with('─')
-            && rows[ACTIVITY_RULE].chars().count() == NARROW_WIDTH
-            && rows[ACTIVITY_RULE + 1].contains("lead-owl -> @owner  Survey the pier?")
-            && rows[NARROW_HEIGHT - 1].starts_with(fold_hint)
-            && rows[NARROW_HEIGHT - 1].ends_with("q quit")
-    };
-    screen.call(&[
-        "resize-window",
-        "-t",
-        "screen:",
-        "-x",
-        &NARROW_WIDTH.to_string(),
-        "-y",
-        &NARROW_HEIGHT.to_string(),
+fn resolve_owner_work(roads: &Roads, tree: &str) -> Value {
+    let out = roads.env.ok(&[
+        "msg",
+        "resolve",
+        "--team",
+        tree,
+        "--external",
+        "owner",
+        "--json",
     ]);
-    screen.keys(&["BTab"]);
-    screen.wait_for("complete folded narrow Tree", |text| {
-        narrow_tree_at_top(text, "a all  ")
-    });
-    screen.keys(&["a", "g"]);
-    // A pane capture can see the first parked role before the bottom row is painted.
-    let expanded = screen.wait_for("complete expanded narrow Tree", |text| {
-        narrow_tree_at_top(text, "a fold  ") && bottom_parked_role(text).is_some()
-    });
-    let member = bottom_parked_role(&expanded).unwrap();
-    screen.keys(&["PageDown"]);
-    screen.wait_for("Tree page advances to the bottom visible row", |text| {
-        text.lines()
-            .any(|row| row.starts_with('>') && row.split_whitespace().any(|word| word == member))
-    });
-    screen.keys(&["g", "a"]);
-    roads.send(
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+#[test]
+fn owner_resolution_uses_only_the_same_authors_owner_requests() {
+    let roads = Roads::new();
+    let tree = roads.create("east");
+    let request = roads.send(&tree, "lead-owl", "external:owner", "Survey the pier?", &[]);
+    let traffic = roads.send(
         &tree,
         "lead-owl",
         "external:traffic",
-        "The deck is open",
+        "Check the ramp?",
         &[],
     );
-    assert!(screen.wait("The deck is open").starts_with("[Tree]"));
-    screen.call(&["resize-window", "-t", "screen:", "-x", "60", "-y", "10"]);
-    let short = screen.wait("Activity hidden");
-    assert!(
-        short.starts_with("[Tree]") && short.contains("lead-owl"),
-        "{short}"
-    );
-    screen.keys(&["Down"]);
-    screen.wait_for("member selected in short Tree", |text| {
-        text.lines()
-            .any(|row| row.starts_with(">") && row.contains("lead-owl"))
-    });
-    screen.keys(&["Tab"]);
-    screen.call(&["resize-window", "-t", "screen:", "-x", "60", "-y", "5"]);
-    let short_needs = screen.wait("Enlarge terminal");
-    assert!(!short_needs.contains("── Message"), "{short_needs}");
-    screen.call(&["resize-window", "-t", "screen:", "-x", "60", "-y", "24"]);
-    screen.wait_for("the message returns when the terminal has room", |text| {
-        detail_rows(text, "Message").any(|row| row == "Survey the pier?")
-    });
-    screen.close();
-}
-
-#[test]
-fn owner_inbox_resolves_only_same_authors_replies_and_other_callers_leave_them_unacked() {
-    let roads = Roads::new();
-    let east = roads.create("east");
-    let west = roads.create("west");
-    let closed = roads.create("closed");
-    let west_request = roads.send(
-        &west,
+    let followup = roads.send(
+        &tree,
         "lead-owl",
         "external:owner",
-        "Close north tunnel?",
-        &[],
+        "Pier surveyed",
+        &[&request, &traffic],
     );
-    let east_request = roads.send(
-        &east,
+    let other = roads.send(
+        &tree,
         "lead-owl",
         "external:owner",
-        "Inspect east pier?",
+        "Inspect the deck?",
         &[],
     );
-    assert_eq!(
-        west_request, east_request,
-        "the requests must share a local ID"
-    );
-    let acknowledged = roads.send(&east, "lead-owl", "external:owner", "Closed last week", &[]);
     roads
         .env
-        .ok(&["msg", "ack", "--team", &east, &acknowledged]);
-    let resolved = roads.send(
-        &east,
-        "lead-owl",
-        "external:owner",
-        "Approve bridge detour?",
-        &[],
-    );
-    let done = roads.send(&east, "lead-owl", "external:owner", "done", &[&resolved]);
-    let already = roads.send(&east, "lead-owl", "external:owner", "Inspect old ramp", &[]);
-    roads.env.ok(&["msg", "ack", "--team", &east, &already]);
-    let done_already = roads.send(&east, "lead-owl", "external:owner", "done", &[&already]);
-    roads.env.ok(&["status", &east, "--json"]);
-    roads.env.fails(&["status", "-i"]);
-    for id in [&resolved, &done, &done_already] {
-        assert_eq!(roads.record(&east, id)["acked"], false, "{id}");
-    }
-    roads
-        .env
-        .ok(&["create", &format!("{east}/scout"), "--name", "fox"]);
-    let unrelated = roads.send(
-        &east,
+        .ok(&["create", &format!("{tree}/scout"), "--name", "fox"]);
+    let different_author = roads.send(
+        &tree,
         "scout-fox",
         "external:owner",
-        "Different author",
-        &[&east_request],
+        "Deck inspected",
+        &[&other],
     );
-    roads.set_message_time(&west, &west_request, "2026-01-03T00:00:00Z");
-    roads.set_message_time(&east, &east_request, "2026-01-02T00:00:00Z");
-    roads.set_message_time(&east, &unrelated, "2026-01-01T00:00:00Z");
-    roads.send(
-        &east,
-        "lead-owl",
-        "external:traffic",
-        "Other inbox",
-        &[&east_request],
-    );
-    roads.send(
-        &closed,
-        "lead-owl",
-        "external:owner",
-        "Unreadable inbox",
-        &[],
-    );
-    let records = roads.env.path(&format!("state/{closed}/messages/open"));
-    fs::rename(&records, records.with_extension("hidden")).unwrap();
-    fs::write(&records, "unreadable").unwrap();
 
-    for command in [
-        roads.as_member(&east, "lead-owl", &["status", "-i"]),
-        {
-            let mut cmd = roads.env.cmd(&["status", "-i"]);
-            cmd.env("BORGCHART_TEAM", &east);
-            cmd
-        },
-        {
-            let mut cmd = roads.env.cmd(&["status", "-i"]);
-            cmd.env("BORGCHART_MEMBER", "lead-owl");
-            cmd
-        },
-    ] {
-        let screen = Screen::open(&roads.env, &command, "120", "36");
-        let rendered = screen.wait("q quit");
-        assert!(
-            !rendered.contains("Needs you") && !rendered.contains("Approve bridge detour?"),
-            "{rendered}"
-        );
-        screen.close();
-        let records = roads.inbox(&east);
-        for id in [&resolved, &done, &done_already] {
-            assert!(
-                records["records"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|r| r["id"] == id.as_str()),
-                "{records}"
-            );
-        }
+    resolve_owner_work(&roads, &tree);
+    for id in [&request, &followup] {
+        assert_eq!(roads.record(&tree, id)["acked"], true, "{id}");
     }
-
-    let blocked_ack =
-        fs::File::open(roads.env.path(&format!("state/{east}/messages/lock"))).unwrap();
-    blocked_ack.lock_shared().unwrap();
-    let screen = Screen::open(
-        &roads.env,
-        &roads.env.cmd(&["status", &east, "-i"]),
-        "120",
-        "36",
-    );
-    let busy = screen.wait("Needs you 6");
-    assert!(
-        busy.contains("inbox unavailable: roads-closed, roads-east"),
-        "{busy}"
-    );
-    assert_eq!(roads.record(&east, &done)["acked"], false);
-    drop(blocked_ack);
-    screen.keys(&["Tab"]);
-    let rendered = screen.wait("Needs you 3");
-    assert!(
-        rendered.contains("inbox unavailable: roads-closed"),
-        "{rendered}"
-    );
-    let needs = rendered
-        .lines()
-        .skip(2)
-        .take(10)
-        .collect::<Vec<_>>()
-        .join("\n");
-    let west_at = needs.find("Close north tunnel?").unwrap();
-    let east_at = needs.find("Inspect east pier?").unwrap();
-    assert!(
-        west_at < east_at && east_at < needs.find("Different author").unwrap(),
-        "{rendered}"
-    );
-    assert!(
-        !needs.contains("Closed last week") && !needs.contains("Other inbox"),
-        "{rendered}"
-    );
-
-    for id in [&resolved, &done, &done_already] {
-        assert_eq!(roads.record(&east, id)["acked"], true, "{id}");
+    for id in [&other, &traffic, &different_author] {
+        assert_eq!(roads.record(&tree, id)["acked"], false, "{id}");
     }
-    let ack = |id: &str| {
-        fs::read(
-            roads
-                .env
-                .path(&format!("state/{east}/messages/acks/{id}.json")),
-        )
-        .unwrap()
-    };
-    let original_ack = ack(&resolved);
-    let done_ack = ack(&done);
-
-    // Reading a request leaves it unread. When the west request disappears,
-    // the selected east request must stay selected rather than its neighbour.
-    screen.keys(&["g"]);
-    assert!(
-        screen
-            .wait("From roads-west/lead-owl")
-            .contains(&west_request)
-    );
-    assert_eq!(roads.record(&west, &west_request)["acked"], false);
-    screen.keys(&["Down"]);
-    screen.wait("From roads-east/lead-owl");
-    roads
-        .env
-        .ok(&["msg", "ack", "--team", &west, &west_request]);
-    screen.wait("Needs you 2");
-    screen.keys(&["e"]);
-    screen.wait("Needs you 1");
-    assert_eq!(roads.record(&east, &east_request)["acked"], true);
-    assert_eq!(roads.record(&east, &unrelated)["acked"], false);
-
-    screen.keys(&["Tab", "r"]);
-    screen.wait("[Tree]");
-    screen.close();
-    assert_eq!(ack(&resolved), original_ack);
-    assert_eq!(ack(&done), done_ack);
 }
 
 #[test]
-fn owner_inbox_clears_a_deleted_roots_resolution_but_keeps_its_other_request() {
+fn owner_resolution_honours_a_deleted_roots_followup() {
     let roads = Roads::new();
     let tree = roads.create("east");
     let outstanding = roads.send(&tree, "lead-owl", "external:owner", "Check the pier?", &[]);
@@ -1120,19 +801,17 @@ fn owner_inbox_clears_a_deleted_roots_resolution_but_keeps_its_other_request() {
     roads.env.ok(&["stop", &author]);
     roads.env.ok(&["delete", &author]);
 
-    let screen = Screen::open(&roads.env, &roads.env.cmd(&["status", "-i"]), "120", "36");
-    screen.wait("Needs you 1");
+    resolve_owner_work(&roads, &tree);
     for id in [&resolved, &follow_up] {
         assert_eq!(roads.record(&tree, id)["acked"], true, "{id}");
     }
     for id in [&outstanding, &other] {
         assert_eq!(roads.record(&tree, id)["acked"], false, "{id}");
     }
-    screen.close();
 }
 
 #[test]
-fn old_owner_work_still_resolves_through_unrelated_settled_damage() {
+fn owner_resolution_finishes_a_reply_acked_alone_despite_unrelated_settled_damage() {
     let roads = Roads::new();
     let env = &roads.env;
     let tree = roads.create("east");
@@ -1154,45 +833,35 @@ fn old_owner_work_still_resolves_through_unrelated_settled_damage() {
         &settled_original,
     ]);
     let open_reply = send("Crossing sign installed", &[&settled_original]);
-    roads.set_message_time(&tree, &settled_original, "2026-12-31T12:00:00Z");
-    roads.set_message_time(&tree, &ancestor, "2026-12-31T12:00:00Z");
-    for _ in 0..64 {
-        roads.send(&tree, "lead-owl", "external:traffic", "Routine survey", &[]);
-    }
     let paths =
         borgchart::bus::layout::StorePaths::from_root(&env.path(&format!("state/{tree}/messages")));
     let seq = borgchart::bus::record::parse_record_id(&damaged).unwrap();
     fs::write(paths.settled_record(seq), "unreadable").unwrap();
 
-    let screen = Screen::open(env, &env.cmd(&["status", "-i"]), "120", "36");
-    let first = screen.wait("Routine survey");
-    assert!(!first.contains("inbox partial"), "{first}");
-    assert!(
-        !first.contains("Crossing checked") && !first.contains("Check the crossing?"),
-        "{first}"
+    assert_eq!(roads.record(&tree, &held_original)["acked"], false);
+    assert_eq!(roads.record(&tree, &held_reply)["acked"], true);
+    let resolved = resolve_owner_work(&roads, &tree);
+    assert_eq!(
+        resolved["acked"],
+        serde_json::json!([
+            {"id": held_original, "outcome": "acked"},
+            {"id": open_reply, "outcome": "acked"},
+        ])
     );
-    screen.show_needs();
-    let needs = screen.wait("Inspect the north pier?");
-    assert!(needs.contains("Needs you 1"), "{needs}");
     for id in [&held_original, &held_reply, &open_reply] {
         assert_eq!(roads.record(&tree, id)["acked"], true, "{id}");
     }
     assert_eq!(roads.record(&tree, &old)["acked"], false);
 
     let resolved = send("North pier inspected", &[&old]);
-    screen.keys(&["r"]);
-    screen.wait("Needs you 0");
+    resolve_owner_work(&roads, &tree);
     assert_eq!(roads.record(&tree, &old)["acked"], true);
     assert_eq!(roads.record(&tree, &resolved)["acked"], true);
-    screen.keys(&["Tab"]);
-    let refreshed = screen.wait("North pier inspected");
-    assert!(!refreshed.contains("inbox partial"), "{refreshed}");
-    screen.close();
     env.fails(&["msg", "--team", &tree, "integrity-check"]);
 }
 
 #[test]
-fn only_required_settled_damage_in_the_activity_window_blocks_owner_resolution() {
+fn activity_skips_unreadable_settled_records_even_when_a_followup_references_them() {
     let roads = Roads::new();
     let env = &roads.env;
     let tree = roads.create("east");
@@ -1230,31 +899,85 @@ fn only_required_settled_damage_in_the_activity_window_blocks_owner_resolution()
 
     let screen = Screen::open(env, &env.cmd(&["status", "-i"]), "120", "36");
     let first = screen.wait("Detour approved");
-    assert!(first.contains("inbox partial"), "{first}");
-    for id in [&original, &reply] {
-        assert_eq!(roads.record(&tree, id)["acked"], false, "{id}");
-    }
+    assert!(!first.contains("Check the crossing?"), "{first}");
+    assert!(!first.contains("Old ramp schedule"), "{first}");
+    let before = [&original, &reply, &pending].map(|id| roads.record(&tree, id));
+    let corrupt = env.brg(&["msg", "resolve", "--team", &tree, "--json"]);
+    assert_eq!(corrupt.status.code(), Some(7), "{}", both(&corrupt));
+    let corrupt: Value = serde_json::from_slice(&corrupt.stdout).unwrap();
+    assert_eq!(corrupt["outcome"], "corrupt");
+    let command = format!("brg msg integrity-check --team {tree}");
+    assert!(
+        corrupt["message"].as_str().unwrap().contains(&command),
+        "{corrupt}"
+    );
+    assert_eq!(
+        [&original, &reply, &pending].map(|id| roads.record(&tree, id)),
+        before
+    );
+    assert_eq!(fs::read(&required).unwrap(), b"unreadable");
 
     // The required record is readable again, but the same Activity window
     // still contains the unreadable, unrelated traffic.
     fs::write(&required, saved).unwrap();
     screen.keys(&["r"]);
     let refreshed = screen.wait("Check the crossing?");
-    assert!(!refreshed.contains("inbox partial"), "{refreshed}");
     assert!(refreshed.contains("Detour approved"), "{refreshed}");
+    assert!(!refreshed.contains("Old ramp schedule"), "{refreshed}");
+    screen.close();
+    resolve_owner_work(&roads, &tree);
     for id in [&original, &reply] {
         assert_eq!(roads.record(&tree, id)["acked"], true, "{id}");
     }
-    screen.show_needs();
-    let needs = screen.wait("Inspect the north pier?");
-    assert!(needs.contains("Needs you 1"), "{needs}");
     assert_eq!(roads.record(&tree, &pending)["acked"], false);
-    screen.close();
     env.fails(&["msg", "--team", &tree, "integrity-check"]);
 }
 
 #[test]
-fn activity_reads_a_packed_tail_and_owner_resolution_uses_an_older_packed_reference() {
+fn activity_warns_if_a_settled_reply_still_has_an_open_original() {
+    let roads = Roads::new();
+    let env = &roads.env;
+    let tree = roads.create("east");
+    let send = |body, refs: &[&str]| roads.send(&tree, "lead-owl", "external:owner", body, refs);
+    let original = send("Survey the pier?", &[]);
+    let reply = send("Pier surveyed", &[&original]);
+    let traffic = send("Inspect the ramp?", &[]);
+    env.ok(&["msg", "ack", "--team", &tree, &reply]);
+
+    // Settlement should have held the reply in the open set with its original.
+    let paths =
+        borgchart::bus::layout::StorePaths::from_root(&env.path(&format!("state/{tree}/messages")));
+    let seq = borgchart::bus::record::parse_record_id(&reply).unwrap();
+    let settled = paths.settled_record(seq);
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(settled.parent().unwrap())
+        .unwrap();
+    fs::rename(paths.open_record(seq), &settled).unwrap();
+
+    let before = [&original, &reply, &traffic].map(|id| roads.record(&tree, id));
+    let screen = Screen::open(env, &env.cmd(&["status", "-i"]), "120", "36");
+    screen.wait_for("Activity warning and three messages", |frame| {
+        [
+            "activity unavailable",
+            "Inspect the ramp?",
+            "Pier surveyed",
+            "Survey the pier?",
+        ]
+        .into_iter()
+        .all(|part| frame.contains(part))
+    });
+    screen.close();
+    assert_eq!(
+        [&original, &reply, &traffic].map(|id| roads.record(&tree, id)),
+        before
+    );
+    assert!(settled.is_file());
+}
+
+#[test]
+fn activity_reads_a_packed_tail_without_resolving_an_older_reference() {
     use serde_json::json;
 
     let roads = Roads::new();
@@ -1304,15 +1027,18 @@ fn activity_reads_a_packed_tail_and_owner_resolution_uses_an_older_packed_refere
     let reply = send("Detour approved", &[&original, &pending]);
     screen.keys(&["r"]);
     let refreshed = screen.wait_for("owner reply across the packed boundary", |text| {
-        text.contains("Detour approved") && text.contains("Needs you 0")
+        text.contains("Detour approved") && text.contains("Approve the detour?")
     });
     assert!(
         !refreshed.contains("Old north pier inspection"),
         "{refreshed}"
     );
+    screen.close();
+    assert_eq!(roads.record(&tree, &pending)["acked"], false);
+    assert_eq!(roads.record(&tree, &reply)["acked"], false);
+    resolve_owner_work(&roads, &tree);
     assert_eq!(roads.record(&tree, &pending)["acked"], true);
     assert_eq!(roads.record(&tree, &reply)["acked"], true);
-    screen.close();
     env.ok(&["stop", &tree]);
     env.ok(&["up", &tree]);
     env.ok(&["create", &format!("{tree}/span"), "--name", "south"]);
@@ -1338,12 +1064,10 @@ fn a_later_timestamp_outside_the_sequence_window_stays_out_of_activity() {
     let screen = Screen::open(env, &env.cmd(&["status", "-i"]), "120", "36");
     let first = screen.wait("Window boundary");
     assert!(!first.contains("Outlier request"), "{first}");
-    screen.show_needs();
-    screen.wait("Outlier request");
 
     let arrival = roads.send(&tree, "lead-owl", "external:owner", "New arrival", &[]);
     env.ok(&["msg", "ack", "--team", &tree, &arrival]);
-    screen.keys(&["Tab", "r"]);
+    screen.keys(&["r"]);
     let refreshed = screen.wait("New arrival");
     for expired in ["Outlier request", "Window boundary"] {
         assert!(!refreshed.contains(expired), "{refreshed}");
@@ -1352,7 +1076,7 @@ fn a_later_timestamp_outside_the_sequence_window_stays_out_of_activity() {
 }
 
 #[test]
-fn named_child_tree_keeps_its_descendants_and_attaches_with_the_cross_tree_inbox() {
+fn named_child_tree_keeps_its_descendants_and_attaches_with_cross_tree_activity() {
     let roads = Roads::new();
     roads.env.write(
         "templates/bridges/template.yaml",
@@ -1394,36 +1118,9 @@ fn named_child_tree_keeps_its_descendants_and_attaches_with_the_cross_tree_inbox
         "36",
     );
     let request = "Survey the west pier?";
-    let initial = screen.wait_for("Tree with the west request in Activity", |text| {
-        text.starts_with("[Tree]")
-            && text
-                .lines()
-                .last()
-                .is_some_and(|line| line.ends_with("tab needs you  q quit"))
-            && text
-                .split_once("\n── Activity · UTC ")
-                .is_some_and(|(_, activity)| activity.contains(request))
-    });
-    let west_needs_ready = |text: &str| {
-        needs_list_bottom(text, 120, 36).is_some()
-            && text
-                .lines()
-                .last()
-                .is_some_and(|row| row.contains("e done"))
-            && refresh::needs_rows(text).any(|row| row.starts_with('>') && row.contains(request))
-    };
-    // A capture can see the new header before the old Activity is overwritten.
-    let (_, old_body) = initial.split_once('\n').unwrap();
-    let header_only = format!("Tree  [Needs you 1]\n{old_body}");
-    assert!(header_only.contains(request));
-    assert!(!west_needs_ready(&header_only), "{header_only}");
-
-    screen.keys(&["Tab"]);
-    screen.wait_for("complete Needs with the west request", west_needs_ready);
-    screen.keys(&["BTab"]);
     let visible = screen.wait_for("complete Tree scoped to the child", |text| {
-        text.starts_with("[Tree]")
-            && text.contains("── Activity")
+        text.split_once("\n── Activity · UTC ")
+            .is_some_and(|(_, activity)| activity.contains(request))
             && text
                 .lines()
                 .nth(header_height(text))
@@ -1466,279 +1163,60 @@ fn named_child_tree_keeps_its_descendants_and_attaches_with_the_cross_tree_inbox
 }
 
 #[test]
-fn owner_console_preserves_action_target_over_resize_and_refresh() {
+fn outside_tree_ignores_pasted_quit_and_attach_keys_even_after_detach() {
     let roads = Roads::new();
-    let east = roads.create("east");
-    let west = roads.create("west");
-    let original = roads.send(
-        &west,
-        "lead-owl",
-        "external:owner",
-        "NEED: Close north tunnel?\nAfter the night test.",
-        &[],
-    );
-    let east_request = roads.send(
-        &east,
-        "lead-owl",
-        "external:owner",
-        "Survey the east pier?",
-        &[],
-    );
-    let now = SystemTime::now();
-    roads.set_message_time(
-        &west,
-        &original,
-        &borgchart::bus::time::format_utc(now - Duration::from_secs(10)),
-    );
-    roads.set_message_time(&east, &east_request, &borgchart::bus::time::format_utc(now));
-    roads.env.write("home/fake-agent/codex-trust", "");
-    roads
-        .env
-        .ok(&["create", &format!("{west}/crew"), "--name", "oak"]);
-    roads
-        .env
-        .ok(&["create", &format!("{east}/crew"), "--name", "oak"]);
-    roads.env.wait_for("the two trust prompts", || {
-        [&west, &east]
-            .iter()
-            .all(|tree| roads.env.state_of(tree, "crew") == "blocked")
-    });
-    let observation = roads
-        .env
-        .path(&format!("state/{west}/members/crew-oak/blocked.json"));
-    let mut observed: Value = serde_json::from_slice(&fs::read(&observation).unwrap()).unwrap();
-    observed["since"] =
-        borgchart::bus::time::format_utc(SystemTime::now() - Duration::from_secs(121)).into();
-    fs::write(&observation, serde_json::to_vec(&observed).unwrap()).unwrap();
+    let env = &roads.env;
+    let tree = roads.create("east");
+    let screen = Screen::open(env, &env.cmd(&["status", "-i"]), "120", "36");
+    screen.wait("lead-owl");
 
-    let (gate, screen) =
-        refresh::ReadGate::with_command(&roads.env, roads.env.cmd(&["status", "-i"]));
-    let has_sustained_trust_block = |text: &str| {
-        text.lines().any(|row| {
-            row.trim_end_matches('│')
-                .split_once("blocked (folder trust) ")
-                .and_then(|(_, suffix)| suffix.split_whitespace().next())
-                .and_then(|age| age.strip_suffix('m'))
-                .and_then(|minutes| minutes.parse::<u8>().ok())
-                .is_some_and(|minutes| (2..60).contains(&minutes))
-        })
-    };
-    let wide_tree = screen.wait_for("wide Tree with the blocked members", |text| {
-        text.contains("Needs you 3")
-            && text.contains("! 2 alerts")
-            && text.contains("── Activity ")
-            && has_sustained_trust_block(text)
-            && text.contains("tab needs you")
-    });
-    assert!(!wide_tree.contains("brg attach"), "{wide_tree}");
-    let needs_ready = |text: &str, width, height, action: &str| {
-        needs_list_bottom(text, width, height).is_some()
-            && text
+    let assert_paste_ignored = |payload| {
+        screen.keys(&["G"]);
+        screen.wait("enter attach");
+        for args in [
+            ["set-buffer", "--", payload].as_slice(),
+            ["paste-buffer", "-p", "-t", "screen:"].as_slice(),
+        ] {
+            let out = env.tmux.tmux(&screen.socket).args(args).output().unwrap();
+            assert!(out.status.success(), "{}", both(&out));
+        }
+        // Moving to the team row proves the console processed a key after paste.
+        screen.keys(&["g"]);
+        screen.wait_for("team selected and footer updated", |frame| {
+            assert!(!frame.is_empty(), "the console closed after paste");
+            assert!(
+                env.tmux(&["list-clients"]).is_empty(),
+                "paste attached to the fake member"
+            );
+            frame
                 .lines()
-                .nth(height - 1)
-                .is_some_and(|row| row.contains(action))
-            && !text.contains("── Activity ")
-    };
-    let west_needs_ready = |text: &str, width, height| {
-        needs_ready(text, width, height, "e done")
-            && refresh::needs_rows(text).any(|row| {
-                row.starts_with('>')
-                    && row.contains("Close north tunnel?")
-                    && !row.contains("NEED:")
-            })
-            && detail_rows(text, "Message").any(|row| row == "NEED: Close north tunnel?")
-            && detail_rows(text, "Message").any(|row| row == "After the night test.")
-    };
-    screen.keys(&["Tab"]);
-    screen.wait_for("wide Needs with the selected west block", |text| {
-        needs_ready(text, 120, 36, "t attach")
-            && refresh::needs_rows(text)
-                .any(|row| row.starts_with('>') && row.contains("roads-west/crew-oak"))
-            && detail_rows(text, "Blocked member")
-                .any(|row| row == "brg attach roads-west/crew-oak")
-    });
-    screen.call(&["set-option", "-s", "set-clipboard", "on"]);
-
-    // The sustained block comes first. The other tree has a member with the same ID.
-    screen.keys(&["y"]);
-    screen.wait("clipboard copy requested");
-    assert_eq!(
-        screen.call(&["show-buffer"]),
-        "brg attach roads-west/crew-oak"
-    );
-    screen.keys(&["G"]);
-    screen.wait_for("wide Needs with the selected west message", |text| {
-        west_needs_ready(text, 120, 36) && !text.contains("clipboard copy requested")
-    });
-    screen.keys(&["y"]);
-    screen.wait("clipboard copy requested");
-    assert_eq!(
-        screen.call(&["show-buffer"]),
-        "NEED: Close north tunnel?\nAfter the night test."
-    );
-    screen.keys(&["R"]);
-    screen.wait("To roads-west/lead-owl");
-    screen.keys(&["Escape"]);
-    screen.wait_for("wide Needs after cancelling the reply", |text| {
-        west_needs_ready(text, 120, 36)
-    });
-    screen.call(&["resize-window", "-x", "60", "-y", "24"]);
-    screen.wait_for("60×24 Needs detail for the west message", |text| {
-        west_needs_ready(text, 60, 24)
-    });
-    screen.keys(&["BTab"]);
-    screen.wait_for("60×24 Tree with the labelled west Activity row", |text| {
-        text.lines().count() == 24
-            && text.contains("[Tree]  Needs you")
-            && text.contains("Needs you 3")
-            && text.contains("── Activity ")
-            // Inline details can leave room for the trust state but no age.
-            && text
-                .lines()
-                .filter(|row| row.contains("? crew-oak") && row.contains("blocked (folder trust)"))
-                .count()
-                == 2
-            && text
-                .lines()
-                .last()
-                .is_some_and(|row| row.ends_with("tab needs you  q quit"))
-            && text
-                .lines()
-                .skip_while(|row| !row.starts_with("── Activity "))
-                .any(|row| row.contains(&west) && row.contains("NEED: Close north"))
-    });
-    screen.keys(&["a"]);
-    screen.wait("a fold");
-    screen.keys(&["BTab"]);
-    screen.wait_for(
-        "60×24 Needs with the west preview and full message",
-        |text| west_needs_ready(text, 60, 24),
-    );
-
-    screen.keys(&["y"]);
-    screen.wait("clipboard copy requested");
-    assert_eq!(
-        screen.call(&["show-buffer"]),
-        "NEED: Close north tunnel?\nAfter the night test."
-    );
-    screen.keys(&["r"]);
-    screen.wait_for("refresh returns to the Needs list", |text| {
-        west_needs_ready(text, 60, 24) && !text.contains("clipboard copy requested")
-    });
-    assert_eq!(roads.env.row(&west, "lead")["unacked"], 0);
-
-    screen.keys(&["R"]);
-    screen.wait_for("empty reply offers cancellation", |text| {
-        text.contains("To roads-west/lead-owl")
-            && text
-                .lines()
-                .last()
-                .is_some_and(|row| row.trim_end() == "esc cancel")
-    });
-    screen.keys(&["e", "q", "y", "o", "R", "Space", "J", "K", "a"]);
-    screen.wait_for("reply letters and the available send action", |text| {
-        text.contains("eqyoR JKa▏")
-            && text
-                .lines()
-                .last()
-                .is_some_and(|row| row.trim_end() == "enter send  esc cancel")
-    });
-    assert_eq!(roads.record(&west, &original)["acked"], false);
-    screen.keys(&["Escape"]);
-    screen.wait_for("narrow Needs after cancelling the reply", |text| {
-        west_needs_ready(text, 60, 24)
-    });
-    assert_eq!(roads.env.row(&west, "lead")["unacked"], 0);
-    screen.keys(&["R"]);
-    screen.wait("To roads-west/lead-owl");
-    roads.env.ok(&["msg", "ack", "--team", &west, &original]);
-    screen.wait_for(
-        "the captured original stays visible after acknowledgement",
-        |text| {
-            text.contains("Needs you 2")
-                && text.contains("NEED: Close north tunnel?")
-                && text.contains("To roads-west/lead-owl")
-                && text
-                    .lines()
-                    .last()
-                    .is_some_and(|row| row.trim_end() == "esc cancel")
-        },
-    );
-    screen.call(&["resize-window", "-x", "120", "-y", "36"]);
-    screen.paste("Close after inspection\ny R q o");
-    screen.wait_for(
-        "wide reply split still bound to the acknowledged message",
-        |text| {
-            text.lines().count() == 36
-                && text
-                    .lines()
-                    .any(|row| row.contains("── Message") && row.contains("┴── Reply"))
-                && text
-                    .lines()
-                    .any(|row| row.starts_with("NEED: Close north tunnel?"))
-                && text.contains("y R q o▏")
-                && text
-                    .lines()
-                    .last()
-                    .is_some_and(|row| row.trim_end() == "enter send  esc cancel")
-        },
-    );
-    assert_eq!(roads.env.row(&west, "lead")["unacked"], 0);
-    screen.keys(&["Enter"]);
-    screen.wait_for(
-        "reply commits and selection falls back to the remaining message",
-        |text| {
-            needs_ready(text, 120, 36, "committed: m2")
-                && refresh::needs_rows(text)
-                    .any(|row| row.starts_with('>') && row.contains("Survey the east pier?"))
-                && detail_rows(text, "Message").any(|row| row == "Survey the east pier?")
-        },
-    );
-    let reply = roads.record(&west, "m2");
-    assert_eq!(reply["to"], "roads-west/lead-owl", "{reply}");
-    assert_eq!(reply["from"], "external:owner", "{reply}");
-    assert_eq!(reply["reply_to"], serde_json::json!([original]), "{reply}");
-    assert_eq!(reply["body"], "Close after inspection\ny R q o", "{reply}");
-    assert_eq!(roads.env.row(&west, "lead")["unacked"], 1);
-    assert_eq!(roads.env.row(&east, "lead")["unacked"], 0);
-
-    // Both trees have a crew-oak. The sustained block belongs to the west.
-    screen.keys(&["g"]);
-    screen.wait("brg attach roads-west/crew-oak");
-    screen.keys(&["t"]);
-    screen.wait("Trust and continue");
-    assert_eq!(
-        roads
-            .env
-            .tmux(&["list-clients", "-F", "#{session_name}"])
-            .trim(),
-        "brg-roads-west"
-    );
-    // Hold the refresh started on return so the selected prompt stays visible.
-    gate.arm("after-detach", "list-windows");
-    screen.keys(&["C-b", "d"]);
-    gate.entered("after-detach");
-    let detail = screen.wait("back from crew-oak");
-    assert!(
-        detail.contains("Blocked member") && detail.contains("brg attach roads-west/crew-oak"),
-        "{detail}"
-    );
-    roads
-        .env
-        .tmux(&["send-keys", "-t", "=brg-roads-west:=crew-oak", "Enter"]);
-    roads
-        .env
-        .wait_for("the west crew to leave folder trust", || {
-            roads.env.state_of(&west, "crew") == "idle"
+                .any(|line| line.starts_with(&format!("> {tree}")))
+                && frame.lines().last().is_some_and(|row| {
+                    row.starts_with("a all")
+                        && row.contains("r refresh")
+                        && row.ends_with("q quit")
+                        && !row.contains("enter attach")
+                })
         });
-    screen.keys(&["t"]);
-    screen.wait("roads-west/crew-oak is no longer at that prompt");
-    assert!(roads.env.tmux(&["list-clients"]).is_empty());
+        assert!(env.tmux(&["list-clients"]).is_empty());
+    };
+
+    assert_paste_ignored("q");
+    assert_paste_ignored("\rinertzz");
+    screen.keys(&["G"]);
+    screen.wait("enter attach");
+    screen.keys(&["Enter"]);
+    env.wait_for("attachment to the fake member", || {
+        env.tmux(&["list-clients", "-F", "#{session_name}"]).trim() == format!("brg-{tree}")
+    });
+    screen.keys(&["C-b", "d"]);
+    screen.wait("back from lead-owl");
+    assert_paste_ignored("\rq");
     screen.close();
 }
 
 #[test]
-fn hidden_rows_clear_details_and_cannot_copy_or_attach() {
+fn hidden_tree_rows_cannot_attach_and_restore_the_selection() {
     let roads = Roads::new();
     let env = &roads.env;
     let tree = roads.create("east");
@@ -1747,12 +1225,6 @@ fn hidden_rows_clear_details_and_cannot_copy_or_attach() {
     env.wait_for("crew to reach folder trust", || {
         env.state_of(&tree, "crew") == "blocked"
     });
-    let observation = env.path(&format!("state/{tree}/members/crew-oak/blocked.json"));
-    let mut blocked: Value = serde_json::from_slice(&fs::read(&observation).unwrap()).unwrap();
-    blocked["since"] =
-        borgchart::bus::time::format_utc(SystemTime::now() - Duration::from_secs(121)).into();
-    fs::write(observation, serde_json::to_vec(&blocked).unwrap()).unwrap();
-
     // Record attach even if it returns immediately and the next key clears
     // the feedback. All other tmux commands still use the private guard.
     let attach = env.path("attach-attempts");
@@ -1777,29 +1249,8 @@ exec {guard} "$@"
     let mut command = env.cmd(&["status", &tree, "-i"]);
     command.env("PATH", &path);
     let screen = Screen::open(env, &command, "60", "24");
-    screen.wait("[Tree]");
-    screen.keys(&["Tab"]);
-    let list = || {
-        screen.wait_for("visible blocked Needs row", |text| {
-            text.lines().any(|line| line.starts_with('>'))
-                && text.contains("Waiting at folder trust")
-                && text.contains("t attach")
-        })
-    };
-    list();
-    screen.call(&["set-option", "-s", "set-clipboard", "on"]);
     let resize = |height| {
         screen.call(&["resize-window", "-x", "60", "-y", height]);
-    };
-    let copy_feedback = "clipboard copy requested";
-    let prime_clipboard = || {
-        screen.keys(&["y"]);
-        screen.wait(copy_feedback);
-        assert_eq!(
-            screen.call(&["show-buffer"]),
-            format!("brg attach {tree}/crew-oak")
-        );
-        screen.call(&["set-buffer", "clipboard sentinel"]);
     };
     let refresh_after = |keys: &[&str], height, feedback| {
         let keys: Vec<_> = keys.iter().copied().chain(["r"]).collect();
@@ -1813,32 +1264,12 @@ exec {guard} "$@"
                 && !text.contains(feedback)
         })
     };
-    prime_clipboard();
-    resize("5");
-    screen.wait_for("Needs without a visible row", |text| {
-        text.lines().count() == 5
-            && text.contains(copy_feedback)
-            && !text.contains("crew-oak")
-            && !text.contains("Blocked member")
-            && !text.contains("t attach")
-    });
-    refresh_after(&["y", "t"], 5, copy_feedback);
-    resize("24");
-    screen.wait("Waiting at folder trust");
-    let buffer = screen.call(&["show-buffer"]);
-    assert!(
-        buffer == "clipboard sentinel" && !attach.exists(),
-        "hidden row left clipboard {buffer:?}; attach attempted: {}",
-        attach.exists()
-    );
-
-    screen.keys(&["Escape"]);
-    list();
     let crew_selected = |text: &str| {
         text.lines()
             .any(|line| line.starts_with(">") && line.contains("crew-oak"))
     };
-    screen.keys(&["Tab", "g", "Down"]);
+    screen.wait("crew-oak");
+    screen.keys(&["g", "Down"]);
     screen.wait_for("real blocked member selected in Tree", crew_selected);
     screen.keys(&["Enter"]);
     screen.wait("back from crew-oak");
@@ -1847,7 +1278,7 @@ exec {guard} "$@"
     resize("2");
     screen.wait_for("Tree without a visible row", |text| {
         text.lines().count() == 2
-            && text.starts_with("[Tree]")
+            && text.starts_with("Tree")
             && !text.lines().any(|line| line.starts_with('>'))
             && text
                 .lines()
@@ -1926,14 +1357,14 @@ fn tree_folding_keeps_the_selected_team_when_rows_above_it_disappear() {
     let east = roads.create("east");
     let west = roads.create("west");
     let screen = Screen::open(&roads.env, &roads.env.cmd(&["status", "-i"]), "60", "24");
-    screen.wait("[Tree]");
+    screen.wait("Tree");
     let tree_footer = |text: &str, fold| {
-        text.lines().last().is_some_and(|line| {
-            line.trim_end() == format!("a {fold}  r refresh  tab needs you  q quit")
-        })
+        text.lines()
+            .last()
+            .is_some_and(|line| line.trim_end() == format!("a {fold}  r refresh  q quit"))
     };
     screen.wait_for("the selected team header's footer", |text| {
-        text.starts_with("[Tree]") && tree_footer(text, "all")
+        text.starts_with("Tree") && tree_footer(text, "all")
     });
     screen.keys(&["a", "g"]);
     let expanded = screen.wait_for("expanded Tree with header selected", |text| {
@@ -2007,58 +1438,6 @@ fn tree_folding_keeps_the_selected_team_when_rows_above_it_disappear() {
     screen.keys(&["a", "r"]);
     let folded = footer_and_row("enter attach  a all", "lead-owl");
     assert!(!folded.contains("parked-"), "{folded}");
-    screen.close();
-}
-
-#[test]
-fn escape_returns_from_tree_to_the_selected_need_and_clears_feedback() {
-    let roads = Roads::new();
-    let tree = roads.create("east");
-    let first = roads.send(
-        &tree,
-        "lead-owl",
-        "external:owner",
-        "Survey the inlet?",
-        &[],
-    );
-    let second = roads.send(
-        &tree,
-        "lead-owl",
-        "external:owner",
-        "Inspect the deck?",
-        &[],
-    );
-    roads.set_message_time(&tree, &first, "2026-01-01T00:00:00Z");
-    roads.set_message_time(&tree, &second, "2026-01-02T00:00:00Z");
-    let screen = Screen::open(&roads.env, &roads.env.cmd(&["status", "-i"]), "60", "24");
-    screen.wait("Needs you 2");
-    screen.keys(&["Tab", "Down"]);
-    let second_selected = |text: &str| {
-        text.lines()
-            .any(|row| row.starts_with(">") && row.contains("Survey the inlet?"))
-    };
-    screen.wait_for("second need selected", second_selected);
-    screen.keys(&["Tab", "Enter"]);
-    screen.wait("is a team; select one of its members");
-    screen.keys(&["Escape"]);
-    let selected_needs_frame = |text: &str| {
-        second_selected(text)
-            && detail_rows(text, "Message").any(|row| row == "Survey the inlet?")
-            && text
-                .lines()
-                .last()
-                .is_some_and(|row| row.starts_with("e done") && row.ends_with("q quit"))
-            && !text.contains("select one of its members")
-    };
-    screen.wait_for(
-        "selected Need and its cleared footer after Escape",
-        selected_needs_frame,
-    );
-    screen.keys(&["Escape"]);
-    screen.wait_for("first need after Escape in Needs you", |text| {
-        refresh::needs_rows(text)
-            .any(|row| row.starts_with('>') && row.contains("Inspect the deck?"))
-    });
     screen.close();
 }
 
@@ -2139,11 +1518,260 @@ fn only_top_level_root_help_explains_how_to_reach_the_owner() {
     }
 }
 
-#[path = "owner_console/reviews.rs"]
-mod reviews;
-
 #[path = "owner_console/refresh.rs"]
 mod refresh;
 
-#[path = "owner_console/needs.rs"]
-mod needs;
+#[test]
+fn activity_observes_followups_without_settling_owner_messages_or_running_external_commands() {
+    let roads = Roads::new();
+    let env = &roads.env;
+    let tree = roads.create("east");
+    let original = roads.send(&tree, "lead-owl", "external:owner", "Survey the pier?", &[]);
+    roads.send(
+        &tree,
+        "lead-owl",
+        "external:owner",
+        "Pier surveyed",
+        &[&original],
+    );
+    for program in ["gh", "xdg-open", "open", "browser"] {
+        team_env::script(
+            &env.path(&format!("bin/{program}")),
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' {program} >> {}\n",
+                borgchart::state::shell_quote(env.path("external-calls").to_str().unwrap()),
+            ),
+        );
+    }
+    let mut command = env.cmd(&["status", "-i"]);
+    command.env("BROWSER", env.path("bin/browser"));
+    let screen = Screen::open(env, &command, "120", "36");
+    screen.wait("Pier surveyed");
+    screen.keys(&["r"]);
+    screen.wait_for("both messages still in Activity", |frame| {
+        frame
+            .split_once("── Activity")
+            .is_some_and(|(_, activity)| {
+                activity.contains("Survey the pier?") && activity.contains("Pier surveyed")
+            })
+    });
+    screen.close();
+
+    assert_eq!(
+        roads.inbox(&tree)["unacked"],
+        2,
+        "observing a follow-up changed the owner's inbox"
+    );
+    assert!(
+        !env.path("external-calls").exists(),
+        "status launched an external command"
+    );
+}
+
+#[test]
+fn resolving_overlapping_followups_acks_each_original_once_before_its_reply() {
+    let roads = Roads::new();
+    let tree = roads.create("east");
+    let send = |body, refs: &[&str]| roads.send(&tree, "lead-owl", "external:owner", body, refs);
+    let pier = send("Survey the pier?", &[]);
+    let ramp = send("Inspect the ramp?", &[]);
+    let survey = send("Pier surveyed", &[&pier]);
+    let inspected = send("Both sites checked", &[&pier, &ramp]);
+    let resolution = resolve_owner_work(&roads, &tree);
+    let expected = serde_json::json!([
+        {"id": pier, "outcome": "acked"},
+        {"id": survey, "outcome": "acked"},
+        {"id": ramp, "outcome": "acked"},
+        {"id": inspected, "outcome": "acked"},
+    ]);
+    assert_eq!(resolution["acked"], expected);
+    assert_eq!(roads.inbox(&tree)["unacked"], 0);
+    let retry = resolve_owner_work(&roads, &tree);
+    assert_eq!(retry["acked"], serde_json::json!([]));
+    println!("resolve: {resolution}");
+    println!("retry: {retry}");
+}
+
+#[test]
+fn resolver_refuses_other_callers_and_requires_the_exact_root() {
+    let roads = Roads::new();
+    let env = &roads.env;
+    let tree = roads.create("east");
+    let original = roads.send(&tree, "lead-owl", "external:owner", "Survey the pier?", &[]);
+    roads.send(
+        &tree,
+        "lead-owl",
+        "external:owner",
+        "Pier surveyed",
+        &[&original],
+    );
+    env.ok(&["create", &format!("{tree}/span"), "--name", "south"]);
+    let child = format!("{tree}/span-south");
+    let args = [
+        "msg",
+        "resolve",
+        "--team",
+        &tree,
+        "--external",
+        "owner",
+        "--json",
+    ];
+    let refuse = |out: std::process::Output, code| {
+        let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(out.status.code(), Some(code), "{}", both(&out));
+        assert_eq!(result["ok"], false);
+        assert_eq!(result["code"], code);
+    };
+    refuse(
+        roads.as_member(&tree, "lead-owl", &args).output().unwrap(),
+        4,
+    );
+    for (key, value) in [
+        ("BORGCHART_TEAM", tree.as_str()),
+        ("BORGCHART_MEMBER", "lead-owl"),
+        ("BORGCHART_NOTES", "/example/roads"),
+    ] {
+        refuse(env.cmd(&args).env(key, value).output().unwrap(), 4);
+    }
+    refuse(
+        env.brg(&[
+            "msg",
+            "resolve",
+            "--team",
+            &tree,
+            "--external",
+            "traffic",
+            "--json",
+        ]),
+        4,
+    );
+    refuse(env.brg(&["msg", "resolve", "--team", &child, "--json"]), 2);
+    refuse(
+        env.brg(&["msg", "resolve", "--team", "roads", "--json"]),
+        10,
+    );
+    refuse(env.brg(&["msg", "resolve", "--json"]), 2);
+    assert_eq!(
+        env.brg(&["msg", "resolve", "--team", &tree, &original, "--json"])
+            .status
+            .code(),
+        Some(2)
+    );
+    assert_eq!(roads.inbox(&tree)["unacked"], 2);
+
+    let text = stdout(&env.ok(&["msg", "resolve", "--team", &tree]));
+    assert_eq!(text, "m1: acked\nm2: acked\n");
+}
+
+#[test]
+fn resolver_refuses_a_busy_store_then_recomputes_after_replacement() {
+    let roads = Roads::new();
+    let env = &roads.env;
+    let tree = roads.create("east");
+    let send = |body, refs: &[&str]| roads.send(&tree, "lead-owl", "external:owner", body, refs);
+    let original = send("Survey the pier?", &[]);
+    let followup = send("Pier surveyed", &[&original]);
+
+    let store = env.path(&format!("state/{tree}/messages"));
+    let lock = fs::File::open(store.join("lock")).unwrap();
+    lock.lock().unwrap();
+    let out = env.brg(&["msg", "resolve", "--team", &tree, "--json"]);
+    assert_eq!(out.status.code(), Some(9), "{}", both(&out));
+    let busy: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(busy["outcome"], "timeout");
+    drop(lock);
+    assert_eq!(roads.inbox(&tree)["unacked"], 2);
+
+    let previous = env.path("old-messages");
+    let read_pair = |root: &std::path::Path| {
+        let paths = borgchart::bus::layout::StorePaths::from_root(root);
+        [&original, &followup].map(|id| {
+            let seq = borgchart::bus::record::parse_record_id(id).unwrap();
+            fs::read(paths.open_record(seq)).unwrap()
+        })
+    };
+    let earlier = read_pair(&store);
+    fs::rename(&store, &previous).unwrap();
+    fs::create_dir(&store).unwrap();
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::copy(previous.join("store.json"), store.join("store.json")).unwrap();
+    assert_eq!(send("Survey the deck?", &[]), original);
+    assert_eq!(send("Inspect the ramp?", &[]), followup);
+    let fresh = send("Check the crossing?", &[]);
+    let fresh_reply = send("Crossing checked", &[&fresh]);
+    assert_eq!(
+        resolve_owner_work(&roads, &tree)["acked"],
+        serde_json::json!([
+            {"id": fresh, "outcome": "acked"},
+            {"id": fresh_reply, "outcome": "acked"},
+        ])
+    );
+    for (id, acked) in [
+        (&original, false),
+        (&followup, false),
+        (&fresh, true),
+        (&fresh_reply, true),
+    ] {
+        assert_eq!(roads.record(&tree, id)["acked"], acked, "{id}");
+    }
+    assert_eq!(read_pair(&previous), earlier);
+    assert!(
+        fs::read_dir(previous.join("acks")).map_or(true, |mut entries| entries.next().is_none())
+    );
+}
+
+#[test]
+fn resolver_reports_partial_and_uncertain_writes_with_the_remaining_ids() {
+    use serde_json::json;
+
+    for (inject, expected, stopped) in [
+        ("BORGCHART_TEST_PUBLISH_WRITE_ERROR", "incomplete", "acked"),
+        (
+            "BORGCHART_TEST_PUBLISH_SYNC_ERROR",
+            "uncertain",
+            "uncertain",
+        ),
+    ] {
+        let roads = Roads::new();
+        let env = &roads.env;
+        let tree = roads.create("east");
+        let send =
+            |body, refs: &[&str]| roads.send(&tree, "lead-owl", "external:owner", body, refs);
+        let pier = send("Survey the pier?", &[]);
+        let ramp = send("Inspect the ramp?", &[]);
+        let reply = send("Both sites checked", &[&pier, &ramp]);
+        let out = env
+            .cmd(&["msg", "resolve", "--team", &tree, "--json"])
+            .env(inject, format!("{ramp}.json"))
+            .output()
+            .unwrap();
+        let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(out.status.code(), Some(1), "{result}");
+        assert_eq!(result["outcome"], expected);
+        assert_eq!(result["id"], ramp);
+        assert_eq!(result["unattempted"], json!([reply]));
+        if stopped == "uncertain" {
+            assert_eq!(result["store"], tree);
+            assert!(result["warning"].is_string());
+            assert_eq!(
+                result["acked"],
+                json!([
+                    {"id": pier, "outcome": "acked"},
+                    {"id": ramp, "outcome": "uncertain"},
+                ])
+            );
+            assert_eq!(roads.record(&tree, &ramp)["acked"], true);
+        } else {
+            assert!(result["message"].is_string());
+            assert_eq!(result["acked"], json!([{"id": pier, "outcome": "acked"}]));
+            assert_eq!(roads.record(&tree, &ramp)["acked"], false);
+        }
+        assert_eq!(roads.record(&tree, &reply)["acked"], false);
+        let retry = resolve_owner_work(&roads, &tree);
+        assert_eq!(
+            retry["acked"].as_array().unwrap().last().unwrap()["id"],
+            reply
+        );
+        assert_eq!(roads.inbox(&tree)["unacked"], 0);
+    }
+}

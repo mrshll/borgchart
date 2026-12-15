@@ -2,9 +2,10 @@
 //! Mutations validate the open set under the publication lock.
 
 mod acknowledge;
+mod activity;
 mod audit;
 pub(crate) mod automatic;
-mod console;
+mod owner;
 mod pack;
 mod pack_write;
 mod packing;
@@ -12,9 +13,9 @@ mod read;
 mod settle;
 mod wait;
 
+pub(crate) use acknowledge::try_resolve_owner;
 pub use acknowledge::{AckOutcome, AckResult, ack};
-pub(crate) use acknowledge::{try_ack, try_resolve_owner};
-pub(crate) use console::{ACTIVITY_LIMIT, ConsoleView, TO_OWNER};
+pub(crate) use activity::{ACTIVITY_LIMIT, ActivityView};
 pub(super) use packing::{PackReport, pack_explicit};
 pub(crate) use read::Points;
 pub use read::{Located, OpenView};
@@ -474,13 +475,13 @@ pub(crate) fn wait_open_with(
     wait_observation(bus, deadline, active, Ok)
 }
 
-pub(crate) fn wait_console(
+pub(crate) fn wait_activity(
     bus: &Bus,
     deadline: Instant,
     active: impl Fn() -> bool,
-) -> Result<ConsoleView, Failure> {
+) -> Result<ActivityView, Failure> {
     wait_observation(bus, deadline, &active, |open| {
-        ConsoleView::read(bus, open, &active)
+        ActivityView::read(&bus.paths, open, &active)
     })?
     .ready()
 }

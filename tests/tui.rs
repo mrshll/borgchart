@@ -107,7 +107,7 @@ fn status_i_attaches_detaches_and_quits() {
     let clients = || tmux(&private, &inner, &["list-clients"]).lines().count();
     let dump = || format!("outer screen:\n{}", screen());
 
-    wait("Tree has focus", || screen().starts_with("[Tree]"), dump);
+    wait("Tree has focus", || screen().starts_with("Tree"), dump);
     wait(
         "the status screen",
         || screen().contains(" folder ") && screen().contains("alpha"),
@@ -420,7 +420,7 @@ fn bare_status_i_shows_every_team_and_attaches_in_the_selected_one() {
     let ids = instances();
     wait(
         "owner status defaults to Tree",
-        || screen().starts_with("[Tree]") && screen().contains("Needs you 0"),
+        || screen().starts_with("Tree"),
         dump,
     );
     // Each team's header line, then its tree with alpha idle.
@@ -998,7 +998,7 @@ fn watch_tabs(all: bool) {
 
 #[test]
 fn status_i_clears_old_output_when_alternate_screen_is_disabled() {
-    clears_old_output("-i", "[Tree]");
+    clears_old_output("-i", "Tree");
 }
 
 #[test]

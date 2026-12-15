@@ -264,7 +264,6 @@ templates:                    # where template names are looked up, each a folde
   - ~/.config/borgchart/templates # the default
 plugins_dir: ~/borgchart-plugins   # where shared:<name> plugins live
 tmux: {user_config: true}     # load your own tmux config on brg's server (default: false)
-review_merge_method: merge    # merge (default) | squash | rebase
 github:
   owner: example-owner
   gh_config_dir: ~/.config/gh-example-bot
@@ -272,7 +271,6 @@ github:
 ```
 
 - **`github`:** optional; without it GitHub intake is off. `owner` and `gh_config_dir` must be non-empty, and the profile path follows the path rules above. `repositories` is an optional list of strings, used when the template's `template.yaml` lists none in the plugin's `env.GITHUB_REPOSITORIES`; `-owner/name` excludes one repository from an `org/*` entry in the same list. The plugin rereads both files every poll, so edits need no restart; an invalid file stops discovery. See the [GitHub plugin](../plugins/github/README.md).
-- **`review_merge_method`** sets how the owner console merges pull requests. Use `merge` for a merge commit, `squash` or `rebase`. It applies independently of GitHub intake.
 - **`auto_pack_messages`** accepts `true` or `false` and defaults to `false`. With it on, a command can pack one eligible range it already observed after flushing its output. See [automatic message packing](bus.md#automatic-packing) for the cost and rollout requirement.
 - **Settings:** members that start use current `auth`, `auto_trust` and template files. Run `brg up` to apply edits to plugin declarations. A team retains its recorded template folder.
 - **`auth: login`:** brg passes no API-key variables, so a stray key in your shell can't replace your login.

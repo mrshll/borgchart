@@ -1,4 +1,4 @@
-[Tree]  Needs you 3   ! 1 alert  · 1 idle
+Tree   ! 1 alert  · 1 idle
 > roads-west-bridge-inspection  folder /example/bridges
   └─ · crew-owl-01    idle                           - default
      └─ ? crew-oak    blocked (folder trust) 20m     Λ
@@ -57,4 +57,4 @@ roads-west-bridge-inspection  11:22  crew-owl-01 -> @owner  Approve bridge detou
 
 
 
-a all  r refresh  tab needs you  q quit
+a all  r refresh  q quit
