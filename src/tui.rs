@@ -2419,6 +2419,7 @@ mod fold_tests {
     fn owner_tree_shows_position_only_when_rows_overflow_and_the_cue_fits() {
         use ratatui::style::Color;
 
+        let colours = RootColours::from_paths(["bridges", "roads"]);
         let team = "roads/west/upper-deck-inspection";
         let mut member = status(team, "crew-oak", None, "member", "idle");
         let plain = [section(vec![member.clone()], true)];
@@ -2429,6 +2430,7 @@ mod fold_tests {
                 .into(),
         );
         let wrapped = [section(vec![member], true)];
+        let cue = format!("{team}/crew-oak · row 2/2");
         let mut terminal = Terminal::new(TestBackend::new(60, 4)).unwrap();
         let mut render = |sections: &[Section], width, height, selected, owner| {
             terminal.backend_mut().resize(width, height);
@@ -2439,7 +2441,7 @@ mod fold_tests {
                     TreePane::Open {
                         rule: Rect::new(area.x, area.bottom(), area.width, height - area.height),
                         title: "Activity · UTC",
-                        colours: &RootColours::default(),
+                        colours: &colours,
                     }
                 } else {
                     TreePane::Boxed("Tree")
@@ -2458,15 +2460,31 @@ mod fold_tests {
                 );
             });
             let bottom = screen.lines().last().unwrap();
+            let buffer = terminal.backend().buffer();
             if let Some(byte) = bottom.find("row ") {
                 let x = Span::raw(&bottom[..byte]).width() as u16;
-                let cell = &terminal.backend().buffer()[(x, height - 1)];
+                let cell = &buffer[(x, height - 1)];
                 assert_eq!(cell.fg, Color::Reset, "{screen}");
                 assert_eq!(cell.modifier, Modifier::empty(), "{screen}");
             }
+            if let Some(byte) = bottom.find(&cue) {
+                let start = Span::raw(&bottom[..byte]).width() as u16;
+                for (offset, glyph) in cue.chars().enumerate() {
+                    let fg = if offset < "roads".len() {
+                        Color::Indexed(214)
+                    } else {
+                        Color::Reset
+                    };
+                    assert_eq!(
+                        buffer[(start + offset as u16, height - 1)].fg,
+                        fg,
+                        "cue cell {offset} ({glyph:?}): {screen}"
+                    );
+                }
+            }
             screen
         };
-        let address = format!("{team}/crew-oak · row 2/2 ─");
+        let address = format!("{cue} ─");
         for (sections, height) in [(&plain, 2), (&wrapped, 3)] {
             let overflow = render(sections, 80, height, Some(1), true);
             assert!(overflow.ends_with(&address), "{overflow}");

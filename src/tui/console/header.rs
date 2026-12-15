@@ -161,7 +161,48 @@ impl Console {
 
 #[cfg(test)]
 mod tests {
+    use ratatui::buffer::Buffer;
+    use ratatui::layout::Rect;
+    use ratatui::style::Color;
+    use ratatui::widgets::{Paragraph, Widget};
+
     use super::Console;
+    use crate::tui::colours::RootColours;
+
+    #[test]
+    fn unavailable_activity_keeps_root_accents_when_the_last_name_is_clipped() {
+        let console = Console {
+            unavailable: vec!["roads-east".into(), "roads-west".into()],
+            colours: RootColours::from_paths(["roads-east", "roads-west"]),
+            ..Console::default()
+        };
+        let area = Rect::new(0, 0, 40, 1);
+        let prefix = "! activity unavailable: ";
+        for colour in [true, false] {
+            let warning = console
+                .warning_line(None, usize::from(area.width), colour)
+                .unwrap();
+            assert_eq!(warning.width(), usize::from(area.width));
+            let mut buffer = Buffer::empty(area);
+            Paragraph::new(warning).render(area, &mut buffer);
+            let text: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
+            assert_eq!(text, format!("{prefix}roads-east, roa…"));
+
+            let mut x = prefix.len();
+            for (name, accent) in [
+                ("roads-east", Color::Indexed(39)),
+                (", ", Color::Reset),
+                ("roa…", Color::Indexed(214)),
+            ] {
+                let end = x + name.chars().count();
+                let fg = if colour { accent } else { Color::Reset };
+                for cell in &buffer.content[x..end] {
+                    assert_eq!(cell.fg, fg, "{name:?} in {text:?}");
+                }
+                x = end;
+            }
+        }
+    }
 
     #[test]
     fn narrow_warnings_keep_each_cause_visible_when_it_fits() {
