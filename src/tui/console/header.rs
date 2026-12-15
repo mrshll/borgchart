@@ -155,3 +155,27 @@ impl Console {
         Some(line)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Console;
+
+    #[test]
+    fn narrow_warnings_keep_each_cause_visible_when_it_fits() {
+        let mut console = Console::default();
+        let narrow = 10;
+        let age = Some(123_456);
+        let stale = console.warning_line(age, narrow, false).unwrap();
+        assert!(stale.to_string().contains("stale") && stale.width() <= narrow);
+
+        console.unavailable.push("roads-east".into());
+        let activity = console.warning_line(None, narrow, false).unwrap();
+        assert!(activity.to_string().contains("activity") && activity.width() <= narrow);
+
+        let both = console.warning_line(age, 14, false).unwrap();
+        let text = both.to_string();
+        assert!(text.contains("old") && text.contains("activity") && both.width() <= 14);
+        let smallest = console.warning_line(age, 8, false).unwrap();
+        assert!(smallest.to_string().starts_with('!') && smallest.width() <= 8);
+    }
+}

@@ -198,10 +198,12 @@ empty when no acknowledgements were needed. In text mode, each acknowledgement
 appears on its own line.
 
 The command recomputes resolutions under the write lock. Retry if the store is
-busy. If a batch stops after committing some acknowledgements, the result
-includes their IDs, the stopping ID and any unattempted IDs. If durability is
-uncertain, inspect the reported ID with `brg msg read`. Run `brg msg list --team
-ROOT --full` again after either outcome to see what remains before retrying.
+busy. On exit 7 (`corrupt`), run `brg msg integrity-check --team ROOT` and
+repair the reported damage before retrying. If a batch stops after committing
+some acknowledgements, the result includes their IDs, the stopping ID and
+any unattempted IDs. If durability is uncertain, inspect the reported ID with
+`brg msg read`. Run `brg msg list --team ROOT --full` again after either outcome
+to see what remains before retrying.
 
 ## Attention
 

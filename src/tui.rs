@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{IsTerminal, Write};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::event::{
+    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEventKind, KeyModifiers,
+};
 use ratatui::layout::{Constraint, Layout, Margin, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -1200,7 +1202,7 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
             match owner.load(one) {
                 Ok(sections) => (sections, terminal),
                 Err(error) => {
-                    ratatui::restore();
+                    restore_interactive(true);
                     return Err(error);
                 }
             }
@@ -1450,7 +1452,7 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
             }
             continue 'interactive;
         };
-        ratatui::restore();
+        restore_interactive(owner_mode);
         let outcome = runtime::attach_and_wait(&inst, &name);
         terminal = match interactive_terminal(owner_mode) {
             Ok(t) => t,
@@ -1467,7 +1469,7 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
         }
     };
     refresh.stop();
-    ratatui::restore();
+    restore_interactive(owner_mode);
     result
 }
 
@@ -1476,15 +1478,27 @@ fn interactive_terminal(owner: bool) -> Result<ratatui::DefaultTerminal, String>
         return Err("interactive status needs a terminal".into());
     }
     let mut terminal = ratatui::try_init().map_err(|e| {
-        ratatui::restore();
+        restore_interactive(owner);
         format!("cannot start the screen: {e}")
     })?;
     // Alternate-screen entry may leave old terminal contents visible.
-    if let Err(e) = terminal.clear() {
-        ratatui::restore();
+    if let Err(e) = terminal.clear().and_then(|()| {
+        if owner {
+            crossterm::execute!(std::io::stdout(), EnableBracketedPaste)?;
+        }
+        Ok(())
+    }) {
+        restore_interactive(owner);
         return Err(format!("cannot set up the screen: {e}"));
     }
     Ok(terminal)
+}
+
+fn restore_interactive(owner: bool) {
+    if owner {
+        let _ = crossterm::execute!(std::io::stdout(), DisableBracketedPaste);
+    }
+    ratatui::restore();
 }
 
 #[cfg(test)]

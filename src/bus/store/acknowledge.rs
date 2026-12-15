@@ -70,10 +70,17 @@ pub(crate) fn try_resolve_owner(
     let (bus, _lock) = lock_for_write(bus, false)?;
     check_read(active())?;
     let open = read::load_open(&bus.paths, &active)?;
+    open.require_healthy()?;
     let Some(resolutions) =
         OwnerRecords::new(&bus.paths, &open, &active).owner_resolutions(&bus)?
     else {
-        return Err(Failure::new(Code::Corrupt, "incomplete messages"));
+        return Err(read::damage(
+            &bus.paths,
+            format!(
+                "cannot validate a message needed to resolve owner requests. Run brg msg integrity-check --team {} and repair the reported damage before retrying",
+                bus.instance
+            ),
+        ));
     };
     // Every settled owner record was already acknowledged. The fresh read
     // validated it, and only the still pending IDs need writes.

@@ -6,7 +6,7 @@ mod team_env;
 
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::process::Command;
 use std::time::Duration;
 
@@ -833,11 +833,6 @@ fn owner_resolution_finishes_a_reply_acked_alone_despite_unrelated_settled_damag
         &settled_original,
     ]);
     let open_reply = send("Crossing sign installed", &[&settled_original]);
-    roads.set_message_time(&tree, &settled_original, "2026-12-31T12:00:00Z");
-    roads.set_message_time(&tree, &ancestor, "2026-12-31T12:00:00Z");
-    for _ in 0..64 {
-        roads.send(&tree, "lead-owl", "external:traffic", "Routine survey", &[]);
-    }
     let paths =
         borgchart::bus::layout::StorePaths::from_root(&env.path(&format!("state/{tree}/messages")));
     let seq = borgchart::bus::record::parse_record_id(&damaged).unwrap();
@@ -906,11 +901,21 @@ fn activity_skips_unreadable_settled_records_even_when_a_followup_references_the
     let first = screen.wait("Detour approved");
     assert!(!first.contains("Check the crossing?"), "{first}");
     assert!(!first.contains("Old ramp schedule"), "{first}");
+    let before = [&original, &reply, &pending].map(|id| roads.record(&tree, id));
     let corrupt = env.brg(&["msg", "resolve", "--team", &tree, "--json"]);
     assert_eq!(corrupt.status.code(), Some(7), "{}", both(&corrupt));
-    for id in [&original, &reply] {
-        assert_eq!(roads.record(&tree, id)["acked"], false, "{id}");
-    }
+    let corrupt: Value = serde_json::from_slice(&corrupt.stdout).unwrap();
+    assert_eq!(corrupt["outcome"], "corrupt");
+    let command = format!("brg msg integrity-check --team {tree}");
+    assert!(
+        corrupt["message"].as_str().unwrap().contains(&command),
+        "{corrupt}"
+    );
+    assert_eq!(
+        [&original, &reply, &pending].map(|id| roads.record(&tree, id)),
+        before
+    );
+    assert_eq!(fs::read(&required).unwrap(), b"unreadable");
 
     // The required record is readable again, but the same Activity window
     // still contains the unreadable, unrelated traffic.
@@ -926,6 +931,45 @@ fn activity_skips_unreadable_settled_records_even_when_a_followup_references_the
     }
     assert_eq!(roads.record(&tree, &pending)["acked"], false);
     env.fails(&["msg", "--team", &tree, "integrity-check"]);
+}
+
+#[test]
+fn activity_warns_if_a_settled_reply_still_has_an_open_original() {
+    let roads = Roads::new();
+    let env = &roads.env;
+    let tree = roads.create("east");
+    let send = |body, refs: &[&str]| roads.send(&tree, "lead-owl", "external:owner", body, refs);
+    let original = send("Survey the pier?", &[]);
+    let reply = send("Pier surveyed", &[&original]);
+    let traffic = send("Inspect the ramp?", &[]);
+    env.ok(&["msg", "ack", "--team", &tree, &reply]);
+
+    // Settlement should have held the reply in the open set with its original.
+    let paths =
+        borgchart::bus::layout::StorePaths::from_root(&env.path(&format!("state/{tree}/messages")));
+    let seq = borgchart::bus::record::parse_record_id(&reply).unwrap();
+    let settled = paths.settled_record(seq);
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(settled.parent().unwrap())
+        .unwrap();
+    fs::rename(paths.open_record(seq), &settled).unwrap();
+
+    let before = [&original, &reply, &traffic].map(|id| roads.record(&tree, id));
+    let screen = Screen::open(env, &env.cmd(&["status", "-i"]), "120", "36");
+    let frame = screen.wait("Pier surveyed");
+    assert!(frame.contains("activity unavailable"), "{frame}");
+    assert!(
+        frame.contains("Survey the pier?") && frame.contains("Inspect the ramp?"),
+        "{frame}"
+    );
+    screen.close();
+    assert_eq!(
+        [&original, &reply, &traffic].map(|id| roads.record(&tree, id)),
+        before
+    );
+    assert!(settled.is_file());
 }
 
 #[test]
@@ -1111,6 +1155,54 @@ fn named_child_tree_keeps_its_descendants_and_attaches_with_cross_tree_activity(
     });
     screen.keys(&["C-b", "d"]);
     screen.wait("back from lead-fir");
+    screen.close();
+}
+
+#[test]
+fn outside_tree_ignores_pasted_quit_and_attach_keys_even_after_detach() {
+    let roads = Roads::new();
+    let env = &roads.env;
+    let tree = roads.create("east");
+    let screen = Screen::open(env, &env.cmd(&["status", "-i"]), "120", "36");
+    screen.wait("lead-owl");
+
+    let assert_paste_ignored = |payload| {
+        screen.keys(&["G"]);
+        screen.wait("enter attach");
+        for args in [
+            ["set-buffer", "--", payload].as_slice(),
+            ["paste-buffer", "-p", "-t", "screen:"].as_slice(),
+        ] {
+            let out = env.tmux.tmux(&screen.socket).args(args).output().unwrap();
+            assert!(out.status.success(), "{}", both(&out));
+        }
+        // Moving to the team row proves the console processed a key after paste.
+        screen.keys(&["g"]);
+        let frame = screen.wait_for("the team row selected by a real key", |frame| {
+            assert!(!frame.is_empty(), "the console closed after paste");
+            assert!(
+                env.tmux(&["list-clients"]).is_empty(),
+                "paste attached to the fake member"
+            );
+            frame
+                .lines()
+                .any(|line| line.starts_with(&format!("> {tree}")))
+        });
+        assert!(!frame.contains("enter attach"), "{frame}");
+        assert!(env.tmux(&["list-clients"]).is_empty());
+    };
+
+    assert_paste_ignored("q");
+    assert_paste_ignored("\rinertzz");
+    screen.keys(&["G"]);
+    screen.wait("enter attach");
+    screen.keys(&["Enter"]);
+    env.wait_for("attachment to the fake member", || {
+        env.tmux(&["list-clients", "-F", "#{session_name}"]).trim() == format!("brg-{tree}")
+    });
+    screen.keys(&["C-b", "d"]);
+    screen.wait("back from lead-owl");
+    assert_paste_ignored("\rq");
     screen.close();
 }
 
@@ -1582,17 +1674,38 @@ fn resolver_refuses_a_busy_store_then_recomputes_after_replacement() {
     assert_eq!(roads.inbox(&tree)["unacked"], 2);
 
     let previous = env.path("old-messages");
+    let read_pair = |root: &std::path::Path| {
+        let paths = borgchart::bus::layout::StorePaths::from_root(root);
+        [&original, &followup].map(|id| {
+            let seq = borgchart::bus::record::parse_record_id(id).unwrap();
+            fs::read(paths.open_record(seq)).unwrap()
+        })
+    };
+    let earlier = read_pair(&store);
     fs::rename(&store, &previous).unwrap();
     fs::create_dir(&store).unwrap();
     fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
     fs::copy(previous.join("store.json"), store.join("store.json")).unwrap();
     assert_eq!(send("Survey the deck?", &[]), original);
     assert_eq!(send("Inspect the ramp?", &[]), followup);
+    let fresh = send("Check the crossing?", &[]);
+    let fresh_reply = send("Crossing checked", &[&fresh]);
     assert_eq!(
         resolve_owner_work(&roads, &tree)["acked"],
-        serde_json::json!([])
+        serde_json::json!([
+            {"id": fresh, "outcome": "acked"},
+            {"id": fresh_reply, "outcome": "acked"},
+        ])
     );
-    assert_eq!(roads.inbox(&tree)["unacked"], 2);
+    for (id, acked) in [
+        (&original, false),
+        (&followup, false),
+        (&fresh, true),
+        (&fresh_reply, true),
+    ] {
+        assert_eq!(roads.record(&tree, id)["acked"], acked, "{id}");
+    }
+    assert_eq!(read_pair(&previous), earlier);
     assert!(
         fs::read_dir(previous.join("acks")).map_or(true, |mut entries| entries.next().is_none())
     );
