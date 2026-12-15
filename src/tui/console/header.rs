@@ -131,7 +131,13 @@ impl Console {
                     .collect::<String>()
                     .replace(['\n', '\u{2028}', '\u{2029}'], " ");
                 line.push_span(Span::raw(": "));
-                line.push_span(Span::raw(label(&names, name_width)));
+                let visible = label(&names, name_width);
+                for (i, (name, root)) in visible.split(", ").zip(&self.unavailable).enumerate() {
+                    if i > 0 {
+                        line.push_span(Span::raw(", "));
+                    }
+                    self.colours.push_root(&mut line, name, root, colour);
+                }
             }
         } else {
             let compact = match (age, activity) {
