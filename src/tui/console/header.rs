@@ -82,15 +82,12 @@ impl Console {
                 break;
             }
             line.push_span(Span::raw(gap));
-            let style = tone_style(tone, colour);
-            line.push_span(Span::styled(
-                text,
-                if tone == Tone::Alert {
-                    style.add_modifier(Modifier::BOLD)
-                } else {
-                    style
-                },
-            ));
+            let style = match tone {
+                Tone::Busy => Style::default(),
+                Tone::Alert => tone_style(tone, colour).add_modifier(Modifier::BOLD),
+                _ => tone_style(tone, colour),
+            };
+            line.push_span(Span::styled(text, style));
         }
         let remaining = width - line.width();
         let progress = [false, true]

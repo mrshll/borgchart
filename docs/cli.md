@@ -122,10 +122,12 @@ from the rows, such as a historical sender, uses its insertion index in
 the sorted roots and leaves their colours in place. Adding or removing an
 earlier root can shift later colours.
 
-Tree keeps working names, models and state words neutral and animates the
-working mark. A blocked member's mark and the word `blocked` use coral
-(204). The reason and age use neutral text. With `NO_COLOR`, the same
-state marks, text and selection appear without colour or motion.
+Tree keeps working names, models and the working count neutral and animates
+the working mark. Member state words use neutral text, including when an
+alert mark draws attention to the row. A blocked member's mark and the word
+`blocked` use coral (204). The reason and age use neutral text. With
+`NO_COLOR`, the same state marks, text and selection appear without colour
+or motion.
 
 An ID with a generated-format suffix can display as its role when the
 snapshot confirms that role and its short name is unambiguous at that team

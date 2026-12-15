@@ -893,7 +893,7 @@ fn owner_cells(
         ]))
     } else {
         let style = match look.tone {
-            Tone::Alert => tone_style(Tone::Alert, true).add_modifier(Modifier::REVERSED),
+            Tone::Alert => neutral.add_modifier(Modifier::BOLD | Modifier::REVERSED),
             Tone::Busy => neutral.add_modifier(Modifier::BOLD),
             _ => neutral,
         };

@@ -169,6 +169,13 @@ fn outside_tree_colours_follow_roots_through_nested_teams_and_activity() {
     env.wait_for("west lead working", || {
         env.state_of(&west, "lead") == "working"
     });
+    env.tmux(&[
+        "send-keys",
+        "-t",
+        &format!("brg-{span}:lead-fir"),
+        "unreadable",
+        "Enter",
+    ]);
 
     for (width, height) in [("60", "24"), ("120", "36")] {
         for plain in [false, true] {
@@ -176,13 +183,17 @@ fn outside_tree_colours_follow_roots_through_nested_teams_and_activity() {
             command.env("NO_COLOR", if plain { "1" } else { "" });
             let screen = Screen::open(env, &command, width, height);
             screen.wait_for(
-                "both trees, working and blocked rows and all traffic",
+                "both trees, working and blocked rows, an idle alert and all traffic",
                 |text| {
                     text.contains(&format!("{west}  folder "))
                         && text.contains(&format!("{east}  folder "))
+                        && text.contains("● 1 working")
                         && text.contains("◆ span-fir")
                         && text.contains("◆ pier")
                         && text.contains("? crew-ash")
+                        && text
+                            .lines()
+                            .any(|line| line.contains("! lead-fi") && line.contains(" idle "))
                         && text
                             .lines()
                             .any(|line| line.contains("lead-owl") && line.contains(" working "))
@@ -193,6 +204,22 @@ fn outside_tree_colours_follow_roots_through_nested_teams_and_activity() {
                 },
             );
             let frame = painted_lines(&screen);
+            let alert = row(&frame, "! lead-fi");
+            alert.neutral("idle");
+            if !plain {
+                let mark = alert.ink("!")[0];
+                assert!(mark.vivid && !mark.reversed, "{}", alert.text);
+                assert!(
+                    alert.ink("idle").iter().all(|ink| ink.reversed),
+                    "{}",
+                    alert.text
+                );
+            }
+            let summary = row(&frame, "● 1 working");
+            summary.neutral("● 1 working");
+            if !plain {
+                assert!(summary.ink("!")[0].vivid, "{}", summary.text);
+            }
             let east_header = row(&frame, &format!("{east}  folder "));
             let west_header = row(&frame, &format!("{west}  folder "));
             let child = row(&frame, "◆ span-fir");
