@@ -4550,16 +4550,16 @@ pub fn status(inst: &Instance) -> Result<Vec<StatusRow>, String> {
     status_with_messages(inst, false, &StatusRead::default()).0
 }
 
-/// A message observation for the owner panes of the same refresh.
+/// A message observation for Activity in the same status refresh.
 pub(crate) struct StatusMessages {
     tree: String,
     // Keep the file open so a replacement cannot reuse its inode.
     identity: std::fs::File,
-    view: store::ConsoleView,
+    view: store::ActivityView,
 }
 
 impl StatusMessages {
-    pub(crate) fn for_store(self, bus: &store::Bus) -> Option<store::ConsoleView> {
+    pub(crate) fn for_store(self, bus: &store::Bus) -> Option<store::ActivityView> {
         if self.tree != bus.instance {
             return None;
         }
@@ -4587,7 +4587,7 @@ pub(crate) fn status_with_messages(
                 .flatten();
             let plain;
             let open = if let Some(identity) = identity {
-                let view = store::wait_console(&bus, deadline, || read.active())?;
+                let view = store::wait_activity(&bus, deadline, || read.active())?;
                 &messages
                     .insert(StatusMessages {
                         tree: bus.instance.clone(),

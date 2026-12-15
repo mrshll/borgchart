@@ -96,6 +96,28 @@ pub fn caller(external: Option<&str>) -> Result<Caller, Failure> {
     caller_from(external, |k| std::env::var(k).ok())
 }
 
+/// An explicit outside name can select an actor even in a plugin process.
+/// Check the launch context independently for owner-only operations.
+pub(crate) fn require_outside_owner(external: Option<&str>) -> Result<(), Failure> {
+    if [ENV_INSTANCE]
+        .into_iter()
+        .chain(MEMBER_ONLY_ENV)
+        .any(|key| std::env::var_os(key).is_some_and(|value| !value.is_empty()))
+    {
+        return Err(Failure::new(
+            Code::Refused,
+            "run brg msg resolve --team ROOT from outside any team",
+        ));
+    }
+    match caller(external)? {
+        Caller::External { name } if name == OWNER => Ok(()),
+        _ => Err(Failure::new(
+            Code::Refused,
+            "only external:owner can resolve owner requests",
+        )),
+    }
+}
+
 pub fn caller_from(
     external: Option<&str>,
     get: impl Fn(&str) -> Option<String>,

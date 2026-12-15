@@ -3,22 +3,23 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use crate::address::{self, Instance};
-use crate::runtime;
+use crate::bus::{outcome::Code, store};
+use crate::runtime::{self, StatusMessages};
 use crate::tmux::StatusRead;
 
-use super::{Activity, Needs, Section};
+use super::{Activity, Section};
 use crate::tui::REFRESH;
 use crate::tui::refresh_progress::{Outcome, Progress};
 
-pub(super) const COMPLETION_POLL: Duration = Duration::from_millis(40);
+const COMPLETION_POLL: Duration = Duration::from_millis(40);
 
 #[derive(Default)]
 pub(in crate::tui) struct Local {
     pub(super) sections: Vec<Section>,
-    pub(super) needs: Needs,
+    pub(super) unavailable: Vec<String>,
     pub(super) activity: Activity,
     pub(super) empty_note: Option<String>,
     tree_partial: bool,
@@ -28,7 +29,7 @@ pub(in crate::tui) struct Local {
 
 impl Local {
     pub(super) fn outcome(&self) -> Outcome {
-        if self.tree_partial || !self.needs.unavailable.is_empty() {
+        if self.tree_partial || !self.unavailable.is_empty() {
             Outcome::Partial
         } else {
             Outcome::Complete
@@ -41,7 +42,7 @@ impl Local {
         read.check()?;
         let instances = address::every()?;
         let empty_note = (one.is_none() && instances.is_empty()).then(address::known);
-        let mut needs = Needs::default();
+        let mut unavailable = Vec::new();
         let mut activity = Activity::default();
         let mut sections = Vec::new();
         let mut tree_partial = false;
@@ -55,15 +56,15 @@ impl Local {
             });
             let section = Section::from_status(inst, rows, false);
             read.check()?;
-            needs.read_inbox(&section.inst, messages, &mut activity, read);
+            if !read_activity(&section.inst, messages, &mut activity, read) {
+                unavailable.push(section.inst.id.clone());
+            }
             sections.push(section);
         }
-        needs.add_blocks(&sections, SystemTime::now());
-        needs.sort_local();
         activity.name_members(&sections);
         read.check()?;
         if let Some(inst) = one {
-            // Needs and Activity always cover all trees, even for a named child.
+            // Activity covers all trees, even for a named child.
             let section = if let Some(index) = sections.iter().position(|s| s.inst.id == inst.id) {
                 sections.swap_remove(index)
             } else {
@@ -83,7 +84,7 @@ impl Local {
         read.check()?;
         Ok(Self {
             sections,
-            needs,
+            unavailable,
             activity,
             empty_note,
             tree_partial,
@@ -91,6 +92,32 @@ impl Local {
             elapsed: started.elapsed(),
         })
     }
+}
+
+/// Reuse the status snapshot unless the store was replaced during the pane reads.
+fn read_activity(
+    inst: &Instance,
+    observed: Option<StatusMessages>,
+    activity: &mut Activity,
+    read: &StatusRead<'_>,
+) -> bool {
+    let bus = match store::open(&inst.state) {
+        Ok(bus) => bus,
+        Err(e) => return e.code == Code::NotConfigured,
+    };
+    let view = observed
+        .and_then(|messages| messages.for_store(&bus))
+        .map_or_else(
+            || store::wait_activity(&bus, Instant::now(), || read.active()),
+            Ok,
+        );
+    let Ok(view) = view else {
+        return false;
+    };
+    for record in &view.activity {
+        activity.record(&inst.id, record);
+    }
+    view.complete
 }
 
 struct Pending {

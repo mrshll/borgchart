@@ -1,42 +1,14 @@
-//! A bounded read of open owner work and recent traffic.
+//! Find owner resolutions and validate their referenced records.
 
 use std::collections::BTreeMap;
 
 use super::read::{Located, OpenView, Points};
-use super::settle::same_recipient_originals;
+use super::settle::settled_reply_has_open_original;
 use super::{Bus, Draft, Failure, Record, StorePaths, check_read, parse_record_id, time};
 
-pub(crate) const ACTIVITY_LIMIT: usize = 64;
-pub(crate) const TO_OWNER: &str = "external:owner";
+const TO_OWNER: &str = "external:owner";
 
-pub(crate) struct ConsoleView {
-    pub(crate) open: OpenView,
-    pub(crate) activity: Vec<Record>,
-    pub(crate) resolutions: Vec<u64>,
-    pub(crate) complete: bool,
-}
-
-impl ConsoleView {
-    /// Caller holds the publication lock. The open set and point reads share
-    /// one head, and a reference outside the activity window stays out of it.
-    pub(super) fn read(
-        bus: &Bus,
-        open: OpenView,
-        active: impl Fn() -> bool,
-    ) -> Result<Self, Failure> {
-        let mut records = ConsoleRecords::new(&bus.paths, &open, active);
-        let resolutions = records.owner_resolutions(bus)?.unwrap_or_default();
-        let activity = records.activity()?;
-        Ok(Self {
-            complete: records.complete,
-            activity,
-            resolutions,
-            open,
-        })
-    }
-}
-
-pub(super) struct ConsoleRecords<'a, Active> {
+pub(super) struct OwnerRecords<'a, Active> {
     reader: Points<'a>,
     open: &'a OpenView,
     points: BTreeMap<u64, Option<Located>>,
@@ -44,7 +16,7 @@ pub(super) struct ConsoleRecords<'a, Active> {
     active: Active,
 }
 
-impl<'a, Active: Fn() -> bool> ConsoleRecords<'a, Active> {
+impl<'a, Active: Fn() -> bool> OwnerRecords<'a, Active> {
     pub(super) fn new(paths: &'a StorePaths, open: &'a OpenView, active: Active) -> Self {
         Self {
             reader: Points::new(paths),
@@ -61,38 +33,6 @@ impl<'a, Active: Fn() -> bool> ConsoleRecords<'a, Active> {
         }
         let ids = self.resolutions(|author| root_author(bus, author))?;
         Ok(self.complete.then_some(ids))
-    }
-
-    fn activity(&mut self) -> Result<Vec<Record>, Failure> {
-        let first = self
-            .open
-            .head
-            .saturating_sub(ACTIVITY_LIMIT as u64 - 1)
-            .max(1);
-        let mut activity = Vec::new();
-        for seq in (first..=self.open.head).rev() {
-            check_read((self.active)())?;
-            if let Some(record) = self.get(seq) {
-                activity.push(record.clone());
-            } else if !self.points.contains_key(&seq)
-                && let Ok(Some((record, settled))) =
-                    self.reader.record(seq, || check_read((self.active)()))
-            {
-                // An observed settled reply with an open original is damage
-                // to the open work, even when found while reading Activity.
-                self.complete &= !self.settled_reply_has_open_original(&record, settled);
-                activity.push(record);
-            }
-        }
-        Ok(activity)
-    }
-
-    fn settled_reply_has_open_original(&self, record: &Record, settled: bool) -> bool {
-        settled
-            && record.ack_required
-            && same_recipient_originals(record, &self.open.records)
-                .next()
-                .is_some()
     }
 
     fn load_reference(&mut self, seq: u64) -> Result<(), Failure> {
@@ -112,7 +52,8 @@ impl<'a, Active: Fn() -> bool> ConsoleRecords<'a, Active> {
                         None
                     }
                 };
-                self.complete &= !self.settled_reply_has_open_original(&record, settled);
+                self.complete &=
+                    !settled_reply_has_open_original(&record, settled, &self.open.records);
                 Some(Located { record, ack })
             }
             Ok(None) | Err(_) => {
@@ -243,7 +184,7 @@ mod tests {
         let mut open = OpenView::default();
         open.records
             .extend(open_records.into_iter().map(|record| (record.seq, record)));
-        ConsoleRecords::new(
+        OwnerRecords::new(
             &StorePaths::from_root(std::path::Path::new("/example/messages")),
             &open,
             || true,

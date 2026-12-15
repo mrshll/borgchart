@@ -35,7 +35,7 @@ Only explicit keys are stored. At every start or resume, the team's choices for 
 | `brg destroy <team>` | Stop a whole tree and forget it, so `brg create` starts it fresh. It takes a root team only; a child team is refused, and so is any caller inside a member. It first prints that the tree's notes and messages will be deleted, then stops the tree, then deletes every registration in it and the root's state folder (all child teams' state, the notes and the tree's messages), and removes the clean git worktrees brg added for its members and child teams, by `cleanup`'s rules. The root's own checkout is never touched. Open, unacked or undelivered messages and kept child teams never refuse it, and there is no prompt. If brg can't confirm that every member stopped, nothing is deleted. Working folders, checkouts and other worktrees are left as they are. It ends with the `brg create` command that starts the tree again under a new ID. If some folders couldn't be checked or removed, the tree is still forgotten, but destroy says which and exits 1 |
 | `brg cleanup [<team>]` | Remove what brg left behind for deleted members and child teams, found from its records only. Removed: the git worktree brg added for each one, when no registered team, kept member or child team works at or inside it; and their leftover state from an interrupted `delete`. The worktree is removed with `git worktree remove`, never forced, when it is clean: no other repository or worktree inside it (ignored folders included); nothing modified, staged, untracked (ignored files aside) or marked skip-worktree or assume-unchanged; and no commit from its HEAD, HEAD reflog or `refs/worktree/` refs that no remote-tracking ref reaches. Each git command has 60 seconds. Left and listed: a worktree with work in it. A worktree git can't check is left, and the run exits 1. Only a person may omit the team. A member must name its own team or a team in its subtree. Without a team, it also removes state folders named for team IDs brg issued that are no longer registered. When a member names its own team, cleanup removes only that team's direct leftovers. When a member names a team in its subtree or a person names any team, cleanup includes that team's child teams recursively. Work folders, kept members' and child teams' worktrees, other worktrees and messages are never touched. Exits 1 if anything couldn't be checked or removed |
 | `brg templates [--json]` | The templates in the search paths, each with its teams (running or stopped), then teams of templates elsewhere. Child teams remain listed as registered teams with their full nested IDs and working folders |
-| `brg status [<team>] [--json \| -w \| -i]` | Show a team tree, or, bare, every top-level team with its child teams nested once beneath their parent members. Each child team shows its template and how many of its own members run, with those members beneath it. A header names the team, its template folder and its working folder; on a terminal (and in `-i`, and in the tree `create`, `up` and `start` print) it names the team and its working folder, with the home folder as `~`. Members show vendor, model, state, positive unacked count and details, with `run: <schedule>` for scheduled run members. On a terminal (and in `-i`) the vendor is its one-cell mark, `§` for Claude and `Λ` for Codex, as in `§ opus high`, and a member with no declared model shows the mark alone; piped text keeps `claude opus high`. A member at folder trust is `blocked (folder trust)`. A Claude member at the "Adding a new directory" prompt is `blocked (new folder)`. Both interactive Trees show the full observation age in the state cell when it fits and offer Enter to attach. Plain status and watch keep the `brg attach` command. An agent or team role with no member or child team shows `not created (start: false)` or `not created (start: true)` for `max: 1`, or `on demand (none created)` for `max > 1`. On a terminal (and in `-i`) these rows of `start: false` roles are left out, unless they have choices or a shown row hangs beneath one; piped text and `--json` keep them. A name in italics is a role with no member yet. The last column lists each member’s plugin processes by name in brackets, followed by warnings and other details. A stopped process shows its state in quiet ink, as in `[github, timer: stopped]`. An exit, error or stale report appears beside the name in the alert colour. Processes without a delivery member appear on their team’s first root member by ID, or on their own row when there is no root member. `--json` gives the same tree order; every row's `team` is its full team path. Rows carry `kind` (`member`, `role`, `team` or `plugin`), `name`, `template`, `restricted_access` (a boolean; false on rows without an agent), and applicable `member`, `role`, `parent`, `run` (a scheduled run member's schedule), `start_id`, `liveness`, `unacked`, `worktree` (for a member or child team of a `worktree: true` role), `activity` (for any live member, idle ones included), and `remote_control_url` (when a running Claude session has a known Remote Control address; its name links there on a terminal, outside the watch screen). `vendor`, `model` (name only) and `effort` are separate resolved fields on member and agent-role rows; missing model or effort is null. Rows with choices also carry `overrides`, merging only the explicit team and member keys. Empty roles with choices show their resolved vendor, model and effort in text too. Readable child team rows carry their own team path and a numeric `running` count, excluding deeper child teams. An unreadable child team keeps its row with `state: unreadable`, its error in `detail` and no running count. Parents within a team are local member IDs; a child team's parent is a full member address, and its root members point to the child team's path. `start_id` is retained after stop and changes on restart. Unacked counts for the whole tree come from one store snapshot, including zero for readable counts. An unreadable store omits counts and adds a check note; a busy store asks for a retry. On a terminal, columns are name/tree, state, vendor/model or template, then details. Terminal status, watch and the in-team interactive tree show a `borgchart` summary band above the tree. It puts rows needing you first, followed by working and idle members and unacked messages. Piped text retains its original column order and has no band; piped `-w` keeps its summary under the tree. Painted output uses teal for working members and their summary count, a padded filled red label for attention states and the need-you count, and a gold `◆` for running nested teams. State words and marks carry the meaning as well as colour. On a terminal, `NO_COLOR` keeps the terminal layout and state marks, unpainted; it suppresses filled labels and motion. `-w` refreshes member data every `--interval` seconds. On a painted terminal it opens an alternate screen with `tree` and `messages` tabs: Tab switches, and `q`, Esc or Ctrl-C quits and restores the terminal. The tree uses the same renderer as `-i`, without selection and with the blocked member's attach command under its name. Both live trees fold unmarked rows by default. These include stopped or never-started members, stopped child teams and their descendants, and empty roles that the terminal normally shows. Members with plugin alerts, standalone plugin rows and rows with a state mark stay visible with their ancestors, including alerts (such as exited members), stopping, and unknown or unreadable rows. A `▸` line counts folded children of a common parent by kind. In watch and either interactive Tree, press `a` to show all rows, including empty roles the terminal normally leaves out, and `a` again to fold. The choice lasts for the session. The messages tab shows members and outside parties as nodes, parent routes and outside-message routes as edges, and new messages as directed comets making three slow passes. The newest message’s route stays lit with its ID, including when opening a store whose newest message is already acknowledged. Faint rounded boxes group child teams and their descendants; a child team whose box would enclose another team's node or an outside party has no box. Waiting recipients show `[n]`; the waiting line lists message IDs and the oldest age. An acknowledgement flashes `✓`, and two event lines show sends, acknowledgements with latency, and delivery without acknowledgement. Message bodies and their lengths are never shown. Below 120 columns labels are shortened; hidden labels are counted with a prompt to widen the terminal. A bare watch opens the first tree on the messages tab; j/k or the arrow keys cycle through trees on the messages tab when more than one tree exists, keeping the selected team across refreshes. Its header identifies the tree. Painted watch leaves no final frame in scrollback. Piped and `NO_COLOR` watch keep the plain refreshing output and UTC refresh time, with no tabs. In `-w` and `-i`, working rows share a braille spinner that advances every 500 ms; it stops when none are working. Inside a team, `-i` shows the same tree and summary in a rounded grey border with a bold title. Press j/k or the arrow keys to move, Enter to expand a fold or attach, r to refresh, and q or Esc to quit. Detach with the tmux prefix, then d. Both interactive screens have one footer line for available actions and feedback. Outside a team, `-i` opens Tree with live [Activity](#owner-console-activity) below it. Tab and Shift-Tab switch between Tree and [Needs you](bus.md#damage-and-status). Both views show the Needs you count separately from member alerts. See [owner console keys](#owner-console-keys). Bare screens pick up teams created or deleted at the next refresh. Enter attaches to the selected member in its own team; child team and role rows do not attach |
+| `brg status [<team>] [--json \| -w \| -i]` | Show a team tree, or, bare, every top-level team with its child teams nested once beneath their parent members. Each child team shows its template and how many of its own members run, with those members beneath it. A header names the team, its template folder and its working folder; on a terminal (and in `-i`, and in the tree `create`, `up` and `start` print) it names the team and its working folder, with the home folder as `~`. Members show vendor, model, state, positive unacked count and details, with `run: <schedule>` for scheduled run members. On a terminal (and in `-i`) the vendor is its one-cell mark, `§` for Claude and `Λ` for Codex, as in `§ opus high`, and a member with no declared model shows the mark alone; piped text keeps `claude opus high`. A member at folder trust is `blocked (folder trust)`. A Claude member at the "Adding a new directory" prompt is `blocked (new folder)`. Both interactive Trees show the full observation age in the state cell when it fits and offer Enter to attach. Plain status and watch keep the `brg attach` command. An agent or team role with no member or child team shows `not created (start: false)` or `not created (start: true)` for `max: 1`, or `on demand (none created)` for `max > 1`. On a terminal (and in `-i`) these rows of `start: false` roles are left out, unless they have choices or a shown row hangs beneath one; piped text and `--json` keep them. A name in italics is a role with no member yet. The last column lists each member’s plugin processes by name in brackets, followed by warnings and other details. A stopped process shows its state in quiet ink, as in `[github, timer: stopped]`. An exit, error or stale report appears beside the name in the alert colour. Processes without a delivery member appear on their team’s first root member by ID, or on their own row when there is no root member. `--json` gives the same tree order; every row's `team` is its full team path. Rows carry `kind` (`member`, `role`, `team` or `plugin`), `name`, `template`, `restricted_access` (a boolean; false on rows without an agent), and applicable `member`, `role`, `parent`, `run` (a scheduled run member's schedule), `start_id`, `liveness`, `unacked`, `worktree` (for a member or child team of a `worktree: true` role), `activity` (for any live member, idle ones included), and `remote_control_url` (when a running Claude session has a known Remote Control address; its name links there on a terminal, outside the watch screen). `vendor`, `model` (name only) and `effort` are separate resolved fields on member and agent-role rows; missing model or effort is null. Rows with choices also carry `overrides`, merging only the explicit team and member keys. Empty roles with choices show their resolved vendor, model and effort in text too. Readable child team rows carry their own team path and a numeric `running` count, excluding deeper child teams. An unreadable child team keeps its row with `state: unreadable`, its error in `detail` and no running count. Parents within a team are local member IDs; a child team's parent is a full member address, and its root members point to the child team's path. `start_id` is retained after stop and changes on restart. Unacked counts for the whole tree come from one store snapshot, including zero for readable counts. An unreadable store omits counts and adds a check note; a busy store asks for a retry. On a terminal, columns are name/tree, state, vendor/model or template, then details. Terminal status, watch and the in-team interactive tree show a `borgchart` summary band above the tree. It puts rows needing you first, followed by working and idle members and unacked messages. Piped text retains its original column order and has no band; piped `-w` keeps its summary under the tree. Painted output uses teal for working members and their summary count, a padded filled red label for attention states and the need-you count, and a gold `◆` for running nested teams. State words and marks carry the meaning as well as colour. On a terminal, `NO_COLOR` keeps the terminal layout and state marks, unpainted; it suppresses filled labels and motion. `-w` refreshes member data every `--interval` seconds. On a painted terminal it opens an alternate screen with `tree` and `messages` tabs: Tab switches, and `q`, Esc or Ctrl-C quits and restores the terminal. The tree uses the same renderer as `-i`, without selection and with the blocked member's attach command under its name. Both live trees fold unmarked rows by default. These include stopped or never-started members, stopped child teams and their descendants, and empty roles that the terminal normally shows. Members with plugin alerts, standalone plugin rows and rows with a state mark stay visible with their ancestors, including alerts (such as exited members), stopping, and unknown or unreadable rows. A `▸` line counts folded children of a common parent by kind. In watch and either interactive Tree, press `a` to show all rows, including empty roles the terminal normally leaves out, and `a` again to fold. The choice lasts for the session. The messages tab shows members and outside parties as nodes, parent routes and outside-message routes as edges, and new messages as directed comets making three slow passes. The newest message’s route stays lit with its ID, including when opening a store whose newest message is already acknowledged. Faint rounded boxes group child teams and their descendants; a child team whose box would enclose another team's node or an outside party has no box. Waiting recipients show `[n]`; the waiting line lists message IDs and the oldest age. An acknowledgement flashes `✓`, and two event lines show sends, acknowledgements with latency, and delivery without acknowledgement. Message bodies and their lengths are never shown. Below 120 columns labels are shortened; hidden labels are counted with a prompt to widen the terminal. A bare watch opens the first tree on the messages tab; j/k or the arrow keys cycle through trees on the messages tab when more than one tree exists, keeping the selected team across refreshes. Its header identifies the tree. Painted watch leaves no final frame in scrollback. Piped and `NO_COLOR` watch keep the plain refreshing output and UTC refresh time, with no tabs. In `-w` and `-i`, working rows share a braille spinner that advances every 500 ms; it stops when none are working. Inside a team, `-i` shows the same tree and summary in a rounded grey border with a bold title. Press j/k or the arrow keys to move, Enter to expand a fold or attach, r to refresh, and q or Esc to quit. Detach with the tmux prefix, then d. Both interactive screens have one footer line for available actions and feedback. Outside a team, `-i` shows Tree with live [Activity](#owner-console-activity) below it. See [owner console keys](#owner-console-keys). Bare screens pick up teams created or deleted at the next refresh. Enter attaches to the selected member in its own team; child team and role rows do not attach |
 | `brg secret add <tree> <NAME>` | From the owner shell, register or replace a plugin secret for the root team. Pipe the value from a secret manager. For a running team, use `brg up <tree>` to apply it |
 | `brg secret list <tree> [--json]` | List registered names and missing names from the tree's current recorded templates. For each missing secret, show the registered name, team, plugin, env variable and the command to register it. JSON contains `registered` and `missing` arrays. Each missing entry gives its `team`, `plugin`, registered `name` and `env` variable |
 | `brg secret rm <tree> <NAME>` | From the owner shell, remove a registered value. Running plugins keep their current values until restarted |
@@ -46,6 +46,7 @@ Only explicit keys are stored. At every start or resume, the team's choices for 
 | `brg msg wait [--external NAME] [--timeout SECONDS] [--full] [--json]` | Checks open messages and the numbering tail. New unacked messages return at once. Existing messages return after 60 seconds if still unacked. Errors also wait at least 60 seconds; fenced/help/signals are exempt. Timeout 60–86400 seconds, default 86400, exits 9. A stopped/exited/replaced member exits 8 (`fenced`); stop waiting. Store lock attempts respect the deadline |
 | `brg msg read ID [--json]` | Show one message in full, including an acknowledged one |
 | `brg msg ack ID… [--external NAME] [--json]` | Acknowledge messages addressed to you. Acking twice is a no-op. A write failure after an earlier commit or an ack with uncertain durability exits 1 and reports where the batch stopped and what remains. See [acknowledgement results](bus.md#commands) |
+| `brg msg resolve --team ROOT [--external owner] [--json]` | From outside any team, acknowledge owner requests closed by a reply from their own root lead. Use the exact root ID. See [owner resolution](bus.md#resolving-owner-requests) |
 | `brg msg integrity-check [--json]` | Audit the whole store, including settled history, for gaps, unreadable files and stray temporaries. Every start in the root team, including adding or starting one member, also audits the whole store. The audit is read-only. With [automatic packing](bus.md#automatic-packing) enabled, a command can pack an eligible range after output |
 | `brg msg pack --team ROOT [--dry-run]` | From outside any team, pack full ranges of 1,000 settled messages and finish interrupted cleanup. Use the exact root ID. Preview eligibility and cleanup with `--dry-run` without writing. See [message commands](bus.md#commands) |
 
@@ -62,140 +63,32 @@ brg create <root>/dev --repo gadgets --branch fix-rounding
 
 ## Owner console keys
 
-Needs you and Tree use vim-style navigation. Press j/k or the arrow keys to
-move one item or row and g/G to go to the first or last. Page Up and Page
-Down move by a page with overlap when space permits. Ctrl-u and Ctrl-d move
-by half a page. In Needs you, headings and the blank line between visible item
-sections take up space in the list pane. Movement always selects a whole item.
-The selected item's details appear to the right at 120 columns or more and
-below the list at narrower widths. The rule below the list shows the range
-when some items are off screen.
-Press J and K to scroll long details down and up one line.
-Press R on a message to compose a reply. The original replaces the list and
-the draft replaces the detail. Use Page Up and Page Down to page through the
-original with one line of overlap when space permits. Enter sends a nonblank
-reply and Esc cancels it.
-In Tree, press a to show all rows and a again to fold quiet rows. Enter
-expands a fold or attaches to a member. Detach with the tmux prefix, then d.
+Press j/k or the arrow keys to move one row and g/G to go to the first or
+last. Page Up and Page Down move by a page with overlap when space permits.
+Ctrl-u and Ctrl-d move by half a page. Press a to show all rows and a again
+to fold quiet rows. Enter expands a fold or attaches to a member. Detach with
+the tmux prefix, then d.
+
 When the Tree exceeds its pane, the Activity rule shows the selected row's
 position among the current selectable rows, including headers and folds.
 For a member it also shows the team path and member name. On narrow screens
 the team path is shortened in the middle. If the full member name with
 `…/` cannot fit beside the Activity title and row position, only the row
 position is shown.
-Press r in Tree or Needs you to reread local status. Keys stay active during
-the read. Repeated presses during a read queue one more pass. After four
-seconds without fresh local data, a marked line under the header shows its age
-until a new pass lands. GitHub keeps its own refresh interval. Tab and
-Shift-Tab switch views. The footer names the other view and shows the
-actions available for the selection as space allows. Action feedback
-occupies the footer until the next key.
-Esc returns from Tree to the selected need and clears feedback. Esc in
-the Needs you list selects the first need.
-Press q to quit from the top level or Ctrl-C to quit from any view.
 
-The owner header brackets the current view and shows the Needs you count in
-both views. Member alerts, working and idle members, and unacked messages
-follow as space allows. Each summary group is shown whole.
-The right side of the header shows Local and Reviews separately. Reads that
-take longer than about 180 milliseconds show as reading. A complete read shows
-its age, and a partial or failed read is marked as such. The header fits the
-view tabs, count and its qualifications, and member alerts first. On narrow
-screens, compact reading cues (`Local…` or `Reviews…`) and failure cues
-(`Local!` or `Reviews!`) can take space from other member groups. Longer cues,
-settled ages, and partial labels use spare space. A cue can be omitted when
-space runs out.
-The Needs you count covers known actionable items. It is
-qualified with `reviews unknown` until the first review search finishes,
-`reviews partial` when reviews may be missing, and `inbox partial` when an
-inbox could not be read. The warning line names the affected trees when space
-allows.
-Narrow views shorten combined warnings and may show just `unknown` or
-`partial`. A partial or failed local read adds a question mark after the count,
-as in `0?`, even while a new read is underway. The same mark indicates an
-incomplete count when a review or inbox warning cannot fit. If the whole count
-and its question mark cannot fit, the number is hidden.
-An empty list says “No items found” when a source is stale, partial, has
-failed, or is awaiting its first result. “Nothing needs you” means the
-latest results are fresh and complete.
+Press r to reread local status. Keys stay active during the read. Repeated
+presses during a read queue one more pass. After four seconds without fresh
+local data, a marked line under the header shows its age until a new pass
+lands. The footer shows the actions available for the selection as space
+allows. Action feedback occupies the footer until the next key. Press q,
+Esc or Ctrl-C to quit.
 
-## Owner console reviews
-
-Needs you includes open, non-draft pull requests directly requesting the
-caller's review, with passing checks or no checks on the current head.
-A message shares one item with a review in the sending tree when it names
-only one pull request and includes the review's exact URL. Links with extra
-paths, queries or fragments count as references to their pull request.
-If several messages match, the review goes with the newest one. A paired
-item keeps the message's age and counts once in the Needs you total.
-Standalone reviews appear under Reviews and take their age from the latest
-review request.
-The alerts count tracks member alerts separately.
-
-The console uses `gh` from the caller's PATH and its current login on
-`github.com` or the host specified by `GH_HOST`. It loads reviews in the
-background on entry and at most once a minute while open. Each search examines
-up to 20 matches, 50 current reviewers, the latest 50 request or removal
-events, and 50 check results per PR. Only rows with complete evidence of
-eligibility appear. If the search or any of those pages are truncated,
-the Reviews heading shows a notice that reviews may be missing. A transient
-read failure clears review rows until the next successful read. A pending
-merge keeps its review visible until the operation settles. If `gh` is
-missing or signed out, the heading shows how to restore reviews. The heading
-with its notice stays visible when review rows are off screen, paired or unavailable.
-That standalone heading has no item count.
-Reopen the console after installing or signing in to `gh`.
-
-In Needs you, the selected review's details show its description and check
-state. Press o to open the pull request in a browser or y to copy its link.
-A paired item's details also show the original message and sender. Press
-R to reply to that message or e to mark it done. When a review goes away,
-its message stays in Needs you until it is acknowledged.
-Press m to see the repository, number, title, full head SHA, checks and
-merge method in a popover. Once these fields fit on the screen, unmodified y
-closes the popover and rechecks the pull request before submitting a merge
-for that exact head. The review shows “Merging…” while the console stays
-usable. One merge can run at a time. Press n, Esc or q to cancel the
-confirmation. Use GitHub to merge pull requests that require a merge
-queue. The merge method defaults to a merge commit and can
-be set with [`review_merge_method`](format.md#configyaml).
-
-GitHub's asynchronous merge API can merge other open pull requests lower
-in a stack. The console checks the complete stack before submitting and
-asks you to merge open pull requests below the confirmed one first. The
-API guards the confirmed head SHA. Stack membership can still change
-between verification and execution.
-
-GitHub commands run without prompts. Verification and each result read have
-eight seconds. Submission has a separate twenty-second deadline.
-After GitHub accepts the request, the console checks its result after one
-second, then two seconds, then every five seconds while it stays pending.
-It stops after three consecutive read failures. A pending request that
-already exists is followed only when it matches the confirmed head,
-method and direct-merge settings.
-Reads and merges capture up to 2 MiB of stdout and 16 KiB of stderr.
-The browser action waits up to eight seconds for its launcher. The merge
-result appears above the footer and stays visible while you navigate or type
-a reply. Press Esc outside a reply to dismiss it, or open another merge
-confirmation.
-
-A refusal or failure from GitHub shows a safe first-line reason when
-available, or guidance to check the pull request. An authentication error
-prompts you to sign in to gh. A personal access token permission error
-prompts you to check the token's permissions for the pull request.
-If GitHub says the PR was already merged or queued, or the result is
-uncertain, the console reads the exact pull request again with its own
-eight-second deadline. It reports whether GitHub shows the PR as merged,
-still open or closed without a merge, and notes a changed head on a
-merged PR. A still-open PR could be queued or processing. Check the pull
-request on GitHub if the outcome remains unknown. Each confirmation
-submits at most one merge.
-
-Quitting during a confirmed merge leaves the interactive screen and names
-the PR and wait limit. The console lets verification and submission finish
-and stops polling for the result. It discards queued terminal input,
-including Ctrl-C, before restoring normal input and printing the result.
-If the merge may still be processing, it names the PR to check on GitHub.
+The header shows member alerts, working and idle members, and unacked
+messages as space allows. Each summary group is shown whole. The right
+side shows reads that take longer than about 180 milliseconds, the age
+of a complete read, and partial or failed reads. Compact progress cues can
+take space from member groups after alerts. The warning line names trees
+with unavailable Activity data when space allows.
 
 ## Owner console Activity
 

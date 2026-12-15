@@ -57,6 +57,16 @@ pub(super) fn same_recipient_originals<'a>(
         .filter(|seq| records.get(seq).is_some_and(|r| r.to == reply.to))
 }
 
+/// A reply cannot move to settled history while an original to the same
+/// recipient still occupies the open set.
+pub(super) fn settled_reply_has_open_original(
+    record: &Record,
+    settled: bool,
+    open: &BTreeMap<u64, Record>,
+) -> bool {
+    settled && record.ack_required && same_recipient_originals(record, open).next().is_some()
+}
+
 pub(super) fn settle(paths: &StorePaths, view: &OpenView, sweep_deleted: bool) -> io::Result<()> {
     move_ready(paths, view, &ready(paths, view, sweep_deleted))
 }

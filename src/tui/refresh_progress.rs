@@ -1,4 +1,4 @@
-//! Visible timing for the owner console's independent reads.
+//! Visible timing for the owner console's local reads.
 
 use std::time::{Duration, Instant};
 
@@ -38,10 +38,6 @@ impl Progress {
 
     pub(super) fn cancel(&mut self) {
         self.started = None;
-    }
-
-    pub(super) fn incomplete(&self) -> bool {
-        matches!(self.settled, Some((_, Outcome::Partial | Outcome::Failed)))
     }
 
     pub(super) fn status(&self, now: Instant) -> Status {
@@ -130,7 +126,6 @@ mod tests {
             read.start(later);
             read.finish(later + SHOW_AFTER, outcome);
             assert_eq!(read.status(later + SHOW_AFTER), expected);
-            assert!(read.incomplete());
             read.start(later + SHOW_AFTER);
             assert_eq!(read.status(later + SHOW_AFTER), expected);
             read.cancel();
@@ -140,6 +135,5 @@ mod tests {
         let recovered = later + SHOW_AFTER * 3;
         read.finish(recovered, Outcome::Complete);
         assert_eq!(read.status(recovered), Status::Complete(0));
-        assert!(!read.incomplete());
     }
 }

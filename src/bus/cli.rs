@@ -79,6 +79,20 @@ pub enum MsgCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Acknowledge owner requests closed by replies from their own authors.
+    ///
+    /// Run outside any team with --team ROOT and the exact root team ID.
+    /// A root lead closes its request by replying to it with --reply-to.
+    /// Acknowledges each original before its reply. If a batch stops or
+    /// durability is uncertain, inspect the reported record and list again.
+    Resolve {
+        /// Outside recipient, which must be owner (the default).
+        #[arg(long)]
+        external: Option<String>,
+        /// Print newly acknowledged IDs or the batch's failure as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Wait for new messages, with a minimum delay for messages already present.
     #[command(after_long_help = super::help::wait())]
     Wait {
@@ -304,49 +318,71 @@ pub fn msg(instance: Option<&str>, command: MsgCommand, started: Instant) -> Exi
                 let caller = context::caller(external.as_deref())?;
                 let bus = open_bus(instance)?;
                 let results = store::ack(&bus, &caller, &ids)?;
-                let mut text: String = results
-                    .outcomes
-                    .iter()
-                    .map(|(id, o)| format!("{id}: {}\n", o.as_str()))
-                    .collect();
-                let mut data = json!({"acked": results.outcomes.iter().map(|(id, o)| json!({"id": id, "outcome": o.as_str()})).collect::<Vec<_>>()});
-                if let Some(warning) = results.warning {
-                    text.push_str(&format!("warning: {warning}\n"));
-                    data["warning"] = warning.into();
-                }
-                let uncertain = results
-                    .outcomes
-                    .last()
-                    .filter(|(_, outcome)| *outcome == store::AckOutcome::Uncertain);
-                let (code, outcome, attempted) = if let Some((id, message)) = results.incomplete {
-                    text.push_str(&format!("error: {message}\n"));
-                    data["id"] = id.into();
-                    data["message"] = message.into();
-                    (Code::Error, "incomplete", Some(results.outcomes.len() + 1))
-                } else if let Some((id, _)) = uncertain {
-                    data["id"] = id.clone().into();
-                    data["store"] = bus.instance.split('/').next().expect("tree ID").into();
-                    (Code::Error, "uncertain", Some(results.outcomes.len()))
-                } else {
-                    (Code::Ok, "ok", None)
-                };
-                if let Some(attempted) = attempted {
-                    let unattempted = &ids[attempted..];
-                    if !unattempted.is_empty() {
-                        text.push_str(&format!("unattempted: {}\n", unattempted.join(", ")));
-                    }
-                    data["unattempted"] = json!(unattempted);
-                }
-                data["ok"] = (code == Code::Ok).into();
-                data["code"] = code.exit().into();
-                data["outcome"] = outcome.into();
-                Ok(Output {
-                    json: data,
-                    text,
-                    code,
-                })
+                Ok(ack_output(results, &ids, &bus.instance))
             })(),
         ),
+        MsgCommand::Resolve { external, json } => finish(
+            json,
+            (|| {
+                context::require_outside_owner(external.as_deref())?;
+                let id = instance
+                    .filter(|id| crate::names::is_valid_member_id(id))
+                    .ok_or_else(|| {
+                        Failure::new(Code::Usage, "use --team ROOT with the exact root team ID")
+                    })?;
+                let bus = open_bus(Some(id))?;
+                let (results, ids) = store::try_resolve_owner(&bus, || true)?;
+                let mut output = ack_output(results, &ids, &bus.instance);
+                if output.text.is_empty() {
+                    output.text = "No owner requests resolved\n".into();
+                }
+                Ok(output)
+            })(),
+        ),
+    }
+}
+
+fn ack_output(results: store::AckResult, ids: &[String], instance: &str) -> Output {
+    let mut text: String = results
+        .outcomes
+        .iter()
+        .map(|(id, o)| format!("{id}: {}\n", o.as_str()))
+        .collect();
+    let mut data = json!({"acked": results.outcomes.iter().map(|(id, o)| json!({"id": id, "outcome": o.as_str()})).collect::<Vec<_>>()});
+    if let Some(warning) = results.warning {
+        text.push_str(&format!("warning: {warning}\n"));
+        data["warning"] = warning.into();
+    }
+    let uncertain = results
+        .outcomes
+        .last()
+        .filter(|(_, outcome)| *outcome == store::AckOutcome::Uncertain);
+    let (code, outcome, attempted) = if let Some((id, message)) = results.incomplete {
+        text.push_str(&format!("error: {message}\n"));
+        data["id"] = id.into();
+        data["message"] = message.into();
+        (Code::Error, "incomplete", Some(results.outcomes.len() + 1))
+    } else if let Some((id, _)) = uncertain {
+        data["id"] = id.clone().into();
+        data["store"] = instance.split('/').next().expect("tree ID").into();
+        (Code::Error, "uncertain", Some(results.outcomes.len()))
+    } else {
+        (Code::Ok, "ok", None)
+    };
+    if let Some(attempted) = attempted {
+        let unattempted = &ids[attempted..];
+        if !unattempted.is_empty() {
+            text.push_str(&format!("unattempted: {}\n", unattempted.join(", ")));
+        }
+        data["unattempted"] = json!(unattempted);
+    }
+    data["ok"] = (code == Code::Ok).into();
+    data["code"] = code.exit().into();
+    data["outcome"] = outcome.into();
+    Output {
+        json: data,
+        text,
+        code,
     }
 }
 
