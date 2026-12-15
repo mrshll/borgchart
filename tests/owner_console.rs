@@ -958,12 +958,16 @@ fn activity_warns_if_a_settled_reply_still_has_an_open_original() {
 
     let before = [&original, &reply, &traffic].map(|id| roads.record(&tree, id));
     let screen = Screen::open(env, &env.cmd(&["status", "-i"]), "120", "36");
-    let frame = screen.wait("Pier surveyed");
-    assert!(frame.contains("activity unavailable"), "{frame}");
-    assert!(
-        frame.contains("Survey the pier?") && frame.contains("Inspect the ramp?"),
-        "{frame}"
-    );
+    screen.wait_for("Activity warning and three messages", |frame| {
+        [
+            "activity unavailable",
+            "Inspect the ramp?",
+            "Pier surveyed",
+            "Survey the pier?",
+        ]
+        .into_iter()
+        .all(|part| frame.contains(part))
+    });
     screen.close();
     assert_eq!(
         [&original, &reply, &traffic].map(|id| roads.record(&tree, id)),
@@ -1178,7 +1182,7 @@ fn outside_tree_ignores_pasted_quit_and_attach_keys_even_after_detach() {
         }
         // Moving to the team row proves the console processed a key after paste.
         screen.keys(&["g"]);
-        let frame = screen.wait_for("the team row selected by a real key", |frame| {
+        screen.wait_for("team selected and footer updated", |frame| {
             assert!(!frame.is_empty(), "the console closed after paste");
             assert!(
                 env.tmux(&["list-clients"]).is_empty(),
@@ -1187,8 +1191,13 @@ fn outside_tree_ignores_pasted_quit_and_attach_keys_even_after_detach() {
             frame
                 .lines()
                 .any(|line| line.starts_with(&format!("> {tree}")))
+                && frame.lines().last().is_some_and(|row| {
+                    row.starts_with("a all")
+                        && row.contains("r refresh")
+                        && row.ends_with("q quit")
+                        && !row.contains("enter attach")
+                })
         });
-        assert!(!frame.contains("enter attach"), "{frame}");
         assert!(env.tmux(&["list-clients"]).is_empty());
     };
 
