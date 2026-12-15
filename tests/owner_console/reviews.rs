@@ -722,14 +722,107 @@ fn an_empty_console_waits_for_the_first_review_result_before_giving_the_all_clea
     let complete = screen.wait("Nothing needs you");
     screen.close();
 
-    assert!(tree.contains("Needs you 0  checking reviews"), "{tree}");
+    assert!(tree.contains("Needs you 0  reviews unknown"), "{tree}");
     assert!(
-        pending.contains("[Needs you 0]  checking reviews")
+        pending.contains("[Needs you 0]  reviews unknown")
             && pending.contains("No items found")
             && !pending.contains("Nothing needs you"),
         "{pending}"
     );
-    assert!(!complete.contains("checking reviews"), "{complete}");
+    assert!(!complete.contains("reviews unknown"), "{complete}");
+}
+
+#[test]
+fn a_held_first_review_search_stays_visible_through_local_failure_and_recovery() {
+    let roads = Roads::new();
+    let env = &roads.env;
+    let tree = roads.create("east");
+    let older = roads.send(&tree, "lead-owl", "external:owner", "Survey the pier?", &[]);
+    let newer = roads.send(&tree, "lead-owl", "external:owner", "Check the ramp?", &[]);
+    roads.set_message_time(&tree, &older, "2025-01-01T00:00:00Z");
+    roads.set_message_time(&tree, &newer, "2025-01-01T00:01:00Z");
+    let gh = Reviews::install(env);
+    gh.search(&[pull("roads/bridges", "Repair west pier", passing())]);
+    env.write("home/reviews/search-mode", "hold\n");
+
+    let local_age = regex::Regex::new(r"\bLocal [0-9]+s\b").unwrap();
+    let reviews_age = regex::Regex::new(r"\bReviews [0-9]+s\b").unwrap();
+    let local_busy = |header: &str| header.contains("Local reading") || header.contains("Local…");
+    let reviews_busy =
+        |header: &str| header.contains("Reviews reading") || header.contains("Reviews…");
+    let selected = |text: &str| {
+        needs_rows(text).any(|row| row.starts_with('>') && row.contains("Survey the pier?"))
+    };
+    let (gate, screen) = ReadGate::with_command(env, gh.command(&["status", "-i"]));
+    env.wait_for("the held first search to start", || {
+        env.path("home/reviews/search-child").exists()
+    });
+    screen.wait_for("first search revealed without a keypress", |text| {
+        text.lines()
+            .next()
+            .is_some_and(|header| header.starts_with("[Tree]") && reviews_busy(header))
+    });
+    screen.call(&["resize-window", "-x", "60", "-y", "24"]);
+    screen.show_needs();
+    let waiting = screen.wait_for(
+        "local items and the first search in the narrow list",
+        |text| {
+            needs_list_bottom(text, 60, 24).is_some()
+                && text.lines().next().is_some_and(reviews_busy)
+                && needs_rows(text)
+                    .any(|row| row.starts_with('>') && row.contains("Check the ramp?"))
+        },
+    );
+    assert!(!waiting.contains("Repair west pier"), "{waiting}");
+
+    gate.arm("manual", "list-windows");
+    screen.keys(&["r"]);
+    gate.entered("manual");
+    let both = screen.wait_for("both reads on one line", |text| {
+        text.lines()
+            .next()
+            .is_some_and(|header| local_busy(header) && reviews_busy(header))
+    });
+    assert_eq!(header_height(&waiting), header_height(&both));
+    screen.keys(&["G"]);
+    screen.wait_for("local message selected while both reads are held", selected);
+
+    gate.arm("automatic", "list-windows");
+    gate.fail("manual");
+    let failure = screen.wait_for("local failure alongside the ongoing search", |text| {
+        text.lines().next().is_some_and(|header| {
+            (header.contains("Local failed") || header.contains("Local!")) && reviews_busy(header)
+        })
+    });
+    assert!(selected(&failure), "{failure}");
+
+    gate.entered("automatic");
+    screen.wait_for("automatic local refresh", |text| {
+        text.lines()
+            .next()
+            .is_some_and(|header| local_busy(header) && reviews_busy(header))
+    });
+    // Leave room for a settled local age alongside the pending review cue.
+    screen.call(&["resize-window", "-x", "120", "-y", "36"]);
+    gate.release("automatic");
+    let recovered = screen.wait_for("local recovery while reviews remain busy", |text| {
+        text.lines().next().is_some_and(|header| {
+            local_age.is_match(header) && !local_busy(header) && reviews_busy(header)
+        })
+    });
+    assert!(selected(&recovered), "{recovered}");
+
+    env.write("home/reviews/search-release", "");
+    screen.wait_for("the first result appears and keeps the selection", |text| {
+        text.lines().next().is_some_and(|header| {
+            reviews_age.is_match(header)
+                && !reviews_busy(header)
+                && !header.contains("reviews unknown")
+        }) && needs_rows(text).any(|row| row.contains("Repair west pier"))
+            && selected(text)
+    });
+    assert_eq!(gh.calls("reads"), "search\n");
+    screen.close();
 }
 
 #[test]
@@ -926,9 +1019,18 @@ fn reviews_open_the_selected_repository_and_show_the_full_confirmation_at_both_s
     let wide = screen.wait_for("wide Needs with the selected bridges review", |text| {
         bridges_ready(text, 120, 36)
     });
-    assert_eq!(
-        wide,
-        include_str!("../fixtures/status/review-list-120x36.txt")
+    let assert_layout = |frame: &str, fixture: &str| {
+        let (header, body) = frame.split_once('\n').unwrap();
+        let (expected_header, expected_body) = fixture.split_once('\n').unwrap();
+        let stable = header
+            .split_once(" │ ")
+            .map_or(header, |(summary, _)| summary);
+        assert_eq!(stable.trim_end(), expected_header);
+        assert_eq!(body, expected_body);
+    };
+    assert_layout(
+        &wide,
+        include_str!("../fixtures/status/review-list-120x36.txt"),
     );
     screen.call(&["set-option", "-s", "set-clipboard", "on"]);
     screen.call(&["set-buffer", "clipboard sentinel"]);
@@ -1041,9 +1143,9 @@ fn reviews_open_the_selected_repository_and_show_the_full_confirmation_at_both_s
     let narrow = screen.wait_for("narrow Needs with the selected bridges review", |text| {
         bridges_ready(text, 60, 24)
     });
-    assert_eq!(
-        narrow,
-        include_str!("../fixtures/status/review-list-60x24.txt")
+    assert_layout(
+        &narrow,
+        include_str!("../fixtures/status/review-list-60x24.txt"),
     );
     open_and_yank("roads/bridges");
     screen.keys(&["Down"]);

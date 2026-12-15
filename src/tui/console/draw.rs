@@ -603,6 +603,7 @@ mod tests {
     use crate::graph::layout::tests::row;
     use crate::state::StateDir;
     use crate::tui::needs::{Blocked, Message};
+    use crate::tui::refresh_progress::Outcome;
     use crate::tui::reviews::tests::{complete_read, review};
     use crate::tui::{Section, TableState, draw_tree, fold_tests::paint};
     use crossterm::event::KeyCode;
@@ -611,6 +612,24 @@ mod tests {
     const MEMBER: &str = "crew-owl-01";
     const REPO: &str = "westbound-bridge-repair-crew-a/green-river-upper-deck-repairs";
     const LONG_TRAFFIC: &str = "The west pier survey finished before the rain. The crew packed the survey equipment, checked the ramp, and reopened the bridge to traffic.";
+
+    fn without_progress(header: &str) -> &str {
+        header
+            .split_once(" │ ")
+            .map_or(header, |(summary, _)| summary)
+            .trim_end()
+    }
+
+    fn assert_layout(frame: &str, expected: &str, width: u16, height: u16) {
+        let (header, body) = frame.trim_end().split_once('\n').unwrap();
+        let (expected_header, expected_body) = expected.trim_end().split_once('\n').unwrap();
+        assert_eq!(
+            without_progress(header),
+            expected_header,
+            "{width}×{height}"
+        );
+        assert_eq!(body, expected_body, "{width}×{height}");
+    }
 
     fn request(seq: u64, at: &str, body: &str) -> Record {
         Record {
@@ -751,11 +770,11 @@ mod tests {
                     })
                 };
                 let frame = render(&mut terminal, false);
-                assert_eq!(frame.lines().next().unwrap().trim_end(), expected);
+                assert_eq!(without_progress(frame.lines().next().unwrap()), expected);
                 terminal.backend_mut().resize((below + 1) as u16, 24);
                 expected.push_str(group);
                 let plain = render(&mut terminal, false);
-                assert_eq!(plain.lines().next().unwrap().trim_end(), expected);
+                assert_eq!(without_progress(plain.lines().next().unwrap()), expected);
                 for colour in [false, true] {
                     assert_eq!(plain, render(&mut terminal, colour));
                     let at = |label| {
@@ -835,6 +854,108 @@ mod tests {
     }
 
     #[test]
+    fn busy_reads_keep_the_tabs_count_qualifiers_and_alerts_in_place() {
+        let (mut console, mut section) = example();
+        let mut blocked = row(TEAM, "crew-ash", None);
+        blocked.state = "blocked".into();
+        section.rows.push(blocked);
+        console.needs.unavailable.push("roads-west".into());
+        let reviews = console.reviews.items.clone();
+        complete_read(&mut console.reviews, reviews, true);
+        console.refresh_reviews();
+        let now = std::time::Instant::now();
+        let mut terminal = Terminal::new(TestBackend::new(60, 24)).unwrap();
+
+        for (width, warning) in [
+            (60, "reviews, inbox partial"),
+            (72, "reviews partial  inbox partial"),
+            (80, "reviews partial  inbox partial"),
+        ] {
+            terminal.backend_mut().resize(width, 24);
+            let mut header = |console: &mut Console| {
+                paint(&mut terminal, |frame| {
+                    console.draw(frame, &section.rows, false, "", false, |_, _, _| None);
+                })
+                .lines()
+                .next()
+                .unwrap()
+                .to_owned()
+            };
+            let prefix = format!("[Tree]  Needs you 3  {warning}   ! 2 alerts");
+            assert!(header(&mut console).starts_with(&prefix));
+            console.local_progress.start(now - Duration::from_secs(2));
+            let reading = header(&mut console);
+            assert!(reading.starts_with(&prefix), "{width} columns: {reading}");
+            console.reviews.progress.start(now - Duration::from_secs(3));
+            let both = header(&mut console);
+            assert!(both.starts_with(&prefix), "{width} columns: {both}");
+            console.local_progress.finish(now, Outcome::Complete);
+            console.reviews.progress.finish(now, Outcome::Partial);
+            assert!(header(&mut console).starts_with(&prefix));
+        }
+    }
+
+    #[test]
+    fn compact_busy_cues_keep_member_groups_visible_at_sixty_columns() {
+        let (mut console, mut section) = example();
+        let mut working = row(TEAM, "crew-ash", None);
+        working.state = "working".into();
+        section.rows.push(working);
+        let now = std::time::Instant::now();
+        let mut terminal = Terminal::new(TestBackend::new(60, 24)).unwrap();
+        let mut header = |console: &mut Console| {
+            paint(&mut terminal, |frame| {
+                console.draw(frame, &section.rows, false, "", false, |_, _, _| None);
+            })
+            .lines()
+            .next()
+            .unwrap()
+            .to_owned()
+        };
+        console.reviews.progress.finish(now, Outcome::Complete);
+        console.local_progress.start(now - Duration::from_secs(2));
+        let reading = header(&mut console);
+        assert!(
+            reading.contains("! 1 alert") && reading.contains("1 working"),
+            "{reading}"
+        );
+        assert!(
+            reading.contains("Local reading") || reading.contains("Local…"),
+            "{reading}"
+        );
+
+        console.reviews.progress.start(now - Duration::from_secs(3));
+        let both = header(&mut console);
+        assert!(
+            both.contains("! 1 alert") && both.contains("Local…") && both.contains("Reviews…"),
+            "{both}"
+        );
+    }
+
+    #[test]
+    fn a_failed_read_uses_alert_emphasis_and_keeps_the_same_plain_text() {
+        let (mut console, section) = example();
+        console
+            .local_progress
+            .finish(std::time::Instant::now(), Outcome::Failed);
+        let mut terminal = Terminal::new(TestBackend::new(120, 24)).unwrap();
+        let mut draw = |colour| {
+            paint(&mut terminal, |frame| {
+                console.draw(frame, &section.rows, false, "", colour, |_, _, _| None);
+            })
+        };
+        let plain = draw(false);
+        let coloured = draw(true);
+        assert_eq!(plain, coloured);
+        let header = coloured.lines().next().unwrap();
+        let failed = header.find("Local failed").unwrap();
+        let x = Span::raw(&header[..failed]).width() as u16;
+        let failure = &terminal.backend().buffer()[(x, 0)];
+        assert!(failure.modifier.contains(Modifier::BOLD));
+        assert_eq!(Some(failure.fg), tone_style(Tone::Alert, true).fg);
+    }
+
+    #[test]
     fn owner_views_use_the_full_width_and_keep_the_tree_usable_at_short_height() {
         let (mut console, section) = example();
         let sections = [section];
@@ -883,7 +1004,7 @@ mod tests {
         ] {
             terminal.backend_mut().resize(width, height);
             let tree = render(&mut terminal, &mut console);
-            assert_eq!(tree.trim_end(), expected_tree.trim_end());
+            assert_layout(&tree, expected_tree, width, height);
             if width == 200 {
                 let lead_in = LONG_TRAFFIC.rsplit_once(' ').unwrap().0;
                 assert!(tree.contains(lead_in), "{tree}");
@@ -895,9 +1016,11 @@ mod tests {
             short.contains("Activity hidden") && short.contains(MEMBER),
             "{short}"
         );
-        assert_eq!(
-            short,
-            include_str!("../../../tests/fixtures/status/tree-60x10.txt").trim_end()
+        assert_layout(
+            &short,
+            include_str!("../../../tests/fixtures/status/tree-60x10.txt"),
+            60,
+            10,
         );
 
         terminal.backend_mut().resize(60, 4);
@@ -1021,7 +1144,7 @@ mod tests {
             for &text in &previews[..if width == 60 { 3 } else { previews.len() }] {
                 assert_text_column(&frame, text);
             }
-            assert_eq!(frame, expected.trim_end(), "{width}×{height}");
+            assert_layout(&frame, expected, width, height);
             if width == 60 {
                 assert!(
                     frame

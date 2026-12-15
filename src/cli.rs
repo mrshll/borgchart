@@ -326,9 +326,11 @@ enum Command {
         /// stack first. The result stays visible during navigation and
         /// replies. Quitting waits for submission and stops polling. Check
         /// the named PR on GitHub if it may still be processing.
-        /// In Needs you and Tree, r rereads local status in the background. A warning below
-        /// the header shows the data's age after four seconds without a
-        /// fresh read. GitHub keeps its own refresh interval.
+        /// In Needs you and Tree, r rereads local status in the background.
+        /// The header shows local and review reads that take a moment, the age
+        /// of complete results, and partial or failed reads. A warning below the header shows
+        /// the local data's age after four seconds without a fresh read.
+        /// GitHub keeps its own refresh interval.
         /// Esc returns from Tree to the selected need.
         /// Esc in the Needs list selects the first need.
         /// Activity shows recent messages across trees when height allows.

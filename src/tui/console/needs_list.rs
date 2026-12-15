@@ -156,8 +156,9 @@ impl Console {
         let mut y = inner.y;
         if items.is_empty() && (inner.height > 1 || notice_only.is_none()) {
             let empty = if stale
+                || self.local_progress.incomplete()
                 || notice.is_some()
-                || self.reviews.checking()
+                || self.reviews.awaiting_first_read()
                 || !self.needs.unavailable.is_empty()
             {
                 " No items found"

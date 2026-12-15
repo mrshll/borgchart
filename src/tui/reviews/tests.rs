@@ -28,9 +28,11 @@ pub(in crate::tui) fn queued(mut review: Review) -> Review {
     review
 }
 
-fn begin_read(inbox: &mut Inbox) -> SyncSender<Result<github::Page, github::Unavailable>> {
+fn begin_read(inbox: &mut Inbox) -> SyncSender<SearchResult> {
     let (sender, result) = mpsc::sync_channel(1);
-    inbox.next = Some(Instant::now() + REFRESH);
+    let now = Instant::now();
+    inbox.next = Some(now + REFRESH);
+    inbox.progress.start(now);
     inbox.pending = Some(Pending {
         result,
         cancelled: Arc::new(AtomicBool::new(false)),
@@ -42,20 +44,27 @@ fn begin_read(inbox: &mut Inbox) -> SyncSender<Result<github::Page, github::Unav
 pub(in crate::tui) fn complete_read(inbox: &mut Inbox, items: Vec<Review>, limited: bool) {
     assert!(
         begin_read(inbox)
-            .send(Ok(github::Page { items, limited }))
+            .send((Instant::now(), Ok(github::Page { items, limited })))
             .is_ok()
     );
 }
 
 pub(in crate::tui) fn hold_empty_read(inbox: &mut Inbox) -> impl FnOnce() + use<> {
+    hold_read(inbox, Vec::new())
+}
+
+pub(in crate::tui) fn hold_read(inbox: &mut Inbox, items: Vec<Review>) -> impl FnOnce() + use<> {
     let pending = begin_read(inbox);
     move || {
         assert!(
             pending
-                .send(Ok(github::Page {
-                    items: Vec::new(),
-                    limited: false,
-                }))
+                .send((
+                    Instant::now(),
+                    Ok(github::Page {
+                        items,
+                        limited: false,
+                    })
+                ))
                 .is_ok()
         );
     }
@@ -80,10 +89,13 @@ fn a_read_started_before_merge_cannot_restore_the_merged_review() {
         stop_polling: Arc::new(AtomicBool::new(false)),
     });
     inbox.finish_merge();
-    let _ = pending.send(Ok(github::Page {
-        items: vec![original.clone(), other.clone()],
-        limited: false,
-    }));
+    let _ = pending.send((
+        Instant::now(),
+        Ok(github::Page {
+            items: vec![original.clone(), other.clone()],
+            limited: false,
+        }),
+    ));
     inbox.refresh();
     assert_eq!(
         inbox.items.iter().map(Review::label).collect::<Vec<_>>(),
@@ -166,7 +178,7 @@ fn a_failed_refresh_clears_successful_rows_and_the_next_success_clears_its_notic
 
     assert!(
         begin_read(&mut inbox)
-            .send(Err(github::Unavailable::Retry))
+            .send((Instant::now(), Err(github::Unavailable::Retry)))
             .is_ok()
     );
     inbox.refresh();
@@ -198,10 +210,13 @@ fn a_failed_merge_lets_an_in_flight_search_remove_the_review_request() {
         }
         assert!(
             pending
-                .send(Ok(github::Page {
-                    items: vec![other],
-                    limited: false,
-                }))
+                .send((
+                    Instant::now(),
+                    Ok(github::Page {
+                        items: vec![other],
+                        limited: false,
+                    })
+                ))
                 .is_ok()
         );
         inbox.refresh();
