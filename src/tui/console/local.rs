@@ -12,7 +12,7 @@ use crate::tmux::StatusRead;
 use super::{Activity, Needs, Section};
 use crate::tui::REFRESH;
 
-const COMPLETION_POLL: Duration = Duration::from_millis(40);
+pub(super) const COMPLETION_POLL: Duration = Duration::from_millis(40);
 
 #[derive(Default)]
 pub(in crate::tui) struct Local {

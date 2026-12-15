@@ -39,6 +39,7 @@ pub(super) struct Console {
     detail_limit: usize,
     reply: Option<Reply>,
     confirmation: Option<Confirmation>,
+    merge_notice: Option<String>,
     pub(super) refreshed: SystemTime,
     displayed: Instant,
     pub(super) empty_note: Option<String>,
@@ -154,6 +155,7 @@ impl Default for Console {
             detail_limit: 0,
             reply: None,
             confirmation: None,
+            merge_notice: None,
             refreshed: SystemTime::now(),
             displayed: Instant::now(),
             empty_note: None,
@@ -178,7 +180,7 @@ impl Console {
         self.refreshed = SystemTime::now();
         self.displayed = Instant::now();
         self.empty_note = empty_note;
-        next.replace_reviews(&self.reviews.items);
+        next.replace_reviews(&self.reviews.visible());
         self.activity = activity;
         let selected = self.selected();
         let same_target = selected.and_then(|need| next.position(need));
@@ -216,9 +218,33 @@ impl Console {
         true
     }
 
+    pub(super) fn poll_merge(&mut self) -> bool {
+        // Handle queued keys while the original row is still pending. A
+        // finished merge can move the selection to a different review.
+        if !self.reviews.merge_ready() || crossterm::event::poll(Duration::ZERO).unwrap_or(false) {
+            return false;
+        }
+        self.merge_notice = self.reviews.finish_merge();
+        self.rebuild_reviews();
+        true
+    }
+
+    pub(super) fn merge_poll_interval(&self) -> Option<Duration> {
+        self.reviews.merging().map(|_| local::COMPLETION_POLL)
+    }
+
+    pub(super) fn finish_merge(&mut self) -> Option<String> {
+        self.reviews.stop_merge_polling();
+        self.reviews.finish_merge()
+    }
+
+    pub(super) fn merge_wait_notice(&self) -> Option<String> {
+        self.reviews.merge_wait_notice()
+    }
+
     fn rebuild_reviews(&mut self) {
         let selected = self.selected().cloned();
-        self.needs.replace_reviews(&self.reviews.items);
+        self.needs.replace_reviews(&self.reviews.visible());
         let index = selected
             .as_ref()
             .and_then(|selected| self.needs.position(selected));
@@ -341,7 +367,7 @@ impl Console {
                 key,
                 notice,
                 || crossterm::terminal::size().ok(),
-                Review::merge,
+                ReviewInbox::start_merge,
             );
         }
         if let Some(movement) = Movement::from_key(key) {
@@ -372,6 +398,7 @@ impl Console {
             return Input::Handled;
         }
         if code == KeyCode::Esc && self.focus != Pane::Needs {
+            self.merge_notice = None;
             self.show_needs();
             notice.clear();
             return Input::Handled;
@@ -382,6 +409,7 @@ impl Console {
         match code {
             KeyCode::Char('q') => return Input::Quit,
             KeyCode::Esc => {
+                self.merge_notice = None;
                 self.select_need(0, self.selected == 0);
                 notice.clear();
             }
@@ -411,7 +439,7 @@ impl Console {
         key: KeyEvent,
         notice: &mut String,
         terminal_size: impl FnOnce() -> Option<(u16, u16)>,
-        merge: impl FnOnce(&Review, ReviewMergeMethod) -> Result<String, &'static str>,
+        merge: impl FnOnce(&mut ReviewInbox, Review, ReviewMergeMethod) -> Result<(), &'static str>,
     ) -> Input {
         if !key.modifiers.is_empty() {
             return Input::Handled;
@@ -431,14 +459,10 @@ impl Console {
                     self.confirmation = Some(confirmation);
                     return Input::Handled;
                 }
-                match merge(&confirmation.review, confirmation.method) {
-                    Ok(outcome) => {
-                        *notice = outcome;
-                        self.reviews.merged(&confirmation.review.target);
-                        self.rebuild_reviews();
-                        return Input::Refresh;
-                    }
-                    Err(error) => *notice = error.into(),
+                if let Err(error) =
+                    merge(&mut self.reviews, *confirmation.review, confirmation.method)
+                {
+                    *notice = error.into();
                 }
             }
             _ => {}
@@ -468,7 +492,7 @@ impl Console {
                         *notice = format!("acknowledged {} {}", m.tree, m.record.id);
                         let next = self
                             .needs
-                            .remove_message(self.selected, &self.reviews.items);
+                            .remove_message(self.selected, &self.reviews.visible());
                         self.select_need(next, false);
                     }
                     Err(e) => *notice = e,
@@ -493,6 +517,12 @@ impl Console {
                 *notice = review.open_browser();
             }
             (Some(Need::Review(review) | Need::Message(_, Some(review))), KeyCode::Char('m')) => {
+                if let Some(pending) = self.reviews.merging() {
+                    if pending != &review.target && review.allows_direct_merge() {
+                        *notice = "A merge is already in progress".into();
+                    }
+                    return Input::Handled;
+                }
                 match review.merge_method() {
                     Ok(method) => {
                         let current = self
@@ -510,6 +540,7 @@ impl Console {
                             drawn_at: None,
                             stale: false,
                         });
+                        self.merge_notice = None;
                         notice.clear();
                     }
                     Err(error) => *notice = error.into(),

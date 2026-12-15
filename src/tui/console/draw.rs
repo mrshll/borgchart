@@ -6,7 +6,7 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Clear, Paragraph};
+use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 
 use crate::runtime;
 use crate::tree::Tone;
@@ -38,9 +38,16 @@ impl Console {
         let stale_age = self.stale_age(Instant::now());
         let warning = self.warning_line(stale_age, usize::from(area.width), colour);
         let has_warning = warning.is_some();
-        let [band, body, footer] = Layout::vertical([
+        let outcome = self
+            .merge_notice
+            .as_deref()
+            .map_or_else(Vec::new, |text| wrap(text, usize::from(area.width)));
+        let outcome_height =
+            (outcome.len() as u16).min(area.height.saturating_sub(3 + u16::from(has_warning)));
+        let [band, body, outcome_area, footer] = Layout::vertical([
             Constraint::Length(1 + u16::from(has_warning)),
             Constraint::Min(0),
+            Constraint::Length(outcome_height),
             Constraint::Length(1),
         ])
         .areas(area);
@@ -49,14 +56,15 @@ impl Console {
             Paragraph::new(std::iter::once(summary).chain(warning).collect::<Vec<_>>()),
             band,
         );
+        frame.render_widget(
+            Paragraph::new(outcome.into_iter().map(Line::raw).collect::<Vec<_>>()),
+            outcome_area,
+        );
         let mut enter = None;
-        match (&mut self.reply, &mut self.confirmation, self.focus) {
-            (Some(reply), _, _) => draw_reply(frame, body, reply, colour),
-            (_, Some(confirmation), _) => {
-                draw_confirmation(frame, body, confirmation, has_warning, colour);
-            }
-            (_, _, Pane::Needs) => self.draw_needs_panes(frame, body, colour, stale_age.is_some()),
-            (_, _, Pane::Tree) => {
+        match (&mut self.reply, self.focus) {
+            (Some(reply), _) => draw_reply(frame, body, reply, colour),
+            (_, Pane::Needs) => self.draw_needs_panes(frame, body, colour, stale_age.is_some()),
+            (_, Pane::Tree) => {
                 let show_activity = body.height >= MIN_TREE_HEIGHT + MIN_ACTIVITY_HEIGHT;
                 let activity_height = if show_activity {
                     (body.height / 3).max(MIN_ACTIVITY_HEIGHT)
@@ -77,6 +85,12 @@ impl Console {
                 if show_activity {
                     self.draw_activity(frame, content, colour);
                 }
+            }
+        }
+        if let Some(confirmation) = &mut self.confirmation {
+            draw_confirmation(frame, body, confirmation, has_warning, colour);
+            if footer.is_empty() || !notice.is_empty() {
+                confirmation.drawn_at = None;
             }
         }
 
@@ -140,11 +154,10 @@ impl Console {
                 frame,
                 footer,
                 "",
-                action_hints(self.visible_need()).iter().copied().chain([
-                    ("r", "refresh"),
-                    ("tab", "tree"),
-                    ("q", "quit"),
-                ]),
+                action_hints(self.visible_need(), self.reviews.merging().is_none())
+                    .iter()
+                    .copied()
+                    .chain([("r", "refresh"), ("tab", "tree"), ("q", "quit")]),
                 colour,
             ),
         }
@@ -328,10 +341,10 @@ pub(in crate::tui) fn draw_rule(
 
 type Hint = (&'static str, &'static str);
 
-fn action_hints(need: Option<&Need>) -> &'static [Hint] {
+fn action_hints(need: Option<&Need>, idle: bool) -> &'static [Hint] {
     match need {
         Some(Need::Message(_, None)) => &[("e", "done"), ("R", "reply"), ("y", "copy")],
-        Some(Need::Message(_, Some(review))) if review.allows_direct_merge() => &[
+        Some(Need::Message(_, Some(review))) if idle && review.allows_direct_merge() => &[
             ("e", "done"),
             ("R", "reply"),
             ("o", "open"),
@@ -342,7 +355,7 @@ fn action_hints(need: Option<&Need>) -> &'static [Hint] {
             &[("e", "done"), ("R", "reply"), ("o", "open"), ("y", "copy")]
         }
         Some(Need::Blocked(_)) => &[("t", "attach"), ("y", "copy")],
-        Some(Need::Review(review)) if review.allows_direct_merge() => {
+        Some(Need::Review(review)) if idle && review.allows_direct_merge() => {
             &[("o", "open"), ("y", "copy"), ("m", "merge")]
         }
         Some(Need::Review(_)) => &[("o", "open"), ("y", "copy")],
@@ -472,9 +485,6 @@ fn draw_confirmation(
     warning: bool,
     colour: bool,
 ) {
-    frame.render_widget(Clear, area);
-    let [rule, inner] = split_rule(area);
-    draw_rule(frame, rule, "Merge pull request?", None, colour);
     let review = &confirmation.review;
     let fields = format!(
         "{}\nTitle: {}\nHead: {}\n{}\nMethod: {}",
@@ -482,16 +492,56 @@ fn draw_confirmation(
         review.title,
         review.head,
         review.checks(),
-        confirmation.method.flag().trim_start_matches('-'),
+        confirmation.method.as_str(),
     );
-    let lines = wrap(&fields, usize::from(inner.width));
+    let width = area.width.saturating_sub(4).min(72);
+    // Preserve the available text measure at the narrow end of the screen.
+    let boxed = width >= 50;
+    let width = if boxed { width } else { area.width };
+    let text_width = width.saturating_sub(if boxed { 4 } else { 0 });
+    let lines = wrap(&fields, usize::from(text_width));
+    let content_height = u16::try_from(lines.len()).unwrap_or(u16::MAX);
+    let bottom = boxed && area.height > content_height.saturating_add(1);
+    let height = content_height
+        .saturating_add(1 + u16::from(bottom))
+        .min(area.height);
+    let popup = Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + (area.height - height) / 2,
+        width,
+        height,
+    );
     let screen = frame.area();
     // A confirmation is actionable only after all of its fields fit in a
     // rendered frame. A resize or a new warning can take space away before
     // the next frame has been drawn.
     confirmation.drawn_at =
-        (lines.len() <= usize::from(inner.height) && inner.width >= 46 && !confirmation.stale)
+        (lines.len() < usize::from(popup.height) && text_width >= 46 && !confirmation.stale)
             .then_some(((screen.width, screen.height), warning));
+    if popup.is_empty() {
+        return;
+    }
+    frame.render_widget(Clear, popup);
+    let [rule, mut inner] = split_rule(popup);
+    if boxed {
+        let borders = Borders::TOP | Borders::LEFT | Borders::RIGHT;
+        frame.render_widget(
+            Block::new()
+                .borders(if bottom {
+                    borders | Borders::BOTTOM
+                } else {
+                    borders
+                })
+                .border_type(BorderType::Rounded)
+                .title(" Merge pull request? "),
+            popup,
+        );
+        inner.x += 2;
+        inner.width = text_width;
+        inner.height -= u16::from(bottom);
+    } else {
+        draw_rule(frame, rule, "Merge pull request?", None, colour);
+    }
     frame.render_widget(
         Paragraph::new(lines.into_iter().map(Line::raw).collect::<Vec<_>>()),
         inner,

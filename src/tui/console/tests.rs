@@ -509,7 +509,7 @@ fn a_paired_confirmation_cannot_switch_to_a_new_head_or_a_merge_queue() {
         KeyCode::Char('y').into(),
         &mut notice,
         || Some(size),
-        |_, _| panic!("queued key attempted a merge after the paired review changed"),
+        |_, _, _| panic!("queued key attempted a merge after the paired review changed"),
     );
     let stale = render(&mut console, size, "");
     assert!(
@@ -920,7 +920,7 @@ fn a_new_warning_blocks_y_before_repaint_and_disarms_the_clipped_confirmation() 
             KeyCode::Char('y').into(),
             &mut String::new(),
             || Some(size),
-            |_, _| {
+            |_, _, _| {
                 requested = true;
                 Err("test merge")
             },

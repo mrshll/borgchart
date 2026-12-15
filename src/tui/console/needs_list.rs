@@ -195,7 +195,10 @@ impl Console {
                 }
                 for i in first..last {
                     let need = &self.needs.items[i];
-                    let lines = preview(need, measure);
+                    let merging = need
+                        .review()
+                        .is_some_and(|review| self.reviews.merging() == Some(&review.target));
+                    let lines = preview(need, measure, merging);
                     let (mark, style) = if i == self.selected {
                         ('>', Style::default().add_modifier(Modifier::REVERSED))
                     } else {
@@ -296,7 +299,7 @@ fn heading(
     ])
 }
 
-fn preview(need: &Need, width: usize) -> [String; 2] {
+fn preview(need: &Need, width: usize, merging: bool) -> [String; 2] {
     match need {
         Need::Message(m, None) => {
             let labelled = m.record.body.strip_prefix("NEED:");
@@ -319,10 +322,19 @@ fn preview(need: &Need, width: usize) -> [String; 2] {
             address_label(&format!("{}/{}", b.team, b.member), width),
             capped_line(&wrap(&safe(&b.kind), width), width),
         ],
-        Need::Message(_, Some(review)) | Need::Review(review) => [
-            review_label(&review.target.repo, review.target.number, width),
-            capped_line(&wrap(&review.title, width), width),
-        ],
+        Need::Message(_, Some(review)) | Need::Review(review) => {
+            let pending_title;
+            let title = if merging {
+                pending_title = format!("Merging…  {}", review.title);
+                &pending_title
+            } else {
+                &review.title
+            };
+            [
+                review_label(&review.target.repo, review.target.number, width),
+                capped_line(&wrap(title, width), width),
+            ]
+        }
     }
 }
 

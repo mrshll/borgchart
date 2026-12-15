@@ -14,9 +14,16 @@ use crate::bus::time::parse_utc;
 use crate::config::ReviewMergeMethod;
 use crate::tui::safe_chars;
 
-use super::{Checks, Review, Target};
+use super::{Checks, MergeOutcome, Review, Target, configured_method};
 
-const DEADLINE: Duration = Duration::from_secs(8);
+mod async_merge;
+mod stack;
+
+const READ_TIMEOUT: Duration = Duration::from_secs(8);
+const MERGE_TIMEOUT: Duration = Duration::from_secs(20);
+pub(super) const MERGE_WAIT_LIMIT: Duration = READ_TIMEOUT
+    .saturating_add(MERGE_TIMEOUT)
+    .saturating_add(READ_TIMEOUT);
 
 const FIELDS: &str = r#"
 fragment ReviewDetails on PullRequest {
@@ -52,6 +59,37 @@ fragment ReviewDetails on PullRequest {
   }
 }
 "#;
+
+const SEARCH: &str = r#"query {
+  viewer { id }
+  search(first: 20, type: ISSUE, query: "is:open is:pr draft:false user-review-requested:@me") {
+    pageInfo { hasNextPage }
+    nodes { ...ReviewDetails }
+  }
+}"#;
+const VERIFY: &str = "query($id: ID!) {
+  viewer { id }
+  node(id: $id) {
+    ...ReviewDetails
+    ... on PullRequest {
+      stackEntry { position }
+      stack {
+        size
+        entries(first: 100) {
+          pageInfo { hasNextPage hasPreviousPage }
+          nodes { position pullRequest { id number state } }
+        }
+      }
+    }
+  }
+}";
+const RECHECK: &str = "query($id: ID!) {
+  viewer { id }
+  node(id: $id) {
+    __typename
+    ... on PullRequest { id number state headRefOid repository { nameWithOwner } }
+  }
+}";
 
 struct Gh {
     host: String,
@@ -97,7 +135,7 @@ impl Gh {
         }
         Ok(Self {
             host: host.to_ascii_lowercase(),
-            deadline: Instant::now() + DEADLINE,
+            deadline: Instant::now() + READ_TIMEOUT,
         })
     }
 
@@ -168,7 +206,7 @@ impl Gh {
         variables: &[&str],
         cancelled: Option<&AtomicBool>,
     ) -> Result<Value, Unavailable> {
-        let field = format!("query={query}\n{FIELDS}");
+        let field = format!("query={query}");
         let mut args = vec!["api", "graphql", "--hostname", &self.host, "-f", &field];
         for variable in variables {
             args.extend(["-f", variable]);
@@ -211,17 +249,7 @@ pub(super) struct Page {
 
 pub(super) fn search(cancelled: &AtomicBool) -> Result<Page, Unavailable> {
     let gh = Gh::new()?;
-    let data = gh.query(
-        r#"query {
-          viewer { id }
-          search(first: 20, type: ISSUE, query: "is:open is:pr draft:false user-review-requested:@me") {
-            pageInfo { hasNextPage }
-            nodes { ...ReviewDetails }
-          }
-        }"#,
-        &[],
-        Some(cancelled),
-    )?;
+    let data = gh.query(&format!("{SEARCH}\n{FIELDS}"), &[], Some(cancelled))?;
     let search = &data["search"];
     let limited = search["pageInfo"]["hasNextPage"]
         .as_bool()
@@ -265,7 +293,18 @@ pub(super) fn open_browser(target: &Target) -> String {
     }
 }
 
-pub(super) fn merge(shown: &Review, method: ReviewMergeMethod) -> Result<(), &'static str> {
+pub(super) fn merge(
+    shown: &Review,
+    method: ReviewMergeMethod,
+    stop_polling: &AtomicBool,
+) -> MergeOutcome {
+    if let Err(reason) = verify(shown, method) {
+        return MergeOutcome::Failed(reason.into());
+    }
+    async_merge::submit(shown, method, stop_polling)
+}
+
+fn verify(shown: &Review, method: ReviewMergeMethod) -> Result<(), &'static str> {
     const UNAVAILABLE: &str = "Cannot verify PR. Open it on GitHub";
     let gh = Gh::new().map_err(|_| UNAVAILABLE)?;
     if gh.host != shown.target.host {
@@ -273,7 +312,7 @@ pub(super) fn merge(shown: &Review, method: ReviewMergeMethod) -> Result<(), &'s
     }
     let data = gh
         .query(
-            "query($id: ID!) { viewer { id } node(id: $id) { ...ReviewDetails } }",
+            &format!("{VERIFY}\n{FIELDS}"),
             &[&format!("id={}", shown.target.id)],
             None,
         )
@@ -286,23 +325,51 @@ pub(super) fn merge(shown: &Review, method: ReviewMergeMethod) -> Result<(), &'s
     if !shown.same_confirmation(&current) || current.merge_queue {
         return Err("PR changed. Wait for the review list to refresh");
     }
-    let output = gh.run(
-        &[
-            "pr",
-            "merge",
-            &shown.target.number.to_string(),
-            "--repo",
-            &shown.target.gh_repo(),
-            method.flag(),
-            "--match-head-commit",
-            &shown.head,
-        ],
-        None,
-    );
-    match output {
-        Ok(out) if out.status.success() => Ok(()),
-        Err(Error::Spawn(_)) => Err("Cannot start gh. Check the PR on GitHub"),
-        Ok(_) | Err(_) => Err("Merge outcome unknown. Check the PR on GitHub"),
+    stack::verify(&data["node"], &shown.target)?;
+    if configured_method()? != method {
+        return Err("Merge method changed. Open confirmation again");
+    }
+    Ok(())
+}
+
+fn recheck(shown: &Review, notice: &str) -> MergeOutcome {
+    let unknown = || MergeOutcome::Unsettled(notice.into());
+    let gh = Gh {
+        host: shown.target.host.clone(),
+        deadline: Instant::now() + READ_TIMEOUT,
+    };
+    let Ok(data) = gh.query(RECHECK, &[&format!("id={}", shown.target.id)], None) else {
+        return unknown();
+    };
+    let pr = &data["node"];
+    if viewer(&data) != Some(shown.viewer.as_str())
+        || target(&gh.host, pr).as_ref() != Some(&shown.target)
+    {
+        return unknown();
+    }
+    match pr["state"].as_str() {
+        Some("MERGED") => {
+            let head = match pr["headRefOid"].as_str().filter(|head| valid_head(head)) {
+                Some(head) if head == shown.head => "",
+                Some(_) => " (head changed)",
+                None => " (head unavailable)",
+            };
+            MergeOutcome::Merged(format!(
+                "GitHub reports PR merged{head} · {}",
+                shown.label()
+            ))
+        }
+        Some("OPEN") => match pr["headRefOid"].as_str().filter(|head| valid_head(head)) {
+            Some(head) if head == shown.head => {
+                MergeOutcome::Unsettled(format!("{notice}. PR still open"))
+            }
+            Some(_) => MergeOutcome::Unsettled(format!("{notice}. PR head changed")),
+            None => unknown(),
+        },
+        Some("CLOSED") => {
+            MergeOutcome::Closed(format!("PR closed without a merge · {}", shown.label()))
+        }
+        _ => unknown(),
     }
 }
 
@@ -407,19 +474,15 @@ fn checks(pr: &Value, head: &str) -> Option<Checks> {
     .then_some(Checks::Passing)
 }
 
-fn eligible(host: &str, viewer: &str, pr: &Value) -> Option<Review> {
-    if pr["__typename"] != "PullRequest" || pr["state"] != "OPEN" || pr["isDraft"].as_bool()? {
+fn target(host: &str, pr: &Value) -> Option<Target> {
+    if pr["__typename"] != "PullRequest" {
         return None;
     }
     let id = pr["id"].as_str()?;
     let repo = pr["repository"]["nameWithOwner"].as_str()?;
     let (owner, name) = repo.split_once('/')?;
     let number = pr["number"].as_u64()?;
-    let head = pr["headRefOid"].as_str()?;
-    if id.is_empty()
-        || !id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"_-+/=".contains(&b))
+    if !valid_id(id)
         || number == 0
         || owner.is_empty()
         || name.is_empty()
@@ -430,9 +493,31 @@ fn eligible(host: &str, viewer: &str, pr: &Value) -> Option<Review> {
         || !name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-        || head.len() != 40
-        || !head.bytes().all(|b| b.is_ascii_hexdigit())
     {
+        return None;
+    }
+    Some(Target {
+        host: host.into(),
+        repo: repo.into(),
+        number,
+        id: id.into(),
+    })
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-+/=".contains(&b))
+}
+
+fn eligible(host: &str, viewer: &str, pr: &Value) -> Option<Review> {
+    if pr["state"] != "OPEN" || pr["isDraft"].as_bool()? {
+        return None;
+    }
+    let target = target(host, pr)?;
+    let head = pr["headRefOid"].as_str()?;
+    if !valid_head(head) {
         return None;
     }
     let checks = checks(pr, head)?;
@@ -444,12 +529,7 @@ fn eligible(host: &str, viewer: &str, pr: &Value) -> Option<Review> {
         return None;
     }
     Some(Review {
-        target: Target {
-            host: host.into(),
-            repo: repo.into(),
-            number,
-            id: id.into(),
-        },
+        target,
         title,
         body: safe_chars(pr["body"].as_str()?).collect(),
         head: head.into(),
@@ -459,4 +539,8 @@ fn eligible(host: &str, viewer: &str, pr: &Value) -> Option<Review> {
         checks,
         merge_queue: pr["isMergeQueueEnabled"].as_bool()?,
     })
+}
+
+fn valid_head(head: &str) -> bool {
+    head.len() == 40 && head.bytes().all(|b| b.is_ascii_hexdigit())
 }
