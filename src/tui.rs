@@ -19,8 +19,11 @@ use crate::runtime::{self, StatusRow};
 use crate::tree;
 
 mod activity;
+mod colours;
 mod console;
 mod refresh_progress;
+
+use colours::{BLOCKED_ACCENT, QUIET, RootColours, root_of};
 
 const REFRESH: Duration = Duration::from_secs(2);
 const SELECTION: &str = "> ";
@@ -746,9 +749,15 @@ fn draw_footer(
     text: &str,
     hints: impl IntoIterator<Item = (&'static str, &'static str)>,
     colour: bool,
+    team: Option<(&RootColours, &str)>,
 ) {
     let text: String = safe_chars(text.lines().next().unwrap_or_default()).collect();
-    let mut line = Line::raw(text);
+    let mut line = Line::default();
+    if let Some((colours, team)) = team {
+        colours.push_root(&mut line, &text, team, colour);
+    } else {
+        line.push_span(Span::raw(text));
+    }
     let width = usize::from(area.width);
     let key_style = Style::default().add_modifier(Modifier::BOLD);
     let action_style = tone_style(tree::Tone::Faded, colour);
@@ -814,6 +823,7 @@ fn draw(
             message,
             hints.take_while(|_| message.is_empty()),
             colour,
+            None,
         );
     }
     height
@@ -821,7 +831,75 @@ fn draw(
 
 enum TreePane<'a> {
     Boxed(&'a str),
-    Open { rule: Rect, title: &'a str },
+    Open {
+        rule: Rect,
+        title: &'a str,
+        colours: &'a RootColours,
+    },
+}
+
+fn owner_cells(
+    name: String,
+    state: String,
+    vendor: String,
+    row: &StatusRow,
+    mark_at: usize,
+    colours: &RootColours,
+) -> [Cell<'static>; 3] {
+    use tree::Tone;
+
+    let look = runtime::status_look(row);
+    let blocked = row.kind == "member" && row.state == "blocked";
+    let neutral = if look.tone == Tone::Faded {
+        Style::default().fg(QUIET)
+    } else {
+        Style::default()
+    };
+    let mark_style = match look.tone {
+        Tone::Team => colours.style(&row.instance, true),
+        Tone::Alert if blocked => Style::default().fg(BLOCKED_ACCENT),
+        Tone::Alert => tone_style(Tone::Alert, true).remove_modifier(Modifier::BOLD),
+        _ => neutral,
+    };
+    let mark_end = mark_at
+        + name[mark_at..]
+            .chars()
+            .next()
+            .expect("state mark cell")
+            .len_utf8();
+    let name_style = if look.italic {
+        neutral.add_modifier(Modifier::ITALIC)
+    } else if look.tone == Tone::Team {
+        neutral.add_modifier(Modifier::BOLD)
+    } else {
+        neutral
+    };
+    let name = Cell::from(Line::from(vec![
+        Span::styled(name[..mark_at].to_owned(), name_style),
+        Span::styled(name[mark_at..mark_end].to_owned(), mark_style),
+        Span::styled(name[mark_end..].to_owned(), name_style),
+    ]));
+    let state = if blocked {
+        let (word, reason) = state[1..].split_at("blocked".len());
+        Cell::from(Line::from(vec![
+            Span::raw(" "),
+            Span::styled(
+                word.to_owned(),
+                Style::default()
+                    .fg(BLOCKED_ACCENT)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(reason.to_owned()),
+        ]))
+    } else {
+        let style = match look.tone {
+            Tone::Alert => neutral.add_modifier(Modifier::BOLD | Modifier::REVERSED),
+            Tone::Busy => neutral.add_modifier(Modifier::BOLD),
+            _ => neutral,
+        };
+        Cell::from(state).style(style)
+    };
+    [name, state, Cell::from(vendor).style(neutral)]
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -837,7 +915,11 @@ fn draw_tree(
     spin: Option<usize>,
     refreshed: SystemTime,
 ) -> (usize, Vec<u16>) {
-    let owner_mode = matches!(pane, TreePane::Open { .. });
+    let owner_colours = match pane {
+        TreePane::Boxed(_) => None,
+        TreePane::Open { colours, .. } => Some(colours),
+    };
+    let owner_mode = owner_colours.is_some();
     // The same tree and columns as `brg status`, each team's tree its own.
     let prefixes: Vec<BTreeMap<String, String>> = sections
         .iter()
@@ -1008,54 +1090,74 @@ fn draw_tree(
                 heights.push(height);
                 let style = r.map_or(Style::default(), |r| state_style(r, colour));
                 let faded = tone_style(tree::Tone::Faded, colour);
+                let [name, state, vendor] = if let Some((colours, r)) =
+                    owner_colours.zip(r).filter(|(_, r)| colour && !is_fold(r))
+                {
+                    owner_cells(name, state, vendor, r, prefix(s, r).len(), colours)
+                } else {
+                    [
+                        Cell::from(name).style({
+                            let name = if r
+                                .is_some_and(|r| runtime::status_look(r).tone == tree::Tone::Team)
+                            {
+                                style
+                            } else {
+                                style.remove_modifier(Modifier::BOLD)
+                            };
+                            if r.is_some_and(|r| runtime::status_look(r).italic) {
+                                name.add_modifier(Modifier::ITALIC)
+                            } else {
+                                name
+                            }
+                        }),
+                        Cell::from(Line::from(Span::styled(
+                            state,
+                            if colour
+                                && r.is_some_and(|r| {
+                                    runtime::status_look(r).tone == tree::Tone::Alert
+                                })
+                            {
+                                style.add_modifier(Modifier::REVERSED)
+                            } else if r
+                                .is_some_and(|r| runtime::status_look(r).tone == tree::Tone::Team)
+                            {
+                                Style::default()
+                            } else {
+                                style
+                            },
+                        ))),
+                        Cell::from(vendor).style(
+                            if r.is_some_and(|r| runtime::status_look(r).tone == tree::Tone::Team) {
+                                style.remove_modifier(Modifier::BOLD)
+                            } else {
+                                Style::default()
+                            },
+                        ),
+                    ]
+                };
                 let row = Row::new(vec![
-                    Cell::from(name).style({
-                        let name = if r
-                            .is_some_and(|r| runtime::status_look(r).tone == tree::Tone::Team)
-                        {
-                            style
-                        } else {
-                            style.remove_modifier(Modifier::BOLD)
-                        };
-                        if r.is_some_and(|r| runtime::status_look(r).italic) {
-                            name.add_modifier(Modifier::ITALIC)
-                        } else {
-                            name
-                        }
-                    }),
-                    Cell::from(Line::from(Span::styled(
-                        state,
-                        if colour
-                            && r.is_some_and(|r| runtime::status_look(r).tone == tree::Tone::Alert)
-                        {
-                            style.add_modifier(Modifier::REVERSED)
-                        } else if r
-                            .is_some_and(|r| runtime::status_look(r).tone == tree::Tone::Team)
-                        {
-                            Style::default()
-                        } else {
-                            style
-                        },
-                    ))),
-                    Cell::from(vendor).style(
-                        if r.is_some_and(|r| runtime::status_look(r).tone == tree::Tone::Team) {
-                            style.remove_modifier(Modifier::BOLD)
-                        } else {
-                            Style::default()
-                        },
-                    ),
+                    name,
+                    state,
+                    vendor,
                     // What a person must do next stays readable.
                     Cell::from(Line::from(r.map_or_else(Vec::new, |r| {
                         tree::detail_spans(&r.plugins, &detail, runtime::status_look(r).tone)
                             .into_iter()
                             .map(|(text, tone)| {
-                                Span::styled(text.to_owned(), tone_style(tone, colour))
+                                let style = if owner_mode && colour && tone == tree::Tone::Faded {
+                                    Style::default().fg(QUIET)
+                                } else {
+                                    tone_style(tone, colour)
+                                };
+                                Span::styled(text.to_owned(), style)
                             })
                             .collect()
                     }))),
                 ])
                 .height(height);
-                if r.is_some_and(|r| runtime::status_look(r).tone == tree::Tone::Faded) {
+                if !owner_mode
+                    && r.is_some_and(|r| runtime::status_look(r).tone == tree::Tone::Faded)
+                {
                     row.style(faded)
                 } else {
                     row
@@ -1078,7 +1180,11 @@ fn draw_tree(
                     )),
             );
         }
-        TreePane::Open { rule, title } => {
+        TreePane::Open {
+            rule,
+            title,
+            colours,
+        } => {
             let overflow =
                 heights.iter().map(|&h| usize::from(h)).sum::<usize>() > usize::from(inner.height);
             let position = table_state
@@ -1092,9 +1198,11 @@ fn draw_tree(
                         lines.len(),
                         rule,
                         title,
+                        colours,
+                        colour,
                     )
                 });
-            console::draw_rule(frame, rule, title, position.as_deref(), colour);
+            console::draw_rule(frame, rule, title, position, colour);
         }
     }
     frame.render_stateful_widget(table, top, table_state);
@@ -1136,14 +1244,17 @@ fn draw_tree(
         let (text, mut style, x) = match r.map(|r| &sections[s].tree[r]) {
             None => {
                 let symbol = if selected { SELECTION } else { "  " };
-                (
-                    format!("{symbol}{}", sections[s].header),
-                    Style::default().add_modifier(Modifier::BOLD),
-                    inner.x,
-                )
+                let section = &sections[s];
+                let mut line = Line::raw(symbol);
+                if let Some(colours) = owner_colours {
+                    colours.push_root(&mut line, &section.header, &section.inst.id, colour);
+                } else {
+                    line.push_span(Span::raw(&section.header));
+                }
+                (line, Style::default().add_modifier(Modifier::BOLD), inner.x)
             }
             Some(row) if is_fold(row) => (
-                row.detail.clone().unwrap_or_default(),
+                Line::raw(row.detail.as_deref().unwrap_or_default()),
                 tone_style(tree::Tone::Faded, colour),
                 inner.x + selection_width + prefix(s, row).chars().count() as u16 + 2,
             ),
@@ -1167,7 +1278,9 @@ fn tree_position(
     total: usize,
     rule: Rect,
     title: &str,
-) -> Option<String> {
+    colours: &RootColours,
+    colour: bool,
+) -> Option<Line<'static>> {
     let count = format!("row {position}/{total}");
     if count.len() > console::rule_position_width(rule.width, "") {
         return None;
@@ -1175,14 +1288,27 @@ fn tree_position(
     let address_width = console::rule_position_width(rule.width, title)
         .saturating_sub(count.len() + Span::raw(" · ").width());
     let Some(row) = row.filter(|row| row.kind == "member") else {
-        return Some(count);
+        return Some(Line::raw(count));
     };
     let suffix_width = row.name.len() + 1; // Include the slash.
     if address_width <= suffix_width {
-        return Some(count);
+        return Some(Line::raw(count));
     }
-    let address = activity::clipped(&runtime::status_key(row), address_width, suffix_width);
-    Some(format!("{address} · {count}"))
+    let mut position = Line::default();
+    let accent = (
+        root_of(&row.instance).len(),
+        colours.style(&row.instance, colour),
+    );
+    activity::push_clipped(
+        &mut position,
+        &runtime::status_key(row),
+        address_width,
+        suffix_width,
+        Style::default(),
+        Some(accent),
+    );
+    position.push_span(Span::raw(format!(" · {count}")));
+    Some(position)
 }
 
 /// `brg status -i`. With no team, every team, each under its
@@ -1218,6 +1344,7 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
     };
     let mut table_state = TableState::default().with_selected(Some(0));
     let mut message = String::new();
+    let mut message_team = None;
     let mut last = Instant::now();
     let mut last_spin = Instant::now();
     let mut spin: usize = 0;
@@ -1281,33 +1408,43 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
                     let rows: Vec<_> = sections.iter().flat_map(|s| s.rows.clone()).collect();
                     let empty_note = owner.empty_note.clone();
                     let refreshed = owner.refreshed;
-                    owner.draw(f, &rows, all, &message, colour, |f, mut area, pane| {
-                        if !headers && area.height > 1 {
-                            let header = sections.first().map_or(title.as_str(), |s| &s.header);
-                            f.render_widget(
-                                Paragraph::new(Span::styled(
-                                    activity::label(header, usize::from(area.width)),
-                                    Style::default().add_modifier(Modifier::BOLD),
-                                )),
-                                Rect { height: 1, ..area },
+                    owner.draw(
+                        f,
+                        &rows,
+                        all,
+                        (&message, message_team.as_deref()),
+                        colour,
+                        |f, mut area, pane| {
+                            if let Some(inst) = one.filter(|_| area.height > 1) {
+                                let header = sections.first().map_or(title.as_str(), |s| &s.header);
+                                let header = activity::label(header, usize::from(area.width));
+                                let mut line = Line::default();
+                                owner
+                                    .colours
+                                    .push_root(&mut line, &header, &inst.id, colour);
+                                f.render_widget(
+                                    Paragraph::new(line)
+                                        .style(Style::default().add_modifier(Modifier::BOLD)),
+                                    Rect { height: 1, ..area },
+                                );
+                                area.y += 1;
+                                area.height -= 1;
+                            }
+                            (tree_height, tree_rows) = draw_tree(
+                                f,
+                                area,
+                                pane,
+                                &sections,
+                                &lines,
+                                &mut table_state,
+                                empty_note.as_deref(),
+                                colour,
+                                animate.then_some(spin),
+                                refreshed,
                             );
-                            area.y += 1;
-                            area.height -= 1;
-                        }
-                        (tree_height, tree_rows) = draw_tree(
-                            f,
-                            area,
-                            pane,
-                            &sections,
-                            &lines,
-                            &mut table_state,
-                            empty_note.as_deref(),
-                            colour,
-                            animate.then_some(spin),
-                            refreshed,
-                        );
-                        tree_enter_hint(&sections, &lines, table_state.selected(), tree_height)
-                    });
+                            tree_enter_hint(&sections, &lines, table_state.selected(), tree_height)
+                        },
+                    );
                 } else {
                     tree_height = draw(
                         f,
@@ -1351,6 +1488,7 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
             _ => continue,
         };
         message.clear();
+        message_team = None;
         let selected = table_state.selected().unwrap_or(0);
         if owner_mode {
             if let Some(movement) = console::Movement::from_key(key) {
@@ -1410,6 +1548,7 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
                     let Some(row) = r.map(|r| &section.tree[r]) else {
                         message =
                             format!("{} is a team; select one of its members", section.inst.id);
+                        message_team = Some(section.inst.id.clone());
                         continue 'interactive;
                     };
                     match TreeEnter::for_row(row) {
@@ -2280,6 +2419,7 @@ mod fold_tests {
     fn owner_tree_shows_position_only_when_rows_overflow_and_the_cue_fits() {
         use ratatui::style::Color;
 
+        let colours = RootColours::from_paths(["bridges", "roads"]);
         let team = "roads/west/upper-deck-inspection";
         let mut member = status(team, "crew-oak", None, "member", "idle");
         let plain = [section(vec![member.clone()], true)];
@@ -2290,6 +2430,7 @@ mod fold_tests {
                 .into(),
         );
         let wrapped = [section(vec![member], true)];
+        let cue = format!("{team}/crew-oak · row 2/2");
         let mut terminal = Terminal::new(TestBackend::new(60, 4)).unwrap();
         let mut render = |sections: &[Section], width, height, selected, owner| {
             terminal.backend_mut().resize(width, height);
@@ -2300,6 +2441,7 @@ mod fold_tests {
                     TreePane::Open {
                         rule: Rect::new(area.x, area.bottom(), area.width, height - area.height),
                         title: "Activity · UTC",
+                        colours: &colours,
                     }
                 } else {
                     TreePane::Boxed("Tree")
@@ -2318,15 +2460,31 @@ mod fold_tests {
                 );
             });
             let bottom = screen.lines().last().unwrap();
+            let buffer = terminal.backend().buffer();
             if let Some(byte) = bottom.find("row ") {
                 let x = Span::raw(&bottom[..byte]).width() as u16;
-                let cell = &terminal.backend().buffer()[(x, height - 1)];
+                let cell = &buffer[(x, height - 1)];
                 assert_eq!(cell.fg, Color::Reset, "{screen}");
                 assert_eq!(cell.modifier, Modifier::empty(), "{screen}");
             }
+            if let Some(byte) = bottom.find(&cue) {
+                let start = Span::raw(&bottom[..byte]).width() as u16;
+                for (offset, glyph) in cue.chars().enumerate() {
+                    let fg = if offset < "roads".len() {
+                        Color::Indexed(214)
+                    } else {
+                        Color::Reset
+                    };
+                    assert_eq!(
+                        buffer[(start + offset as u16, height - 1)].fg,
+                        fg,
+                        "cue cell {offset} ({glyph:?}): {screen}"
+                    );
+                }
+            }
             screen
         };
-        let address = format!("{team}/crew-oak · row 2/2 ─");
+        let address = format!("{cue} ─");
         for (sections, height) in [(&plain, 2), (&wrapped, 3)] {
             let overflow = render(sections, 80, height, Some(1), true);
             assert!(overflow.ends_with(&address), "{overflow}");
@@ -2415,6 +2573,7 @@ mod fold_tests {
                 let pane = TreePane::Open {
                     rule: Rect::new(area.x, area.bottom(), area.width, 1),
                     title: "Activity hidden",
+                    colours: &RootColours::default(),
                 };
                 (height, rows) = draw_tree(
                     frame, area, pane, &sections, &lines, &mut state, None, false, None, UNIX_EPOCH,

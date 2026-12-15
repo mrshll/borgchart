@@ -24,7 +24,7 @@ impl Console {
         frame: &mut Frame,
         rows: &[runtime::StatusRow],
         all: bool,
-        notice: &str,
+        notice: (&str, Option<&str>),
         colour: bool,
         draw_tree: impl FnOnce(&mut Frame, Rect, TreePane<'_>) -> Option<Hint>,
     ) {
@@ -58,13 +58,29 @@ impl Console {
         } else {
             "Activity hidden"
         };
-        let enter = draw_tree(frame, tree, TreePane::Open { rule, title });
+        let enter = draw_tree(
+            frame,
+            tree,
+            TreePane::Open {
+                rule,
+                title,
+                colours: &self.colours,
+            },
+        );
         if show_activity {
             self.draw_activity(frame, content, colour);
         }
 
+        let (notice, team) = notice;
         if !notice.is_empty() {
-            draw_footer(frame, footer, notice, [], colour);
+            draw_footer(
+                frame,
+                footer,
+                notice,
+                [],
+                colour,
+                team.map(|team| (&self.colours, team)),
+            );
             return;
         }
         draw_footer(
@@ -75,12 +91,16 @@ impl Console {
                 .into_iter()
                 .chain([fold_action(all), ("r", "refresh"), ("q", "quit")]),
             colour,
+            None,
         );
     }
 
     fn draw_activity(&self, frame: &mut Frame, area: Rect, colour: bool) {
         frame.render_widget(
-            Paragraph::new(self.activity.lines(area.width, area.height, colour)),
+            Paragraph::new(
+                self.activity
+                    .lines(area.width, area.height, colour, &self.colours),
+            ),
             area,
         );
     }
@@ -107,14 +127,14 @@ pub(in crate::tui) fn draw_rule(
     frame: &mut Frame,
     area: Rect,
     title: &str,
-    position: Option<&str>,
+    position: Option<Line<'static>>,
     colour: bool,
 ) {
     if area.is_empty() {
         return;
     }
     let width = usize::from(area.width);
-    let position_width = position.map_or(0, |text| Span::raw(text).width() + 3);
+    let position_width = position.as_ref().map_or(0, |position| position.width() + 3);
     let title = label(
         title,
         width.saturating_sub(position_width + RULE_TITLE_PADDING),
@@ -134,7 +154,9 @@ pub(in crate::tui) fn draw_rule(
         style,
     ));
     if let Some(position) = position {
-        line.push_span(Span::raw(format!(" {position} ")));
+        line.push_span(Span::raw(" "));
+        line.spans.extend(position.spans);
+        line.push_span(Span::raw(" "));
         line.push_span(Span::styled("─", style));
     }
     frame.render_widget(Paragraph::new(line), area);
@@ -252,7 +274,14 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(120, 24)).unwrap();
         let mut draw = |colour| {
             paint(&mut terminal, |frame| {
-                console.draw(frame, &section.rows, false, "", colour, |_, _, _| None);
+                console.draw(
+                    frame,
+                    &section.rows,
+                    false,
+                    ("", None),
+                    colour,
+                    |_, _, _| None,
+                );
             })
         };
         let plain = draw(false);
@@ -279,7 +308,7 @@ mod tests {
                     frame,
                     &sections[0].rows,
                     false,
-                    "",
+                    ("", None),
                     true,
                     |f, area, pane| {
                         let mut table = TableState::default().with_selected(Some(0));
@@ -344,7 +373,7 @@ mod tests {
     }
 
     #[test]
-    fn activity_separates_endpoint_colours_and_distinguishes_owner_in_monochrome() {
+    fn activity_leaves_relative_endpoints_neutral_and_distinguishes_owner_in_monochrome() {
         use ratatui::style::Color;
 
         let mut console = Console::default();
@@ -397,23 +426,10 @@ mod tests {
                 let team = "roads-west";
                 let expected = format!("{team}  12:00  {from} -> {to}  {preview}");
                 assert_eq!(text.lines().nth(y).unwrap().trim_end(), expected);
-                let from_start = team.len() + "  12:00  ".len();
-                let arrow_start = from_start + from.len();
-                let to_start = arrow_start + " -> ".len();
-                let to_end = to_start + to.len();
-                let sender = &buffer[(from_start as u16, y as u16)];
-                let recipient = &buffer[(to_start as u16, y as u16)];
-                if colour {
-                    assert_ne!(sender.fg, Color::Reset);
-                    assert_ne!(recipient.fg, Color::Reset);
-                    assert_ne!(sender.fg, recipient.fg);
-                }
                 for x in 0..expected.len() {
                     let cell = &buffer[(x as u16, y as u16)];
-                    let fg = if colour && (from_start..arrow_start).contains(&x) {
-                        sender.fg
-                    } else if colour && (to_start..to_end).contains(&x) {
-                        recipient.fg
+                    let fg = if colour && x < team.len() {
+                        Color::Indexed(39)
                     } else {
                         Color::Reset
                     };
@@ -430,6 +446,8 @@ mod tests {
 
     #[test]
     fn activity_keeps_child_routes_distinct_from_other_roots_without_their_sections() {
+        use ratatui::style::Color;
+
         let (_, section) = example();
         let mut console = Console::default();
         for (i, (to, body)) in [
@@ -456,22 +474,44 @@ mod tests {
         }
         // No span-fir section. Conversely, the inspection root only has a section.
         console.activity.name_members(&[section]);
+        console.colours = crate::tui::RootColours::from_paths(["roads-west-bridge-inspection"]);
         let mut terminal = Terminal::new(TestBackend::new(120, 5)).unwrap();
         let screen = paint(&mut terminal, |frame| {
-            console.draw_activity(frame, frame.area(), false);
+            console.draw_activity(frame, frame.area(), true);
         });
-        for route in [
-            "roads-east/span-fir/crew-ash  Child crew",
-            "span-fir/crew-ash  Other tree crew",
-            "span-oak/crew-ash  Oak crew",
-            "roads-east/roads-east/span-fir/crew-ash  Deep crew",
-            "roads-east/roads-west-bridge-inspection/crew-ash  Inspection crew",
+        let buffer = terminal.backend().buffer();
+        for (route, root, index) in [
+            ("roads-east/span-fir/crew-ash  Child crew", "roads-east", 39),
+            ("span-fir/crew-ash  Other tree crew", "span-fir", 214),
+            ("span-oak/crew-ash  Oak crew", "", 0),
+            (
+                "roads-east/roads-east/span-fir/crew-ash  Deep crew",
+                "roads-east",
+                39,
+            ),
+            (
+                "roads-east/roads-west-bridge-inspection/crew-ash  Inspection crew",
+                "roads-east",
+                39,
+            ),
         ] {
-            let expected = format!("roads-east  01:02  lead-owl -> {route}");
-            assert!(
-                screen.lines().any(|row| row.trim_end() == expected),
-                "{screen}"
-            );
+            let prefix = "roads-east  01:02  lead-owl -> ";
+            let y = screen
+                .lines()
+                .position(|row| row.trim_end() == format!("{prefix}{route}"))
+                .unwrap_or_else(|| panic!("{screen}"));
+            for x in 0..route.len() {
+                let expected = if x < root.len() {
+                    Color::Indexed(index)
+                } else {
+                    Color::Reset
+                };
+                assert_eq!(
+                    buffer[((prefix.len() + x) as u16, y as u16)].fg,
+                    expected,
+                    "{route}"
+                );
+            }
         }
     }
 
@@ -558,8 +598,8 @@ mod tests {
                     let (sender, _) = route.split_once(arrow).unwrap();
                     let from = Span::raw(team).width() + clock.len();
                     let to = from + Span::raw(sender).width() + arrow.len();
-                    assert_ne!(buffer[(from as u16, 0)].fg, Color::Reset, "{screen}");
-                    assert_ne!(buffer[(to as u16, 0)].fg, Color::Reset, "{screen}");
+                    assert_eq!(buffer[(from as u16, 0)].fg, Color::Reset, "{screen}");
+                    assert_eq!(buffer[(to as u16, 0)].fg, Color::Reset, "{screen}");
                     let cut = &buffer[(width - 1, 0)];
                     assert_eq!(cut.symbol(), "…", "{screen}");
                     assert_eq!((cut.fg, cut.bg), (Color::Reset, Color::Reset), "{screen}");
@@ -658,7 +698,7 @@ mod tests {
 
         let mut terminal = Terminal::new(TestBackend::new(90, 220)).unwrap();
         let screen = paint(&mut terminal, |frame| {
-            console.draw(frame, &[], false, "", false, |_, _, _| None);
+            console.draw(frame, &[], false, ("", None), false, |_, _, _| None);
         });
         let traffic: Vec<_> = screen.lines().filter(|row| row.contains(" -> ")).collect();
         assert_eq!(traffic.len(), 64);

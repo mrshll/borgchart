@@ -7,6 +7,7 @@ use crate::tmux::StatusRead;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::activity::Activity;
+use super::colours::RootColours;
 use super::refresh_progress::Progress;
 use super::{REFRESH, Section};
 
@@ -21,6 +22,7 @@ const STALE_AFTER: Duration = REFRESH.saturating_mul(2);
 
 pub(super) struct Console {
     activity: Activity,
+    pub(super) colours: RootColours,
     unavailable: Vec<String>,
     pub(super) refreshed: SystemTime,
     displayed: Instant,
@@ -91,6 +93,7 @@ impl Default for Console {
     fn default() -> Self {
         Self {
             activity: Activity::default(),
+            colours: RootColours::default(),
             unavailable: Vec::new(),
             refreshed: SystemTime::now(),
             displayed: Instant::now(),
@@ -112,6 +115,7 @@ impl Console {
         self.displayed = Instant::now();
         self.empty_note = local.empty_note;
         self.activity = local.activity;
+        self.colours = local.colours;
         self.unavailable = local.unavailable;
         local.sections
     }

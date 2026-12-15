@@ -82,15 +82,12 @@ impl Console {
                 break;
             }
             line.push_span(Span::raw(gap));
-            let style = tone_style(tone, colour);
-            line.push_span(Span::styled(
-                text,
-                if tone == Tone::Alert {
-                    style.add_modifier(Modifier::BOLD)
-                } else {
-                    style
-                },
-            ));
+            let style = match tone {
+                Tone::Busy => Style::default(),
+                Tone::Alert => tone_style(tone, colour).add_modifier(Modifier::BOLD),
+                _ => tone_style(tone, colour),
+            };
+            line.push_span(Span::styled(text, style));
         }
         let remaining = width - line.width();
         let progress = [false, true]
@@ -131,7 +128,13 @@ impl Console {
                     .collect::<String>()
                     .replace(['\n', '\u{2028}', '\u{2029}'], " ");
                 line.push_span(Span::raw(": "));
-                line.push_span(Span::raw(label(&names, name_width)));
+                let visible = label(&names, name_width);
+                for (i, (name, root)) in visible.split(", ").zip(&self.unavailable).enumerate() {
+                    if i > 0 {
+                        line.push_span(Span::raw(", "));
+                    }
+                    self.colours.push_root(&mut line, name, root, colour);
+                }
             }
         } else {
             let compact = match (age, activity) {
@@ -158,7 +161,48 @@ impl Console {
 
 #[cfg(test)]
 mod tests {
+    use ratatui::buffer::Buffer;
+    use ratatui::layout::Rect;
+    use ratatui::style::Color;
+    use ratatui::widgets::{Paragraph, Widget};
+
     use super::Console;
+    use crate::tui::colours::RootColours;
+
+    #[test]
+    fn unavailable_activity_keeps_root_accents_when_the_last_name_is_clipped() {
+        let console = Console {
+            unavailable: vec!["roads-east".into(), "roads-west".into()],
+            colours: RootColours::from_paths(["roads-east", "roads-west"]),
+            ..Console::default()
+        };
+        let area = Rect::new(0, 0, 40, 1);
+        let prefix = "! activity unavailable: ";
+        for colour in [true, false] {
+            let warning = console
+                .warning_line(None, usize::from(area.width), colour)
+                .unwrap();
+            assert_eq!(warning.width(), usize::from(area.width));
+            let mut buffer = Buffer::empty(area);
+            Paragraph::new(warning).render(area, &mut buffer);
+            let text: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
+            assert_eq!(text, format!("{prefix}roads-east, roa…"));
+
+            let mut x = prefix.len();
+            for (name, accent) in [
+                ("roads-east", Color::Indexed(39)),
+                (", ", Color::Reset),
+                ("roa…", Color::Indexed(214)),
+            ] {
+                let end = x + name.chars().count();
+                let fg = if colour { accent } else { Color::Reset };
+                for cell in &buffer.content[x..end] {
+                    assert_eq!(cell.fg, fg, "{name:?} in {text:?}");
+                }
+                x = end;
+            }
+        }
+    }
 
     #[test]
     fn narrow_warnings_keep_each_cause_visible_when_it_fits() {

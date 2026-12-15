@@ -8,13 +8,12 @@ use ratatui::buffer::CellWidth;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
+use super::colours::{RootColours, root_of};
+use super::{Section, safe_chars};
 use crate::bus::record::{EXTERNAL_PREFIX, Record};
 use crate::bus::store::ACTIVITY_LIMIT;
 use crate::bus::time::parse_utc;
 use crate::registry::split_id;
-use crate::tree::palette;
-
-use super::{Section, rgb, safe_chars};
 
 const PREVIEW_BYTES: usize = 1024;
 const ROUTE_CELLS: usize = 15; // HH:MM, three gaps of two cells, and " -> ".
@@ -149,7 +148,13 @@ impl Activity {
         }
     }
 
-    pub(super) fn lines(&self, width: u16, height: u16, colour: bool) -> Vec<Line<'_>> {
+    pub(super) fn lines(
+        &self,
+        width: u16,
+        height: u16,
+        colour: bool,
+        colours: &RootColours,
+    ) -> Vec<Line<'_>> {
         if self.rows.is_empty() && height > 0 {
             return vec![Line::raw("No recent messages")];
         }
@@ -157,7 +162,7 @@ impl Activity {
             .values()
             .rev()
             .take(usize::from(height))
-            .map(|traffic| traffic.line(usize::from(width), colour, &self.roots))
+            .map(|traffic| traffic.line(usize::from(width), colour, &self.roots, colours))
             .collect()
     }
 }
@@ -197,9 +202,15 @@ fn short_names<'a>(
 }
 
 impl Traffic {
-    fn line(&self, width: usize, colour: bool, roots: &BTreeSet<String>) -> Line<'_> {
+    fn line(
+        &self,
+        width: usize,
+        colour: bool,
+        roots: &BTreeSet<String>,
+        colours: &RootColours,
+    ) -> Line<'_> {
         let team_style = if colour {
-            Style::default().add_modifier(Modifier::BOLD)
+            colours.style(&self.team, true).add_modifier(Modifier::BOLD)
         } else {
             Style::default()
         };
@@ -209,32 +220,18 @@ impl Traffic {
             let to = self.to.relative(&self.team, roots);
             let available = width - ROUTE_CELLS;
             let preview = Span::raw(&self.preview).width().min(PREVIEW_RESERVE);
-            let [team_width, from_width, to_width] =
-                fit_labels([self.team.len(), from.len(), to.len()], available - preview);
-            let endpoint_ink = |value| {
-                if colour {
-                    Style::default().fg(rgb(value))
-                } else {
-                    Style::default()
-                }
-            };
-            line.push_span(Span::styled(clipped(&self.team, team_width, 0), team_style));
+            let [team_width, from_width, to_width] = fit_labels(
+                [self.team.len(), from.text.len(), to.text.len()],
+                available - preview,
+            );
+            push_clipped(&mut line, &self.team, team_width, 0, team_style, None);
             line.push_span(Span::raw(format!("  {}  ", self.clock)));
-            line.push_span(Span::styled(
-                clip_endpoint(&from, from_width),
-                endpoint_ink(palette::BUSY),
-            ));
+            from.push(&mut line, from_width, colours, colour);
             line.push_span(Span::raw(" -> "));
-            line.push_span(Span::styled(
-                clip_endpoint(&to, to_width),
-                endpoint_ink(palette::ODD),
-            ));
+            to.push(&mut line, to_width, colours, colour);
             line.push_span(Span::raw("  "));
         } else if width >= 7 {
-            line.push_span(Span::styled(
-                clipped(&self.team, (width - 2) / 2, 0),
-                team_style,
-            ));
+            push_clipped(&mut line, &self.team, (width - 2) / 2, 0, team_style, None);
             line.push_span(Span::raw("  "));
         }
         line.push_span(Span::raw(label(
@@ -268,51 +265,61 @@ impl Endpoint {
         }
     }
 
-    fn relative(&self, root: &str, roots: &BTreeSet<String>) -> String {
-        match self.team.as_deref() {
-            None => self.name.clone(),
-            Some(team) if team == root => self.name.clone(),
-            Some(team) => {
-                let path = team
-                    .strip_prefix(root)
-                    .and_then(|tail| tail.strip_prefix('/'))
-                    .filter(|path| {
-                        // Keep the root when the relative path could be a qualified route.
-                        let first = root_of(path);
-                        first != root && !roots.contains(first)
-                    })
-                    .unwrap_or(team);
-                format!("{path}/{}", self.name)
-            }
+    fn relative(&self, root: &str, roots: &BTreeSet<String>) -> Route<'_> {
+        let Some(team) = self.team.as_deref().filter(|&team| team != root) else {
+            return Route {
+                text: self.name.clone(),
+                root: None,
+            };
+        };
+        let relative = team
+            .strip_prefix(root)
+            .and_then(|tail| tail.strip_prefix('/'))
+            .filter(|path| {
+                // Keep the root when the relative path could be a qualified route.
+                let first = root_of(path);
+                first != root && !roots.contains(first)
+            });
+        Route {
+            text: format!("{}/{}", relative.unwrap_or(team), self.name),
+            root: relative.is_none().then(|| root_of(team)),
         }
     }
 }
 
-fn root_of(path: &str) -> &str {
-    path.split_once('/').map_or(path, |(root, _)| root)
+struct Route<'a> {
+    text: String,
+    root: Option<&'a str>,
 }
 
-fn clip_endpoint(text: &str, width: usize) -> String {
-    if text.len() <= width {
-        return text.to_owned();
+impl Route<'_> {
+    fn push(&self, line: &mut Line<'_>, width: usize, colours: &RootColours, colour: bool) {
+        let text = &self.text;
+        let neutral = Style::default();
+        let accent = self
+            .root
+            .map(|root| (root.len(), colours.style(root, colour)));
+        if text.len() > width {
+            if let Some(name) = text.strip_prefix('@') {
+                line.push_span(Span::raw("@"));
+                push_clipped(line, name, width - 1, 0, neutral, None);
+                return;
+            }
+            if width >= 5
+                && let Some((path, name)) = text.rsplit_once('/')
+            {
+                let available = width - 1;
+                let path_width = path
+                    .len()
+                    .min((available - name.len().min(4)).max(available / 2));
+                push_clipped(line, path, path_width, 4, neutral, accent);
+                line.push_span(Span::raw("/"));
+                push_clipped(line, name, available - path_width, 0, neutral, None);
+                return;
+            }
+        }
+        push_clipped(line, text, width, 0, neutral, accent);
     }
-    if let Some(name) = text.strip_prefix('@') {
-        return format!("@{}", clipped(name, width - 1, 0));
-    }
-    if width >= 5
-        && let Some((path, name)) = text.rsplit_once('/')
-    {
-        let available = width - 1;
-        let path_width = path
-            .len()
-            .min((available - name.len().min(4)).max(available / 2));
-        return format!(
-            "{}/{}",
-            clipped(path, path_width, 4),
-            clipped(name, available - path_width, 0)
-        );
-    }
-    clipped(text, width, 0)
 }
 
 fn prefix(text: &str) -> &str {
@@ -331,19 +338,39 @@ fn endpoint<'a>(tree: &'a str, address: &'a str) -> (Option<&'a str>, &'a str) {
     (Some(team), name)
 }
 
-// Validated ASCII addresses can be measured and sliced without scanning the
-// part that will be elided.
-pub(super) fn clipped(text: &str, width: usize, min_tail: usize) -> String {
+// Keep the original byte positions of the visible parts of an ASCII address.
+// Only an omission entirely within the root takes the root's accent.
+pub(super) fn push_clipped(
+    line: &mut Line<'_>,
+    text: &str,
+    width: usize,
+    min_tail: usize,
+    style: Style,
+    accent: Option<(usize, Style)>,
+) {
+    let (root_end, root_style) = accent.unwrap_or((0, style));
+    let push = |line: &mut Line<'_>, start: usize, end: usize| {
+        let split = root_end.clamp(start, end);
+        if start < split {
+            line.push_span(Span::styled(text[start..split].to_owned(), root_style));
+        }
+        if split < end {
+            line.push_span(Span::styled(text[split..end].to_owned(), style));
+        }
+    };
     if text.len() <= width {
-        return text.to_owned();
+        push(line, 0, text.len());
+    } else if width > 0 {
+        let remaining = width - 1;
+        let head = remaining.saturating_sub(min_tail) / 2;
+        let tail = text.len() - (remaining - head);
+        push(line, 0, head);
+        line.push_span(Span::styled(
+            "…",
+            if tail <= root_end { root_style } else { style },
+        ));
+        push(line, tail, text.len());
     }
-    if width == 0 {
-        return String::new();
-    }
-    let remaining = width - 1;
-    let head = remaining.saturating_sub(min_tail) / 2;
-    let tail = remaining - head;
-    format!("{}…{}", &text[..head], &text[text.len() - tail..])
 }
 
 pub(super) fn label(name: &str, width: usize) -> String {

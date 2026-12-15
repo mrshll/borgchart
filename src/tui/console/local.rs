@@ -12,6 +12,7 @@ use crate::tmux::StatusRead;
 
 use super::{Activity, Section};
 use crate::tui::REFRESH;
+use crate::tui::colours::RootColours;
 use crate::tui::refresh_progress::{Outcome, Progress};
 
 const COMPLETION_POLL: Duration = Duration::from_millis(40);
@@ -21,6 +22,7 @@ pub(in crate::tui) struct Local {
     pub(super) sections: Vec<Section>,
     pub(super) unavailable: Vec<String>,
     pub(super) activity: Activity,
+    pub(super) colours: RootColours,
     pub(super) empty_note: Option<String>,
     tree_partial: bool,
     #[cfg(feature = "test-support")]
@@ -61,6 +63,11 @@ impl Local {
             }
             sections.push(section);
         }
+        let colours = RootColours::from_paths(
+            sections
+                .iter()
+                .flat_map(|s| s.rows.iter().map(|row| row.instance.as_str())),
+        );
         activity.name_members(&sections);
         read.check()?;
         if let Some(inst) = one {
@@ -86,6 +93,7 @@ impl Local {
             sections,
             unavailable,
             activity,
+            colours,
             empty_note,
             tree_partial,
             #[cfg(feature = "test-support")]

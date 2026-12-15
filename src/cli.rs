@@ -280,9 +280,11 @@ enum Command {
     ///
     /// On a terminal, state precedes vendor/model or template. A summary band above
     /// the tree counts working and idle members, rows needing
-    /// you and unacked messages. Painted output uses a filled red state label
-    /// for attention and a gold ◆ for running teams. Working marks spin in
-    /// --watch and --interactive; NO_COLOR suppresses painting and motion.
+    /// you and unacked messages. Painted status, watch and in-team interactive
+    /// status use a filled red state label for attention and a gold ◆ for running
+    /// teams. The outside console colours root names and their child team
+    /// diamonds. Working marks spin in --watch and --interactive. NO_COLOR
+    /// suppresses painting and motion.
     Status {
         /// The team (default: every top-level team and its child teams).
         #[arg(value_name = "TEAM", add = crate::complete::instances())]
