@@ -26,7 +26,7 @@ enum Action {
         #[arg(long)]
         once: bool,
     },
-    /// Read a top-level post
+    /// Read a top-level post and up to four attachments
     Read { ts: String },
     /// Read up to 200 thread messages by timestamp or request ID
     Thread { ts: String },
@@ -80,6 +80,9 @@ fn read(api: &Api, ts: &str, thread: bool) -> Result<()> {
         plugin::UNTRUSTED_HEADER,
         api::render(&messages, usize::MAX)
     );
+    if !thread {
+        print!("{}", api::render_attachments(&messages[0]));
+    }
     Ok(())
 }
 fn run(action: Action) -> Result<()> {

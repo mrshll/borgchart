@@ -315,6 +315,42 @@ pub fn render(messages: &[Value], chars: usize) -> String {
     output
 }
 
+pub fn render_attachments(message: &Value) -> String {
+    const MAX_ITEMS: usize = 4;
+    const MAX_CHARS: usize = 2000;
+    let Some(items) = message["attachments"].as_array() else {
+        return String::new();
+    };
+    let mut output = String::new();
+    'items: for (index, item) in items.iter().take(MAX_ITEMS).enumerate() {
+        for key in ["title", "title_link", "text"] {
+            let Some(value) = item[key].as_str().filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let value: String = safe(value).chars().take(MAX_CHARS).collect();
+            let field = format!("Attachment {} {key}: {value}", index + 1);
+            output.push_str(&plugin::frame(&field));
+            if output.chars().count() > MAX_CHARS {
+                break 'items;
+            }
+        }
+    }
+    if items.len() > MAX_ITEMS || output.chars().count() > MAX_CHARS {
+        let marker = plugin::frame("[truncated]");
+        let limit = MAX_CHARS - marker.len() - 1;
+        if let Some((end, _)) = output.char_indices().nth(limit) {
+            output.truncate(end);
+            if output.ends_with("\n|") {
+                output.pop();
+            } else if !output.ends_with('\n') {
+                output.push('\n');
+            }
+        }
+        output.push_str(&marker);
+    }
+    output
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
