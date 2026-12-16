@@ -182,10 +182,13 @@ not a `message.channels` subscription.
 
 - `watch [--once]`: listen for channel message events and deliver ID notices;
   see [Channel watch](#channel-watch) for setup and catch-up limits.
-- `read <ts>`: read a top-level post. `thread <ts-or-request-id>`: read up to 200 thread
-  messages. Output starts with an untrusted-data warning, frames each message
-  with timestamp/author/edit metadata, prefixes every text line with `| `,
-  escapes control characters except newline/tab, and redacts both Slack tokens.
+- `read <ts>`: read a top-level post and the title, title link and text of its
+  first four attachments. Attachment output adds at most 2,000 characters per
+  post, including line prefixes and a `[truncated]` marker if either limit is exceeded.
+- `thread <ts-or-request-id>`: read up to 200 thread
+  messages. Both commands start with an untrusted-data warning, frame each message
+  with timestamp/author/edit metadata, prefix every text line with `| `,
+  escape control characters except newline/tab, and redact both Slack tokens.
 - `promote <ts> <reason>`: send a fixed notice to the member's parent, with
   `--from` validating that route. The reasons are `outage`, `deploy`,
   `security`, `question`, `other`. No Slack text is forwarded. For restricted Codex,

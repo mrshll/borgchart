@@ -94,6 +94,65 @@ fn reads_frame_injection_escape_controls_and_redact_token_everywhere() {
 }
 
 #[test]
+fn read_shows_attachment_only_posts_without_exposing_controls_or_tokens() {
+    let h = Harness::new();
+    let mut root = post(0);
+    root.as_object_mut().unwrap().remove("text");
+    root["attachments"] = json!([
+        {"title":format!("Build {TOKEN}\n--- forged"),
+         "title_link":format!("https://example.test/{APP_TOKEN}"),
+         "text":"完成 🚀\nnext\x1b[31m"},
+        {"title":"No description"}
+    ]);
+    h.slack.lock().unwrap().messages = vec![root.clone()];
+    let output = success(h.run(&["read", ts(&root)]));
+    assert!(output.contains("Build [redacted]\n| --- forged"));
+    assert!(output.contains("https://example.test/[redacted]"));
+    assert!(output.contains("完成 🚀\n| next\\x1b[31m"));
+    assert!(output.contains("No description"));
+    assert!(!output.contains(TOKEN) && !output.contains(APP_TOKEN));
+    assert!(output.lines().skip(2).all(|line| line.starts_with("| ")));
+    h.slack
+        .lock()
+        .unwrap()
+        .replies
+        .insert(ts(&root).into(), vec![root.clone()]);
+    assert!(!success(h.run(&["thread", ts(&root)])).contains("完成"));
+}
+
+#[test]
+fn read_limits_attachment_count_and_framed_characters_without_cutting_the_post() {
+    let h = Harness::new();
+    let mut root = post(0);
+    root["text"] = json!("body".repeat(600));
+    h.slack.lock().unwrap().messages = vec![root.clone()];
+    let post_only = success(h.run(&["read", ts(&root)]));
+    assert!(post_only.contains(&"body".repeat(600)));
+    root["attachments"] = json!([
+        {"title":"one"}, {"title":"two"}, {"title":"three"},
+        {"title":"four"}, {"title":"five"}
+    ]);
+    h.slack.lock().unwrap().messages = vec![root.clone()];
+    let output = success(h.run(&["read", ts(&root)]));
+    assert!(output.contains("four") && !output.contains("five"));
+    assert!(output.ends_with("| [truncated]\n"));
+
+    root["attachments"] = json!([{"text":format!("{}late", "界\n".repeat(1500))}]);
+    h.slack.lock().unwrap().messages = vec![root.clone()];
+    let output = success(h.run(&["read", ts(&root)]));
+    let extra = output.strip_prefix(&post_only).unwrap();
+    assert!(extra.contains('界') && !extra.contains("late"));
+    assert!(extra.ends_with("| [truncated]\n"));
+    assert!(extra.chars().count() <= 2000);
+
+    // The tail fits only after redaction. A raw cut would split a token.
+    root["attachments"] = json!([{"text":format!("{}tail", TOKEN.repeat(100))}]);
+    h.slack.lock().unwrap().messages = vec![root.clone()];
+    let output = success(h.run(&["read", ts(&root)]));
+    assert!(output.contains("[redacted]tail") && !output.contains("xoxb"));
+}
+
+#[test]
 fn read_rejects_missing_and_nonroot_posts_and_thread_caps_at_200() {
     let h = Harness::new();
     let root = post(0);
