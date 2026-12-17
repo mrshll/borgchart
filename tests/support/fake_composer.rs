@@ -12,6 +12,7 @@
 //! `on_paste=none|dialog|append:<text>` (a person typing during the paste),
 //! `after_enter=garbage` (an unreadable screen after Enter).
 //! `fold=on` folds Claude pastes over 3 lines or 800 characters.
+//! `shortcut=on` shows Claude's agent shortcut while the box is empty.
 //! `mode=capture` draws the `capture` file, with its pane title on the first line.
 
 use std::io::{Read, Write};
@@ -40,6 +41,8 @@ struct Fake {
     dir: PathBuf,
     mode: Mode,
     insert: bool,
+    pasted: bool,
+    shortcut: bool,
     buffer: String,
     enter_submits: bool,
     on_paste: String,
@@ -108,6 +111,7 @@ impl Fake {
                 "on_paste" => self.on_paste = v.to_string(),
                 "after_enter" => self.after_enter = v.to_string(),
                 "fold" => self.fold = v == "on",
+                "shortcut" => self.shortcut = v == "on",
                 _ => {}
             }
         }
@@ -204,11 +208,15 @@ impl Fake {
                 if self.buffer.starts_with("[Pasted text #") {
                     lines.push("  paste again to expand".into());
                 }
-                lines.push(if self.insert {
-                    "  \x1b[38;5;246m-- INSERT --\x1b[39m ⏵⏵ auto mode on".into()
-                } else {
-                    "  ⏵⏵ auto mode on".into()
-                });
+                let mut footer = String::from("  ");
+                if self.insert {
+                    footer.push_str("\x1b[38;5;246m-- INSERT --\x1b[39m ");
+                }
+                footer.push_str("⏵⏵ auto mode on (shift+tab to cycle)");
+                if self.shortcut && self.buffer.is_empty() {
+                    footer.push_str(" · \x1b[38;5;246m← 1 agent\x1b[39m");
+                }
+                lines.push(footer);
             }
             (Vendor::Codex, mode) => {
                 title = if mode == Mode::Working {
@@ -250,7 +258,7 @@ impl Fake {
         let mut out = format!("\x1b[2J\x1b[H\x1b]0;{title}\x07");
         out.push_str(&lines.join("\r\n"));
         // Vim normal mode puts the cursor on the last character.
-        let col = if self.insert {
+        let col = if self.insert || (self.vendor == Vendor::Claude && self.pasted) {
             cursor.1
         } else {
             cursor.1.saturating_sub(1).max(2)
@@ -263,6 +271,7 @@ impl Fake {
 
     fn paste(&mut self, text: &str) {
         self.log(serde_json::json!({"event": "paste", "text": text}));
+        self.pasted = true;
         if self.vendor == Vendor::Claude
             && self.fold
             && (text.split('\n').count() > 3 || text.chars().count() > 800)
@@ -320,6 +329,8 @@ fn main() {
         dir,
         mode: Mode::Idle,
         insert: true,
+        pasted: false,
+        shortcut: false,
         buffer: String::new(),
         enter_submits: true,
         on_paste: String::new(),
@@ -384,6 +395,7 @@ fn main() {
                 continue;
             }
             let b = pending.remove(0);
+            fake.pasted = false;
             match b {
                 b'\r' => fake.enter(),
                 b'\n' => {

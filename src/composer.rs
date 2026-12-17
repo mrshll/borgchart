@@ -3,7 +3,8 @@
 //! The guarded wake only types into an input box it can read as empty. The
 //! box is between the last two horizontal rules; its first line starts with
 //! `❯`, later lines are indented two spaces, and the footer shows
-//! `-- INSERT --` in vim insert mode. A grey `❯` means a turn is running.
+//! `-- INSERT --` in Vim insert mode. Some footer shortcuts are visible
+//! only while the box is empty. A grey `❯` means a turn is running.
 //! Reading uses a styled capture (`tmux capture-pane -e`) to preserve that
 //! distinction. Anything outside this layout reads as `Unknown`.
 //!
@@ -159,12 +160,6 @@ pub fn plain(lines: &[Line]) -> String {
     out
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum VimMode {
-    Insert,
-    Normal,
-}
-
 /// The pane's width and cursor, read with the capture. Without them the
 /// readings that depend on them fail closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,7 +180,10 @@ pub struct View {
     pub lines: Vec<String>,
     /// The vendor marks a running turn on the box itself.
     pub busy: bool,
-    pub vim: Option<VimMode>,
+    /// The footer explicitly shows Vim insert mode.
+    pub vim_insert: bool,
+    /// The mode footer shows a shortcut reserved for empty input.
+    empty_shortcut: bool,
     /// The cursor as (box line, column after the indent), if it is in the box.
     pub cursor: Option<(usize, usize)>,
     /// Columns available to text on each box line.
@@ -216,22 +214,20 @@ impl View {
         if self.lines.len() != 1 || !self.lines[0].trim().is_empty() {
             return Reading::Draft;
         }
-        // Typed spaces move the cursor in insert mode; in normal mode one
-        // space leaves it where an empty box would.
-        match (self.vim, self.cursor) {
-            (_, Some((0, x))) if x > 0 => Reading::Draft,
-            (Some(VimMode::Insert), Some((0, 0))) => Reading::Empty,
-            (Some(VimMode::Normal), _) => Reading::Unknown(
-                "in vim normal mode an empty input box looks like one holding a space".into(),
-            ),
+        // A space can look like an empty box when the cursor is back at the start.
+        match self.cursor {
+            Some((0, x)) if x > 0 => Reading::Draft,
+            Some((0, 0)) if self.vim_insert || self.empty_shortcut => Reading::Empty,
+            Some((0, 0)) => Reading::Unknown("the blank input box could hold a space".into()),
             _ => Reading::Unknown("the cursor isn't where an empty input box puts it".into()),
         }
     }
 
     /// Verify a submitted message, including hard newlines and soft wrapping.
+    /// Pasting can hide the empty-box shortcut without showing a mode marker.
     /// The caller separately checks pane identity, dialogs and turn state.
     pub fn holds_submission(&self, text: &str) -> bool {
-        if self.lines.is_empty() || self.vim == Some(VimMode::Normal) {
+        if self.lines.is_empty() {
             return false;
         }
         let (Some(width), Some(cursor)) = (self.text_width, self.cursor) else {
@@ -380,6 +376,67 @@ fn continuation(line: &Line) -> Option<String> {
     line.text().starts_with("  ").then(|| text_after(line, 2))
 }
 
+/// A Vim mode marker starts an indented footer item.
+fn shows_vim_insert(line: &Line) -> bool {
+    line.text()
+        .trim_end()
+        .strip_prefix("  ")
+        .is_some_and(|item| item == "-- INSERT --" || item.starts_with("-- INSERT -- "))
+}
+
+/// Recognize an empty-only item in a known mode line.
+fn shows_empty_shortcut(line: &Line) -> bool {
+    const MANUAL: &str = "⏸ manual mode on";
+    const AUTO: &str = "⏵⏵ auto mode on (shift+tab to cycle)";
+    let text = line.text();
+    let Some((mode, items)) = text
+        .trim_end()
+        .strip_prefix("  ")
+        .and_then(|footer| footer.split_once(" · "))
+    else {
+        return false;
+    };
+    let (preceding_item, shortcut) = match items.rsplit_once(" · ") {
+        Some((item, shortcut)) => (Some(item), shortcut),
+        None => (None, items),
+    };
+    match (mode, shortcut, preceding_item) {
+        (AUTO | MANUAL, "← 1 agent", None)
+        | (MANUAL, "? for shortcuts", None)
+        | (MANUAL, "← 1 agent", Some("? for shortcuts")) => {}
+        (MANUAL, "← 1 agent", Some(item)) if is_pr_badge(item) => {}
+        _ => return false,
+    }
+    // A plain-text quote of the footer has no vendor shortcut styling.
+    line.0
+        .iter()
+        .rev()
+        .skip_while(|cell| cell.ch.is_whitespace())
+        .take(shortcut.chars().count())
+        .filter(|cell| !cell.ch.is_whitespace())
+        .all(|cell| cell.style.fg != Fg::Default)
+}
+
+fn is_pr_badge(item: &str) -> bool {
+    item.strip_prefix("PR #").is_some_and(|number| {
+        matches!(number.as_bytes().first(), Some(b'1'..=b'9'))
+            && number.bytes().all(|digit| digit.is_ascii_digit())
+    })
+}
+
+/// Only the observed transcript write warning can precede the mode line.
+fn shows_transcript_write_warning(line: &Line) -> bool {
+    const WARNING: &str = concat!(
+        "  ⚠ Transcript writes are failing (read-only filesystem — EROFS)",
+        " · recent messages may not be saved for resume",
+    );
+    line.text().trim_end() == WARNING
+        && line
+            .0
+            .get(2)
+            .is_some_and(|cell| cell.style.fg != Fg::Default)
+}
+
 /// The box's first screen row and its view (geometry not yet applied).
 fn claude_view(lines: &[Line]) -> Result<(usize, View), String> {
     let n = lines.len();
@@ -387,7 +444,6 @@ fn claude_view(lines: &[Line]) -> Result<(usize, View), String> {
         .rev()
         .find(|&i| is_rule(&lines[i]))
         .ok_or("no input box (no rule above the footer)")?;
-    let footer: Vec<String> = lines[bottom + 1..].iter().map(Line::text).collect();
     let top = (bottom.saturating_sub(MAX_BOX_LINES + 1)..bottom)
         .rev()
         .find(|&i| is_rule(&lines[i]))
@@ -413,12 +469,10 @@ fn claude_view(lines: &[Line]) -> Result<(usize, View), String> {
     for row in &rows[1..] {
         text.push(continuation(row).ok_or("an input box line isn't indented")?);
     }
-    let vim = if footer.is_empty() {
-        None
-    } else if footer.iter().any(|l| l.contains("-- INSERT --")) {
-        Some(VimMode::Insert)
-    } else {
-        Some(VimMode::Normal)
+    let footer = &lines[bottom + 1..];
+    let mode_line = match footer {
+        [warning, mode, ..] if shows_transcript_write_warning(warning) => Some(mode),
+        _ => footer.first(),
     };
     Ok((
         top + 1,
@@ -426,7 +480,8 @@ fn claude_view(lines: &[Line]) -> Result<(usize, View), String> {
             dim_placeholder,
             lines: text,
             busy,
-            vim,
+            vim_insert: footer.iter().any(shows_vim_insert),
+            empty_shortcut: !busy && mode_line.is_some_and(shows_empty_shortcut),
             cursor: None,
             text_width: None,
         },
@@ -487,7 +542,8 @@ mod tests {
             dim_placeholder: false,
             lines: lines.iter().map(|l| l.to_string()).collect(),
             busy: false,
-            vim: Some(VimMode::Insert),
+            vim_insert: true,
+            empty_shortcut: false,
             cursor: Some((last, lines[last].chars().count())),
             text_width: Some(width),
         }
@@ -545,11 +601,11 @@ mod tests {
         // Typed spaces moved the cursor.
         v.cursor = Some((0, 3));
         assert_eq!(v.reading(), Reading::Draft);
-        // Normal mode: one space would leave the cursor at 0.
+        // A space at the start of the box needs independent evidence.
         v.cursor = Some((0, 0));
-        v.vim = Some(VimMode::Normal);
+        v.vim_insert = false;
         assert!(matches!(v.reading(), Reading::Unknown(_)));
-        v.vim = Some(VimMode::Insert);
+        v.vim_insert = true;
         v.cursor = None;
         assert!(matches!(v.reading(), Reading::Unknown(_)));
     }
