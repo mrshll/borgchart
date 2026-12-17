@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::time::{Duration, Instant};
 
-use borgchart::composer::{self, Geometry, Reading, VimMode};
+use borgchart::composer::{self, Geometry, Reading};
 use borgchart::lifecycle::PaneIdentity;
 use borgchart::rules;
 use borgchart::state::StateDir;
@@ -75,6 +75,7 @@ fn edited(screen: &str, with: &str) -> String {
 fn claude_input_box_readings() {
     for (name, geo, want) in [
         ("empty", at(200, 2, 47), Reading::Empty),
+        ("empty-normal", at(200, 2, 47), Reading::Empty),
         ("draft", None, Reading::Draft),
         ("draft-normal", None, Reading::Draft),
         ("multiline", None, Reading::Draft),
@@ -90,8 +91,7 @@ fn claude_input_box_readings() {
         ("small", at(100, 2, 9)),
         // Without the cursor an empty box can't be told from typed spaces.
         ("empty", None),
-        // Vim normal mode: one typed space leaves the cursor where it was.
-        ("empty-normal", at(200, 2, 47)),
+        ("empty-normal", None),
     ] {
         assert!(
             matches!(composer::read(claude(name), geo), Reading::Unknown(_)),
@@ -174,10 +174,53 @@ fn whitespace_only_drafts_are_never_empty() {
 }
 
 #[test]
-fn vim_modes_are_read() {
-    let mode = |s| composer::view(s, None).unwrap().vim;
-    assert_eq!(mode(claude("empty")), Some(VimMode::Insert));
-    assert_eq!(mode(claude("empty-normal")), Some(VimMode::Normal));
+fn claude_plain_footer_shortcuts_only_prove_an_empty_box_at_the_start_cursor() {
+    let capture = claude("empty-normal");
+    let (box_screen, _) = capture.trim_end().rsplit_once('\n').unwrap();
+    for footer in [
+        "  ⏸ manual mode on · ? for shortcuts · ← 1 agent",
+        "  ⏸ manual mode on · ? for shortcuts",
+        "  ⏸ manual mode on · ← 1 agent",
+    ] {
+        let screen = format!("{box_screen}\n\x1b[38;5;248m{footer}\x1b[39m\n");
+        assert_eq!(composer::read(&screen, at(200, 2, 47)), Reading::Empty);
+        assert_eq!(composer::read(&screen, at(200, 3, 47)), Reading::Draft);
+        for geometry in [None, at(200, 1, 47), at(200, 2, 48)] {
+            assert!(matches!(
+                composer::read(&screen, geometry),
+                Reading::Unknown(_)
+            ));
+        }
+        for prompt in ["❯\u{a0}draft", "❯\u{a0}\n  "] {
+            let draft = screen.replace("❯\u{a0}", prompt);
+            assert_eq!(composer::read(&draft, at(200, 2, 47)), Reading::Draft);
+        }
+    }
+}
+
+#[test]
+fn claude_quote_status_line_or_malformed_shortcut_cannot_prove_emptiness() {
+    let capture = claude("empty-normal");
+    let (box_screen, _) = capture.trim_end().rsplit_once('\n').unwrap();
+    for footer in [
+        "",
+        "  ⏵⏵ auto mode on (shift+tab to cycle)",
+        "  ⏵⏵ auto mode on (shift+tab to cycle) · \x1b[38;5;246m← 1 agents",
+        "  ⏵⏵ auto mode on (shift+tab to cycle) ·\x1b[38;5;246m← 1 agent",
+        "  λ status · \x1b[38;5;248m← 1 agent",
+        "  › quoted text · \x1b[38;5;248m? for shortcuts",
+        "  ⏸ manual mode on · \x1b[38;5;248m? for shortcuts · unexpected text",
+        "  ⏸ manual mode on · ? for shortcuts · ← 1 agent",
+        "  unrelated status\n\x1b[38;5;248m  ⏸ manual mode on · ? for shortcuts",
+        "  ⏸ manual mode on\n  -- INSERT --",
+        "\x1b[38;5;248m  ← 1 agent",
+    ] {
+        let screen = format!("{box_screen}\n\x1b[39m{footer}\n");
+        assert!(
+            matches!(composer::read(&screen, at(200, 2, 47)), Reading::Unknown(_)),
+            "{footer:?}"
+        );
+    }
 }
 
 #[test]
@@ -228,6 +271,23 @@ fn claude_narrow_paste_verifies_exact_payload() {
             );
         }
     }
+}
+
+#[test]
+fn claude_paste_without_insert_marker_still_requires_exact_wraps_newlines_and_end_cursor() {
+    let capture =
+        screen!("claude-composer-reminder-60.ansi").replace("  -- INSERT --", "  ⏸ manual mode on");
+    let holds = |capture: &str, cursor_x, text| {
+        composer::view(capture, at(60, cursor_x, 47))
+            .unwrap()
+            .holds_submission(text)
+    };
+    assert!(holds(&capture, 27, REMINDER));
+    let hard_break = REMINDER.replace("at your", "at\nyour");
+    assert!(holds(&capture, 27, &hard_break));
+    assert!(!holds(&capture, 26, &hard_break));
+    let changed = capture.replace("msg list", "msg edit");
+    assert!(!holds(&changed, 27, &hard_break));
 }
 
 #[test]
@@ -819,6 +879,70 @@ fn claude_empty_normal_mode_stays_stored_without_claiming_a_draft() {
     assert!(e.events("paste").is_empty());
     assert!(e.events("enter").is_empty());
     assert_eq!(e.status_row()["delivery"]["outcome"], "stored");
+}
+
+#[test]
+fn claude_empty_shortcut_enables_typed_send_without_insert_marker() {
+    for (on_paste, want) in [("none", "typed"), ("append:changed", "uncertain")] {
+        let e = Env::new(Vendor::Claude);
+        e.send_setup(Vendor::Claude, false, false);
+        e.control(&format!("shortcut=on\non_paste={on_paste}"));
+        e.keys(&["Escape"]);
+        e.wait_for("the empty shortcut without INSERT", |e| {
+            let screen = e.screen();
+            screen.contains("← 1 agent") && !screen.contains("-- INSERT --")
+        });
+
+        let (_, out) = e.send_message("hello", &[]);
+        assert_eq!(out["delivery"], want, "{out}");
+        assert_eq!(e.events("paste").len(), 1);
+        let submitted = e.submissions();
+        if want == "typed" {
+            assert_eq!(submitted.len(), 1);
+            assert!(submitted[0].contains("\nhello\n"), "{submitted:?}");
+        } else {
+            assert!(e.events("enter").is_empty());
+            assert!(e.screen().contains("changed"));
+        }
+    }
+}
+
+#[test]
+fn claude_one_space_at_the_start_of_the_box_defers_without_pasting() {
+    let e = Env::new(Vendor::Claude);
+    e.send_setup(Vendor::Claude, false, false);
+    e.control("shortcut=on");
+    e.keys(&["Space", "Escape"]);
+    e.wait_for("a space with the cursor at the start", |e| {
+        let snap = wake::snapshot(&e.tmux, &e.pane()).unwrap();
+        snap.geometry.cursor_x == 2
+            && !snap.screen.contains("← 1 agent")
+            && !snap.screen.contains("-- INSERT --")
+    });
+
+    let (code, out) = e.send_message("hello", &[]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["delivery"], "stored", "{out}");
+    assert!(e.events("paste").is_empty());
+    assert!(e.events("enter").is_empty());
+}
+
+#[test]
+fn claude_running_turn_with_a_shortcut_but_no_insert_marker_defers() {
+    let e = Env::new(Vendor::Claude);
+    e.send_setup(Vendor::Claude, false, false);
+    e.control("mode=working\nshortcut=on");
+    e.keys(&["Escape"]);
+    e.wait_for("the working prompt and shortcut without INSERT", |e| {
+        let screen = e.screen();
+        screen.contains("Working…")
+            && screen.contains("← 1 agent")
+            && !screen.contains("-- INSERT --")
+    });
+    let (code, out) = e.send_message("hello", &[]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["delivery"], "stored", "{out}");
+    assert!(e.events("paste").is_empty());
 }
 
 #[test]

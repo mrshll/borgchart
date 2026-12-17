@@ -582,7 +582,10 @@ pub fn send_midturn_probe(vendor: Vendor, version: String) {
     let view = composer::view(&s.screen, Some(s.geometry)).unwrap();
     std::fs::write(
         root().join("send-mode.txt"),
-        format!("version={:?}, observed={:?}\n", run.version, view.vim),
+        format!(
+            "version={:?}, vim insert={}\n",
+            run.version, view.vim_insert
+        ),
     )
     .unwrap();
     let nonce = super::world::nonce();
@@ -802,8 +805,8 @@ impl Run {
         cmd
     }
 
-    /// (Re)start the vendor in a fresh pane and wait for its empty input box.
-    fn start(&self, cols: u32, rows: u32) {
+    /// (Re)start the vendor in a fresh pane.
+    fn spawn(&self, cols: u32, rows: u32) {
         let _ = self.tmux.run(&["kill-server"]);
         std::thread::sleep(Duration::from_millis(500));
         let cmd = self
@@ -834,6 +837,11 @@ impl Run {
             std::thread::sleep(Duration::from_secs(1));
             self.tmux.ok(&args).unwrap();
         }
+    }
+
+    /// Wait for an empty input box before a manual probe.
+    fn start(&self, cols: u32, rows: u32) {
+        self.spawn(cols, rows);
         let start = Instant::now();
         let startup_rules = rules::load(self.vendor).unwrap();
         while start.elapsed() < Duration::from_secs(30) {
@@ -1116,12 +1124,167 @@ impl Run {
         }
         "still busy after 180 s".into()
     }
+
+    /// Observe the real idle UI independently of the delivery predicate under test.
+    fn wait_for_idle_reply(&self, rules: &rules::RuleSet, receipt: Option<&str>) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(45);
+        while Instant::now() < deadline {
+            let snap = self.snap();
+            let text = composer::plain(&composer::parse(&snap.screen));
+            let state = rules.read(&snap.title, &text).state;
+            if snap.in_mode || state == rules::State::Blocked {
+                return false;
+            }
+            if state == rules::State::Idle
+                && receipt.is_none_or(|receipt| {
+                    text.lines()
+                        .any(|line| line.trim().trim_start_matches('●').trim() == receipt)
+                })
+                && composer::view(&snap.screen, Some(snap.geometry)).is_ok_and(|v| {
+                    !v.busy && v.cursor == Some((0, 0)) && (v.dim_placeholder || v.lines == [""])
+                })
+            {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        false
+    }
+
+    fn editor_delivery_cases(&mut self) {
+        let rules = rules::load(self.vendor).unwrap();
+        for (editor, vim) in [("Vim off", false), ("Vim normal", true)] {
+            // These fresh sessions use no tools and explicitly select the editor.
+            self.argv.truncate(1);
+            self.argv.extend([
+                "--settings".into(),
+                json!({"editorMode": if vim {"vim"} else {"normal"}, "leftArrowOpensAgents": true})
+                    .to_string(),
+                "--permission-mode".into(),
+                "default".into(),
+                "--tools".into(),
+                String::new(),
+                "--prompt-suggestions".into(),
+                "off".into(),
+            ]);
+            self.spawn(180, 50);
+            std::thread::sleep(Duration::from_secs(2));
+            let started = self.wait_for_idle_reply(&rules, None);
+            self.record(
+                &format!("{editor}: fresh idle session"),
+                "idle",
+                if started { "idle" } else { "unavailable" }.into(),
+            );
+            if !started {
+                self.save(&format!("{editor}: startup"));
+                continue;
+            }
+
+            let ready = format!("READY_{}", super::world::nonce());
+            let prompt = format!("Reply with only {ready}. Use no tools.");
+            self.paste(&prompt);
+            let snap = self.snap();
+            let text = composer::plain(&composer::parse(&snap.screen));
+            let can_submit = !snap.in_mode
+                && rules.read(&snap.title, &text).state != rules::State::Blocked
+                && composer::view(&snap.screen, Some(snap.geometry))
+                    .is_ok_and(|v| v.vim_insert == vim && v.holds(&prompt));
+            if can_submit {
+                self.keys(&["Enter"]);
+            }
+            let ready = can_submit && self.wait_for_idle_reply(&rules, Some(&ready));
+            self.record(
+                &format!("{editor}: initial reply"),
+                "idle with reply",
+                if ready {
+                    "idle with reply"
+                } else {
+                    "unavailable"
+                }
+                .into(),
+            );
+            if !ready {
+                self.save(&format!("{editor}: initial turn"));
+                continue;
+            }
+
+            if vim {
+                self.keys(&["Escape"]);
+            }
+            let snap = self.snap();
+            let plain = composer::plain(&composer::parse(&snap.screen));
+            let blank = !snap.in_mode
+                && rules.read(&snap.title, &plain).state == rules::State::Idle
+                && composer::view(&snap.screen, Some(snap.geometry)).is_ok_and(|v| {
+                    !v.busy
+                        && !v.dim_placeholder
+                        && !v.vim_insert
+                        && v.lines == [""]
+                        && v.cursor == Some((0, 0))
+                });
+            let case = format!("{editor}: send to empty idle box after a turn");
+            self.save(&case);
+            if !blank {
+                self.record(&case, "typed", "no blank box without INSERT".into());
+                continue;
+            }
+            let receipt = format!("RECEIVED_{}", super::world::nonce());
+            let out = self.send(&format!("Reply with only {receipt}. Use no tools."));
+            let delivered = out["delivery"] == "typed";
+            let replied = delivered && self.wait_for_idle_reply(&rules, Some(&receipt));
+            self.save(&format!("{editor}: after send"));
+            self.record_checked(
+                &case,
+                "typed",
+                show(&out),
+                &[("received the exact reply", replied)],
+            );
+            if vim || !replied {
+                continue;
+            }
+
+            self.keys(&["-l", " "]);
+            let typed_space = self.snap().geometry.cursor_x == 3;
+            self.keys(&["Left"]);
+            let snap = self.snap();
+            let space_at_start = typed_space
+                && composer::view(&snap.screen, Some(snap.geometry)).is_ok_and(|v| {
+                    !v.dim_placeholder
+                        && !v.vim_insert
+                        && v.lines == [""]
+                        && v.cursor == Some((0, 0))
+                });
+            let case = "Vim off: one space with the cursor at the start";
+            if space_at_start {
+                self.deferred_case(case, "stored");
+            } else {
+                self.save(case);
+                self.record(case, "stored", "space draft setup failed".into());
+            }
+        }
+    }
+}
+
+/// Run only the real Claude editor delivery cases, also required by the matrix.
+pub fn qualify_editor_delivery(version: String) -> Vec<[String; 4]> {
+    let mut run = Run::new(Vendor::Claude, Some(version));
+    run.editor_delivery_cases();
+    std::fs::write(
+        root().join("editor-delivery.md"),
+        table(Vendor::Claude, &run.rows),
+    )
+    .unwrap();
+    std::mem::take(&mut run.rows)
 }
 
 /// The matrix rows and whether submissions were enabled. Read-only payload
 /// checks use the same composer predicate as production's post-paste check.
 pub fn qualify(vendor: Vendor, version: Option<String>, submit: bool) -> (Vec<[String; 4]>, bool) {
     let mut run = Run::new(vendor, version);
+    run.argv.extend([
+        "--settings".into(),
+        json!({"editorMode": "vim"}).to_string(),
+    ]);
     run.record("vendor version", "", format!("{:?}", run.version));
     run.start(200, 50);
     run.save("empty");
@@ -1385,14 +1548,7 @@ pub fn qualify(vendor: Vendor, version: Option<String>, submit: bool) -> (Vec<[S
     let _ = control.wait();
     let _ = run.client(&outer).arg("kill-server").output();
 
-    // Vim normal mode must defer without submitting or changing the input.
-    run.start(200, 50);
-    run.keys(&["Escape"]);
-    std::thread::sleep(Duration::from_millis(500));
-    let mode = composer::view(&run.screen(), None).ok().and_then(|v| v.vim);
-    run.record("normal mode shown", "Some(Normal)", format!("{mode:?}"));
-    // Claude can't tell an empty box from one space in normal mode, so it defers.
-    run.deferred_case("send: vim normal", "stored");
+    run.editor_delivery_cases();
     (std::mem::take(&mut run.rows), submit)
 }
 
