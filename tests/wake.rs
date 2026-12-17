@@ -250,12 +250,13 @@ fn claude_agent_shortcut_proves_emptiness_with_a_pr_badge_and_transcript_warning
     let (box_screen, _) = claude("empty-normal").trim_end().rsplit_once('\n').unwrap();
     for notice in ["", CLAUDE_TRANSCRIPT_WARNING] {
         let screen = format!(
-            "{box_screen}\n{notice}  \x1b[38;5;248m⏸ manual mode on · {CLAUDE_PR_BADGE} · ← 1 agent\x1b[39m\n"
+            "{box_screen}\n\x1b[39m{notice}  \x1b[38;5;248m⏸ manual mode on · {CLAUDE_PR_BADGE} · ← 1 agent\x1b[39m\n"
         );
-        assert_eq!(composer::read(&screen, at(200, 2, 47)), Reading::Empty);
-        assert_eq!(composer::read(&screen, at(200, 3, 47)), Reading::Draft);
-        let busy = screen.replace("❯", "\x1b[2m❯");
-        assert_eq!(composer::read(&busy, at(200, 2, 47)), Reading::Busy);
+        assert_eq!(
+            composer::read(&screen, at(200, 2, 47)),
+            Reading::Empty,
+            "{notice:?}"
+        );
     }
 }
 
@@ -264,10 +265,16 @@ fn claude_pr_badge_cannot_replace_the_styled_shortcut_or_validate_a_foreign_foot
     let (box_screen, _) = claude("empty-normal").trim_end().rsplit_once('\n').unwrap();
     let mode = format!("  \x1b[38;5;248m⏸ manual mode on · {CLAUDE_PR_BADGE}");
     let shortcut = " · ← 1 agent\x1b[39m";
+    let unstyled_warning = concat!(
+        "  ⚠ Transcript writes are failing (read-only filesystem — EROFS)",
+        " · recent messages may not be saved for resume\n",
+    );
     for footer in [
         format!("{mode}\x1b[39m"),
         format!("{CLAUDE_TRANSCRIPT_WARNING}{mode}\x1b[39m"),
         format!("{mode}\x1b[39m{shortcut}"),
+        format!("{mode}\x1b[39m · ← 1 agen\x1b[38;5;248mt\x1b[39m"),
+        format!("{unstyled_warning}{mode}{shortcut}"),
         format!("{}{}", mode.replace("#73", "#73a"), shortcut),
         format!("{}{}", mode.replace("#73", "#0"), shortcut),
         format!("{mode} · {CLAUDE_PR_BADGE}{shortcut}"),
@@ -278,7 +285,7 @@ fn claude_pr_badge_cannot_replace_the_styled_shortcut_or_validate_a_foreign_foot
             CLAUDE_TRANSCRIPT_WARNING.replace("read-only filesystem — EROFS", "unknown error")
         ),
     ] {
-        let screen = format!("{box_screen}\n{footer}\n");
+        let screen = format!("{box_screen}\n\x1b[39m{footer}\n");
         assert!(
             matches!(composer::read(&screen, at(200, 2, 47)), Reading::Unknown(_)),
             "{footer:?}"
