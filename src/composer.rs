@@ -182,7 +182,7 @@ pub struct View {
     pub busy: bool,
     /// The footer explicitly shows Vim insert mode.
     pub vim_insert: bool,
-    /// The adjacent footer shows a shortcut reserved for empty input.
+    /// The mode footer shows a shortcut reserved for empty input.
     empty_shortcut: bool,
     /// The cursor as (box line, column after the indent), if it is in the box.
     pub cursor: Option<(usize, usize)>,
@@ -384,24 +384,57 @@ fn shows_vim_insert(line: &Line) -> bool {
         .is_some_and(|item| item == "-- INSERT --" || item.starts_with("-- INSERT -- "))
 }
 
-/// Recognize the observed empty-only shortcuts immediately below the input box.
+/// Recognize an empty-only item in a known mode line.
 fn shows_empty_shortcut(line: &Line) -> bool {
+    const MANUAL: &str = "⏸ manual mode on";
+    const AUTO: &str = "⏵⏵ auto mode on (shift+tab to cycle)";
     let text = line.text();
-    let Some(footer) = text.trim_end().strip_prefix("  ") else {
+    let Some((mode, items)) = text
+        .trim_end()
+        .strip_prefix("  ")
+        .and_then(|footer| footer.split_once(" · "))
+    else {
         return false;
     };
-    let shortcut = footer == "⏵⏵ auto mode on (shift+tab to cycle) · ← 1 agent"
-        || matches!(
-            footer.strip_prefix("⏸ manual mode on · "),
-            Some("← 1 agent" | "? for shortcuts" | "? for shortcuts · ← 1 agent")
-        );
+    let (preceding_item, shortcut) = match items.rsplit_once(" · ") {
+        Some((item, shortcut)) => (Some(item), shortcut),
+        None => (None, items),
+    };
+    match (mode, shortcut, preceding_item) {
+        (AUTO | MANUAL, "← 1 agent", None)
+        | (MANUAL, "? for shortcuts", None)
+        | (MANUAL, "← 1 agent", Some("? for shortcuts")) => {}
+        (MANUAL, "← 1 agent", Some(item)) if is_pr_badge(item) => {}
+        _ => return false,
+    }
     // A plain-text quote of the footer has no vendor shortcut styling.
-    let styled = line
-        .0
+    line.0
         .iter()
-        .rfind(|cell| !cell.ch.is_whitespace())
-        .is_some_and(|cell| cell.style.fg != Fg::Default);
-    shortcut && styled
+        .rev()
+        .skip_while(|cell| cell.ch.is_whitespace())
+        .take(shortcut.chars().count())
+        .filter(|cell| !cell.ch.is_whitespace())
+        .all(|cell| cell.style.fg != Fg::Default)
+}
+
+fn is_pr_badge(item: &str) -> bool {
+    item.strip_prefix("PR #").is_some_and(|number| {
+        matches!(number.as_bytes().first(), Some(b'1'..=b'9'))
+            && number.bytes().all(|digit| digit.is_ascii_digit())
+    })
+}
+
+/// Only the observed transcript write warning can precede the mode line.
+fn shows_transcript_write_warning(line: &Line) -> bool {
+    const WARNING: &str = concat!(
+        "  ⚠ Transcript writes are failing (read-only filesystem — EROFS)",
+        " · recent messages may not be saved for resume",
+    );
+    line.text().trim_end() == WARNING
+        && line
+            .0
+            .get(2)
+            .is_some_and(|cell| cell.style.fg != Fg::Default)
 }
 
 /// The box's first screen row and its view (geometry not yet applied).
@@ -437,6 +470,10 @@ fn claude_view(lines: &[Line]) -> Result<(usize, View), String> {
         text.push(continuation(row).ok_or("an input box line isn't indented")?);
     }
     let footer = &lines[bottom + 1..];
+    let mode_line = match footer {
+        [warning, mode, ..] if shows_transcript_write_warning(warning) => Some(mode),
+        _ => footer.first(),
+    };
     Ok((
         top + 1,
         View {
@@ -444,7 +481,7 @@ fn claude_view(lines: &[Line]) -> Result<(usize, View), String> {
             lines: text,
             busy,
             vim_insert: footer.iter().any(shows_vim_insert),
-            empty_shortcut: !busy && footer.first().is_some_and(shows_empty_shortcut),
+            empty_shortcut: !busy && mode_line.is_some_and(shows_empty_shortcut),
             cursor: None,
             text_width: None,
         },

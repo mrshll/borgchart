@@ -234,6 +234,58 @@ fn claude_quote_status_line_or_malformed_shortcut_cannot_prove_emptiness() {
     }
 }
 
+const CLAUDE_PR_BADGE: &str = concat!(
+    "\x1b[38;5;248mPR\x1b[39m ",
+    "\x1b[4m\x1b[38;5;248m\x1b]8;id=example;https://example.com/pull/73\x1b\\",
+    "#73\x1b[0m\x1b[38;5;248m\x1b]8;;\x1b\\",
+);
+
+const CLAUDE_TRANSCRIPT_WARNING: &str = concat!(
+    "  \x1b[38;5;220m⚠ Transcript writes are failing (read-only filesystem — EROFS)",
+    "\x1b[38;5;248m · recent messages may not be saved for resume\x1b[39m\n",
+);
+
+#[test]
+fn claude_agent_shortcut_proves_emptiness_with_a_pr_badge_and_transcript_warning() {
+    let (box_screen, _) = claude("empty-normal").trim_end().rsplit_once('\n').unwrap();
+    for notice in ["", CLAUDE_TRANSCRIPT_WARNING] {
+        let screen = format!(
+            "{box_screen}\n{notice}  \x1b[38;5;248m⏸ manual mode on · {CLAUDE_PR_BADGE} · ← 1 agent\x1b[39m\n"
+        );
+        assert_eq!(composer::read(&screen, at(200, 2, 47)), Reading::Empty);
+        assert_eq!(composer::read(&screen, at(200, 3, 47)), Reading::Draft);
+        let busy = screen.replace("❯", "\x1b[2m❯");
+        assert_eq!(composer::read(&busy, at(200, 2, 47)), Reading::Busy);
+    }
+}
+
+#[test]
+fn claude_pr_badge_cannot_replace_the_styled_shortcut_or_validate_a_foreign_footer() {
+    let (box_screen, _) = claude("empty-normal").trim_end().rsplit_once('\n').unwrap();
+    let mode = format!("  \x1b[38;5;248m⏸ manual mode on · {CLAUDE_PR_BADGE}");
+    let shortcut = " · ← 1 agent\x1b[39m";
+    for footer in [
+        format!("{mode}\x1b[39m"),
+        format!("{CLAUDE_TRANSCRIPT_WARNING}{mode}\x1b[39m"),
+        format!("{mode}\x1b[39m{shortcut}"),
+        format!("{}{}", mode.replace("#73", "#73a"), shortcut),
+        format!("{}{}", mode.replace("#73", "#0"), shortcut),
+        format!("{mode} · {CLAUDE_PR_BADGE}{shortcut}"),
+        format!("  \x1b[38;5;248mStatus from another panel\x1b[39m\n{mode}{shortcut}"),
+        format!("  \x1b[38;5;248m› \"⚠ Transcript writes are failing\"\x1b[39m\n{mode}{shortcut}"),
+        format!(
+            "{}{mode}{shortcut}",
+            CLAUDE_TRANSCRIPT_WARNING.replace("read-only filesystem — EROFS", "unknown error")
+        ),
+    ] {
+        let screen = format!("{box_screen}\n{footer}\n");
+        assert!(
+            matches!(composer::read(&screen, at(200, 2, 47)), Reading::Unknown(_)),
+            "{footer:?}"
+        );
+    }
+}
+
 #[test]
 fn only_the_exact_reminder_passes_the_enter_check() {
     let holds = |s: &str, g| composer::view(s, g).unwrap().holds(REMINDER);
