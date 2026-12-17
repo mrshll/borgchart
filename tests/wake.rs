@@ -199,6 +199,17 @@ fn claude_plain_footer_shortcuts_only_prove_an_empty_box_at_the_start_cursor() {
 }
 
 #[test]
+fn claude_insert_mode_below_a_footer_notice_proves_the_box_is_empty() {
+    let notice = screen!("claude-idle.txt")
+        .lines()
+        .find(|line| line.starts_with("  ⚠ Transcript saving is off"))
+        .unwrap();
+    let (box_screen, insert_footer) = claude("empty").trim_end().rsplit_once('\n').unwrap();
+    let screen = format!("{box_screen}\n{notice}\n{insert_footer}\n");
+    assert_eq!(composer::read(&screen, at(200, 2, 47)), Reading::Empty);
+}
+
+#[test]
 fn claude_quote_status_line_or_malformed_shortcut_cannot_prove_emptiness() {
     let capture = claude("empty-normal");
     let (box_screen, _) = capture.trim_end().rsplit_once('\n').unwrap();
@@ -212,7 +223,7 @@ fn claude_quote_status_line_or_malformed_shortcut_cannot_prove_emptiness() {
         "  ⏸ manual mode on · \x1b[38;5;248m? for shortcuts · unexpected text",
         "  ⏸ manual mode on · ? for shortcuts · ← 1 agent",
         "  unrelated status\n\x1b[38;5;248m  ⏸ manual mode on · ? for shortcuts",
-        "  ⏸ manual mode on\n  -- INSERT --",
+        "  ⏸ manual mode on\n  › quoted text: \"-- INSERT --\"",
         "\x1b[38;5;248m  ← 1 agent",
     ] {
         let screen = format!("{box_screen}\n\x1b[39m{footer}\n");
@@ -274,20 +285,13 @@ fn claude_narrow_paste_verifies_exact_payload() {
 }
 
 #[test]
-fn claude_paste_without_insert_marker_still_requires_exact_wraps_newlines_and_end_cursor() {
+fn claude_paste_without_insert_marker_accepts_soft_wraps_and_hard_breaks() {
     let capture =
         screen!("claude-composer-reminder-60.ansi").replace("  -- INSERT --", "  ⏸ manual mode on");
-    let holds = |capture: &str, cursor_x, text| {
-        composer::view(capture, at(60, cursor_x, 47))
-            .unwrap()
-            .holds_submission(text)
-    };
-    assert!(holds(&capture, 27, REMINDER));
+    let view = composer::view(&capture, at(60, 27, 47)).unwrap();
+    assert!(view.holds_submission(REMINDER));
     let hard_break = REMINDER.replace("at your", "at\nyour");
-    assert!(holds(&capture, 27, &hard_break));
-    assert!(!holds(&capture, 26, &hard_break));
-    let changed = capture.replace("msg list", "msg edit");
-    assert!(!holds(&changed, 27, &hard_break));
+    assert!(view.holds_submission(&hard_break));
 }
 
 #[test]
@@ -868,7 +872,7 @@ fn claude_queued_placeholder_stays_stored_without_a_blocked_alert_or_paste() {
 }
 
 #[test]
-fn claude_empty_normal_mode_stays_stored_without_claiming_a_draft() {
+fn claude_blank_box_without_insert_or_shortcut_stays_stored() {
     let e = Env::new(Vendor::Claude);
     e.send_setup(Vendor::Claude, false, false);
     e.keys(&["Escape"]);

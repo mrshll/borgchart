@@ -127,9 +127,11 @@ fn send_composer_matrix() {
 #[test]
 #[ignore = "real isolated Claude editor delivery cases; set BORGCHART_LIVE=1"]
 fn claude_editor_delivery() {
-    if std::env::var("BORGCHART_LIVE").as_deref() != Ok("1")
-        || std::env::var("BORGCHART_LIVE_VENDORS").as_deref() != Ok("claude")
-    {
+    if std::env::var("BORGCHART_LIVE").as_deref() != Ok("1") {
+        return;
+    }
+    if std::env::var("BORGCHART_LIVE_VENDORS").as_deref() != Ok("claude") {
+        println!("SKIP: Claude-only probe; set BORGCHART_LIVE_VENDORS=claude");
         return;
     }
     let mut w = World::live();

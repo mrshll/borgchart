@@ -1158,8 +1158,7 @@ impl Run {
             self.argv.truncate(1);
             self.argv.extend([
                 "--settings".into(),
-                json!({"editorMode": if vim {"vim"} else {"normal"}, "leftArrowOpensAgents": true})
-                    .to_string(),
+                json!({"editorMode": if vim {"vim"} else {"normal"}}).to_string(),
                 "--permission-mode".into(),
                 "default".into(),
                 "--tools".into(),
@@ -1211,21 +1210,34 @@ impl Run {
             if vim {
                 self.keys(&["Escape"]);
             }
-            let snap = self.snap();
-            let plain = composer::plain(&composer::parse(&snap.screen));
-            let blank = !snap.in_mode
-                && rules.read(&snap.title, &plain).state == rules::State::Idle
-                && composer::view(&snap.screen, Some(snap.geometry)).is_ok_and(|v| {
-                    !v.busy
-                        && !v.dim_placeholder
-                        && !v.vim_insert
-                        && v.lines == [""]
-                        && v.cursor == Some((0, 0))
-                });
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let blank = loop {
+                if Instant::now() >= deadline {
+                    break Err("no blank box without INSERT before timeout");
+                }
+                let snap = self.snap();
+                let text = composer::plain(&composer::parse(&snap.screen));
+                let state = rules.read(&snap.title, &text).state;
+                if snap.in_mode || state == rules::State::Blocked {
+                    break Err("dialog or copy mode");
+                }
+                if state == rules::State::Idle
+                    && composer::view(&snap.screen, Some(snap.geometry)).is_ok_and(|v| {
+                        !v.busy
+                            && !v.dim_placeholder
+                            && !v.vim_insert
+                            && v.lines == [""]
+                            && v.cursor == Some((0, 0))
+                    })
+                {
+                    break Ok(());
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            };
             let case = format!("{editor}: send to empty idle box after a turn");
             self.save(&case);
-            if !blank {
-                self.record(&case, "typed", "no blank box without INSERT".into());
+            if let Err(why) = blank {
+                self.record(&case, "typed", why.into());
                 continue;
             }
             let receipt = format!("RECEIVED_{}", super::world::nonce());

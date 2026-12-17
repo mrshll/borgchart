@@ -214,7 +214,7 @@ impl View {
         if self.lines.len() != 1 || !self.lines[0].trim().is_empty() {
             return Reading::Draft;
         }
-        // A space at the start can look blank outside Vim insert mode.
+        // A space can look like an empty box when the cursor is back at the start.
         match self.cursor {
             Some((0, x)) if x > 0 => Reading::Draft,
             Some((0, 0)) if self.vim_insert || self.empty_shortcut => Reading::Empty,
@@ -376,18 +376,20 @@ fn continuation(line: &Line) -> Option<String> {
     line.text().starts_with("  ").then(|| text_after(line, 2))
 }
 
-/// Recognize the observed left-hand UI items on the line below the input box.
-fn footer_evidence(line: Option<&Line>) -> (bool, bool) {
-    let Some(line) = line else {
-        return (false, false);
-    };
+/// A Vim mode marker starts an indented footer item.
+fn shows_vim_insert(line: &Line) -> bool {
+    line.text()
+        .trim_end()
+        .strip_prefix("  ")
+        .is_some_and(|item| item == "-- INSERT --" || item.starts_with("-- INSERT -- "))
+}
+
+/// Recognize the observed empty-only shortcuts immediately below the input box.
+fn shows_empty_shortcut(line: &Line) -> bool {
     let text = line.text();
     let Some(footer) = text.trim_end().strip_prefix("  ") else {
-        return (false, false);
+        return false;
     };
-    if footer == "-- INSERT --" || footer.starts_with("-- INSERT -- ") {
-        return (true, false);
-    }
     let shortcut = footer == "⏵⏵ auto mode on (shift+tab to cycle) · ← 1 agent"
         || matches!(
             footer.strip_prefix("⏸ manual mode on · "),
@@ -399,7 +401,7 @@ fn footer_evidence(line: Option<&Line>) -> (bool, bool) {
         .iter()
         .rfind(|cell| !cell.ch.is_whitespace())
         .is_some_and(|cell| cell.style.fg != Fg::Default);
-    (false, shortcut && styled)
+    shortcut && styled
 }
 
 /// The box's first screen row and its view (geometry not yet applied).
@@ -434,15 +436,15 @@ fn claude_view(lines: &[Line]) -> Result<(usize, View), String> {
     for row in &rows[1..] {
         text.push(continuation(row).ok_or("an input box line isn't indented")?);
     }
-    let (vim_insert, empty_shortcut) = footer_evidence(lines.get(bottom + 1));
+    let footer = &lines[bottom + 1..];
     Ok((
         top + 1,
         View {
             dim_placeholder,
             lines: text,
             busy,
-            vim_insert,
-            empty_shortcut: !busy && empty_shortcut,
+            vim_insert: footer.iter().any(shows_vim_insert),
+            empty_shortcut: !busy && footer.first().is_some_and(shows_empty_shortcut),
             cursor: None,
             text_width: None,
         },
