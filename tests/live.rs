@@ -239,6 +239,7 @@ fn private_socketless_vendor_reads_remain_isolated() {
     };
     let claude_format = "#{client_termtype}\t#{allow-passthrough}\t#{focus-events}\t#{pane_top}\t#{pane_left}\t#{status}\t#{status-position}\t#{window_bigger}\t#{client_control_mode}";
     let claude_read = ["display-message", "-p", "-t", "%0", claude_format];
+    let client_mode = ["list-clients", "-F", "#{client_control_mode}"];
     for args in [
         vec!["show", "-Av", "mouse"],
         vec!["show", "-gv", "focus-events"],
@@ -294,11 +295,9 @@ fn private_socketless_vendor_reads_remain_isolated() {
         Some(socket),
         Some("bad,1,0"),
     ] {
-        assert_eq!(
-            query(env, &["show", "-Av", "mouse"]).status.code(),
-            Some(2),
-            "{env:?}"
-        );
+        for args in [["show", "-Av", "mouse"], client_mode] {
+            assert_eq!(query(env, &args).status.code(), Some(2), "{env:?} {args:?}");
+        }
         private.clear_refused();
     }
     assert_eq!(query(Some(&outside), &claude_read).status.code(), Some(2));
@@ -323,6 +322,20 @@ fn private_socketless_vendor_reads_remain_isolated() {
         ],
         vec!["-f", "/dev/null", "show", "-Av", "mouse"],
         vec!["display-message", "-p", "-t", "%0", &extra_field],
+        vec!["list-clients"],
+        vec!["list-clients", "-F", "#{session_name}"],
+        vec!["list-clients", "-f", "#{client_control_mode}"],
+        vec!["list-sessions", "-F", "#{client_control_mode}"],
+        vec!["list-clients", "-F", "#{client_control_mode}", "-t", "g"],
+        vec![
+            "list-clients",
+            "-F",
+            "#{client_control_mode}",
+            ";",
+            "kill-server",
+        ],
+        vec!["list-clients", "-F", "#{client_control_mode}; kill-server"],
+        vec!["list-clients", "-F", "#{client_control_mode}#(true)"],
     ] {
         assert_eq!(
             query(Some(&tmux_env), &args).status.code(),
@@ -347,12 +360,14 @@ fn private_socketless_vendor_reads_remain_isolated() {
             .unwrap()
             .success()
     );
-    let out = query(Some(&tmux_env), &claude_read);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    for args in [claude_read.as_slice(), client_mode.as_slice()] {
+        let out = query(Some(&tmux_env), args);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
 }
 
 /// One case by ID, with any sub-check results it produces.
