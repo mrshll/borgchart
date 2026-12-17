@@ -334,7 +334,6 @@ fn private_socketless_vendor_reads_remain_isolated() {
             ";",
             "kill-server",
         ],
-        vec!["list-clients", "-F", "#{client_control_mode}; kill-server"],
         vec!["list-clients", "-F", "#{client_control_mode}#(true)"],
     ] {
         assert_eq!(

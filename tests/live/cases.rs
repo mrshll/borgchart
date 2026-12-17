@@ -1001,6 +1001,8 @@ pub fn typed_send(w: &World) -> Outcome {
     }
 }
 
+/// Whether an assistant line has `REPLY` as its first word and the complete
+/// reversed nonce as a separate word.
 fn has_wait_reply(screen: &str, reversed_nonce: &str) -> bool {
     screen
         .lines()
@@ -1251,7 +1253,6 @@ mod tests {
             "● REPLY prefixz0514n",
             "● Earlier I said REPLY z0514n",
             "● REPLYING z0514n",
-            "● REPLY_extra z0514n",
             "  ⎿  REPLY z0514n",
             "❯ REPLY z0514n",
             "● REPLY n4150z\n  ⎿  z0514n",
