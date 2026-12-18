@@ -3,11 +3,12 @@
 mod probes;
 
 use std::collections::BTreeSet;
+use std::path::Path;
 use std::process::ExitCode;
 
 use serde::Serialize;
 
-use crate::{address::Instance, config, diag, names, registry, runtime, secrets, state, validate};
+use crate::{config, diag, names, registry, runtime, secrets, state, validate};
 
 #[derive(Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -109,7 +110,7 @@ pub(crate) fn run(tree: Option<&str>, json: bool) -> ExitCode {
             checks.push(row("team", id, finding));
             continue;
         };
-        check_team(&mut checks, &Instance { id, state, record }, &env);
+        check_team(&mut checks, &id, &record.team_dir);
     }
     if environments.is_empty() {
         probes::check(
@@ -136,15 +137,15 @@ pub(crate) fn run(tree: Option<&str>, json: bool) -> ExitCode {
                 .map_or_else(String::new, |fix| format!(" | {fix}"));
             println!("{status} {} {}: {}{fix}", c.check, c.target, c.detail);
         }
+        let scope = tree.map_or_else(String::new, |id| format!(" {id}"));
+        println!("To see what is running, run brg status{scope}");
     }
     ExitCode::from(u8::from(
         checks.iter().any(|c| matches!(c.status, Status::Problem)),
     ))
 }
 
-fn check_team(checks: &mut Vec<Check>, inst: &Instance, env: &probes::Env) {
-    let id = &inst.id;
-    let dir = &inst.record.team_dir;
+fn check_team(checks: &mut Vec<Check>, id: &str, dir: &Path) {
     let (_, validated) = validate::validate(dir);
     let template = if validated.is_some() {
         ok("template is valid")
@@ -190,44 +191,4 @@ fn check_team(checks: &mut Vec<Check>, inst: &Instance, env: &probes::Env) {
             checks.push(row("secret", id, finding));
         }
     }
-
-    match runtime::doctor_status(inst, env) {
-        Ok(rows) => checks.extend(rows.iter().map(process)),
-        Err(_) => checks.push(row(
-            "processes",
-            id,
-            unknown("could not read team processes"),
-        )),
-    }
-}
-
-fn process(r: &runtime::StatusRow) -> Check {
-    let subject = if r.kind == "plugin" {
-        "plugin"
-    } else {
-        "member"
-    };
-    let target = format!("{}/{}", r.instance, r.name);
-    let up = || format!("brg up {}", r.instance);
-    let logs = || format!("brg logs {}/_{}", r.instance, r.name);
-    let finding = match (r.kind, r.state.as_str()) {
-        (_, "stopping") => unknown("team is stopping"),
-        ("plugin", "alive") => match r.detail.as_deref() {
-            Some("ok") => ok("plugin health is current"),
-            Some(detail) if detail.starts_with("stale ") => {
-                problem("plugin health report is stale", logs())
-            }
-            Some(_) => problem("plugin health check failed", logs()),
-            None => unknown("plugin has no readable health report"),
-        },
-        (_, "exited") => problem("process exited", up()),
-        ("member", "blocked" | "gate-inactive") => {
-            problem("member needs attention", format!("brg attach {target}"))
-        }
-        ("member", "idle" | "working") => ok("member is running"),
-        ("member", "unknown") => unknown("member state could not be determined"),
-        _ if r.expected_running => problem("required process is missing", up()),
-        _ => ok("stopped or unused"),
-    };
-    row(subject, target, finding)
 }

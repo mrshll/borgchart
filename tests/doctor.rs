@@ -78,7 +78,7 @@ impl Fixture {
             .collect()
     }
 
-    fn register(&self, id: &str, template: &str, extra: Value) -> Value {
+    fn register(&self, id: &str, template: &str, extra: Value) {
         let at = "2026-01-01T00:00:00Z";
         let entry = json!({
             "template": template, "template_dir": self.path(template),
@@ -100,7 +100,6 @@ impl Fixture {
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
         self.json(&format!("state/{id}/team.json"), &record);
-        record
     }
 }
 
@@ -163,14 +162,19 @@ fn installation_reports_unusable_tools_and_compares_tmux_version_parts() {
     assert_eq!(out.status.code(), Some(1));
     assert!(out.stderr.is_empty());
     let text = String::from_utf8(out.stdout).unwrap();
-    assert_eq!(text.lines().count(), problems.len(), "{text}");
+    assert_eq!(text.lines().count(), problems.len() + 1, "{text}");
+    assert!(
+        text.lines().last().unwrap().ends_with("brg status"),
+        "{text}"
+    );
     for row in &problems {
         let Some(fix) = row["fix"].as_str() else {
             continue;
         };
         assert!(
-            text.lines()
-                .any(|line| line.contains(row["target"].as_str().unwrap()) && line.contains(fix)),
+            text.lines().any(|line| line.starts_with("problem ")
+                && line.contains(row["target"].as_str().unwrap())
+                && line.contains(fix)),
             "{text}"
         );
     }
@@ -269,7 +273,7 @@ exit 1
 }
 
 #[test]
-fn root_selection_checks_descendants_once_and_reports_only_secret_aliases() {
+fn root_selection_checks_descendants_once_without_probing_processes() {
     let f = Fixture::new();
     f.write("config.yaml", "schema: 1\ntemplates: [.]\n");
     f.write(
@@ -341,11 +345,20 @@ fn root_selection_checks_descendants_once_and_reports_only_secret_aliases() {
         assert!(!raw.contains(omitted), "{raw}");
     }
     assert_eq!(
-        f.calls()
-            .iter()
-            .filter(|line| *line == "claude auth status --json")
-            .count(),
-        1
+        f.calls(),
+        [
+            "tmux -V",
+            "claude auth status --json",
+            "codex login status",
+            "gh auth status"
+        ]
+    );
+    assert!(
+        selected.iter().all(|row| matches!(
+            row["check"].as_str(),
+            Some("tool" | "auth" | "template" | "secret")
+        )),
+        "{raw}"
     );
 
     let all = rows(&f.command(&["doctor", "--json"]).output().unwrap(), 1);
@@ -361,185 +374,21 @@ fn root_selection_checks_descendants_once_and_reports_only_secret_aliases() {
     );
 }
 
-fn seed_packable_messages(f: &Fixture, member: &str) -> borgchart::bus::layout::StorePaths {
-    use borgchart::bus::{
-        SCHEMA,
-        context::Actor,
-        layout::StorePaths,
-        record::{Record, record_id},
-        store::Ack,
-    };
-    let paths = StorePaths::from_root(&f.path(&format!("state/{ROOT}/messages")));
-    for dir in [
-        paths.open_dir(),
-        paths.acks_dir(),
-        paths.settled_record(1).parent().unwrap().to_path_buf(),
-    ] {
-        borgchart::bus::fsx::create_private_dirs(&dir).unwrap();
-    }
-    f.json(
-        &format!("state/{ROOT}/messages/store.json"),
-        &json!({"format": 5, "root": ROOT}),
-    );
-    borgchart::state::open_lock(&paths.bus_lock()).unwrap();
-    let to = format!("{ROOT}/{member}");
-    let actor = Actor::Member {
-        member: to.clone(),
-        incarnation: "example-start".into(),
-    };
-    for seq in 1..=1000 {
-        let record = Record {
-            ack_required: true,
-            schema: SCHEMA,
-            id: record_id(seq),
-            seq,
-            at: "2026-01-01T00:00:00Z".into(),
-            from: "external:sample".into(),
-            to: to.clone(),
-            reply_to: vec![],
-            body: "A settled message.".into(),
-        };
-        let ack = Ack {
-            schema: SCHEMA,
-            id: record.id.clone(),
-            by: actor.clone(),
-            at: "2026-01-01T00:00:01Z".into(),
-        };
-        fs::write(
-            paths.settled_record(seq),
-            serde_json::to_vec(&record).unwrap(),
-        )
-        .unwrap();
-        fs::write(paths.ack(&ack.id), serde_json::to_vec(&ack).unwrap()).unwrap();
-    }
-    paths
-}
-
 #[test]
-fn live_checks_find_process_faults_without_observing_blocks_or_packing_messages() {
+fn named_tree_text_ends_with_a_scoped_status_command() {
     let f = Fixture::new();
-    f.write("config.yaml", "schema: 1\nauto_pack_messages: true\n");
-    let member = "lead-2222";
     f.write("dispatch/lead.md", "---\n---\nDispatch.\n");
-    let mut template = String::from(
-        "roles:\n  lead: {prompt: lead.md}\n  needed: {prompt: lead.md}\n  optional: {prompt: lead.md, start: false}\n  extra: {prompt: lead.md, max: 2}\n  ended: {prompt: lead.md}\n  paused: {prompt: lead.md}\nplugins:\n",
+    f.write(
+        "dispatch/template.yaml",
+        "roles: {lead: {prompt: lead.md}}\n",
     );
-    f.tool("run-example-plugin", "exit 99");
-    for plugin in ["broken", "stale", "silent", "missing"] {
-        template.push_str(&format!("  {plugin}: {{process: [run-example-plugin]}}\n"));
-    }
-    f.write("dispatch/template.yaml", &template);
-    let record = f.register(
-        ROOT,
-        "dispatch",
-        json!({"members": {
-            member: {"role": "lead"},
-            "ended-2223": {"role": "ended"},
-            "paused-2224": {"role": "paused"}
-        }}),
-    );
-    let pid = std::process::id();
-    let meta = borgchart::state::Meta {
-        windows_started: true,
-        members: [(
-            member.into(),
-            borgchart::state::MemberMeta {
-                started: true,
-                role: "lead".into(),
-                vendor: "claude".into(),
-                ..Default::default()
-            },
-        )]
-        .into(),
-        ..Default::default()
-    };
-    f.json(&format!("state/{ROOT}/start.json"), &json!(meta));
-    let incarnation = format!("state/{ROOT}/members/{member}/incarnation.json");
-    f.json(&incarnation, &json!({
-        "member": member, "incarnation":"example-start", "started_at":"2026-01-01T00:00:00Z",
-        "pane": {"socket":f.path("fake-socket"),"session":format!("brg-{ROOT}"),"window":member,"pane_id":"%1","pane_pid":pid}
-    }));
-    f.json(
-        &format!("state/{ROOT}/members/paused-2224/incarnation.json"),
-        &json!({
-            "member": "paused-2224", "incarnation": "paused-start",
-            "started_at": "2026-01-01T00:00:00Z",
-            "ended_at": "2026-01-01T00:00:01Z", "ended_reason": borgchart::lifecycle::ENDED_STOPPED
-        }),
-    );
-    let block = f.path(&format!("state/{ROOT}/members/{member}/blocked.json"));
-    fs::write(f.path(&format!("state/{ROOT}/lifecycle.lock")), "").unwrap();
-    f.tool("tmux", &format!(r#"
-case " $* " in
-  ' -V ') echo 'tmux 3.2' ;;
-  *' list-windows '*)
-    printf '%s\t0\t\t%s\t0\t\n' '{member}' '{pid}'
-    printf 'ended-2223\t1\t1\t\t0\t\n'
-    for plugin in broken stale silent; do printf '_%s\t0\t\t\t0\t\n' "$plugin"; done ;;
-  *' list-panes '*) printf '%s\n' 'brg-{ROOT}|{member}|%1|{pid}|0|@1' ;;
-  *' display-message '*) printf '%s\n' '{pid}|0|Claude Code' 'Enter to select · ↑/↓ to navigate · Esc to cancel' ;;
-  *' capture-pane '*) printf '%s\n' 'Enter to select · ↑/↓ to navigate · Esc to cancel' ;;
-  *) exit 99 ;;
-esac
-"#));
-    f.json(
-        &format!("state/{ROOT}/plugins/broken/health.json"),
-        &json!({"ok": false, "detail": PRIVATE}),
-    );
-    let stale = format!("state/{ROOT}/plugins/stale/health.json");
-    f.json(&stale, &json!({"ok": true, "detail": PRIVATE}));
-    fs::File::options()
-        .write(true)
-        .open(f.path(&stale))
-        .unwrap()
-        .set_times(
-            fs::FileTimes::new()
-                .set_modified(std::time::SystemTime::now() - Duration::from_secs(600)),
-        )
-        .unwrap();
+    f.register(ROOT, "dispatch", json!({}));
 
-    let paths = seed_packable_messages(&f, member);
-    let result = rows(&f.command(&["doctor", ROOT, "--json"]).output().unwrap(), 1);
-    let blocked = check(&result, "member", &format!("{ROOT}/{member}"), "problem");
-    assert!(blocked["fix"].as_str().unwrap().starts_with("brg attach "));
-    check(&result, "member", &format!("{ROOT}/needed"), "problem");
-    check(&result, "member", &format!("{ROOT}/ended-2223"), "problem");
-    check(&result, "member", &format!("{ROOT}/paused-2224"), "ok");
-    for unused in ["optional", "extra"] {
-        assert!(
-            !result
-                .iter()
-                .any(|r| r["target"] == format!("{ROOT}/{unused}") && r["status"] == "problem")
-        );
-    }
-    for plugin in ["broken", "stale", "missing"] {
-        check(&result, "plugin", &format!("{ROOT}/{plugin}"), "problem");
-    }
-    check(&result, "plugin", &format!("{ROOT}/silent"), "unknown");
-    assert!(!block.exists());
-    assert!(paths.settled_record(1).exists());
-    assert!(!paths.records_dir().join("000000.jsonl").exists());
-
-    // Normal status on the same inputs exercises both writes.
-    let out = f.command(&["status", ROOT]).output().unwrap();
+    let out = f.command(&["doctor", ROOT]).output().unwrap();
     assert!(out.status.success(), "{out:?}");
-    assert!(block.exists(), "{out:?}");
-    assert!(paths.records_dir().join("000000.jsonl").exists(), "{out:?}");
-
-    let mut stopped = record;
-    stopped["running_at_stop"] = json!([member]);
-    f.json(&format!("state/{ROOT}/team.json"), &stopped);
-    f.json(
-        &format!("state/{ROOT}/start.json"),
-        &json!(borgchart::state::Meta {
-            stopped_at: Some("2026-01-01T00:00:01Z".into()),
-            windows_started: false,
-            ..meta
-        }),
-    );
-    f.tool(
-        "tmux",
-        r#"if [ "$*" = '-V' ]; then echo 'tmux 3.2'; else exit 1; fi"#,
-    );
-    rows(&f.command(&["doctor", ROOT, "--json"]).output().unwrap(), 0);
+    assert!(out.stderr.is_empty(), "{out:?}");
+    let text = String::from_utf8(out.stdout).unwrap();
+    let status = format!("brg status {ROOT}");
+    assert!(text.lines().last().unwrap().ends_with(&status), "{text}");
+    print!("{text}");
 }

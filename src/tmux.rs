@@ -18,22 +18,13 @@ use crate::state::tmux_socket;
 pub(crate) struct StatusRead<'a> {
     cancelled: Option<&'a AtomicBool>,
     failed: Cell<bool>,
-    pub(crate) doctor_env: Option<&'a BTreeMap<String, String>>,
 }
 
 impl<'a> StatusRead<'a> {
     pub(crate) fn background(cancelled: &'a AtomicBool) -> Self {
         Self {
             cancelled: Some(cancelled),
-            ..Self::default()
-        }
-    }
-
-    pub(crate) fn doctor(env: &'a BTreeMap<String, String>) -> Self {
-        static NEVER_CANCELLED: AtomicBool = AtomicBool::new(false);
-        Self {
-            doctor_env: Some(env),
-            ..Self::background(&NEVER_CANCELLED)
+            failed: Cell::new(false),
         }
     }
 
@@ -62,16 +53,13 @@ impl<'a> StatusRead<'a> {
             return command.output().map_err(|e| e.to_string());
         };
         self.check()?;
-        if let Some(path) = self.doctor_env.and_then(|env| env.get("PATH")) {
-            command.env("PATH", path);
-        }
         let limits = Limits {
             deadline: Instant::now() + Duration::from_secs(10),
             stdout_bytes: 4 * 1024 * 1024,
             stderr_bytes: 64 * 1024,
         };
         bounded_process::run_cancellable(command, limits, cancelled).map_err(|error| {
-            if self.doctor_env.is_some() || !matches!(error, bounded_process::Error::Spawn(_)) {
+            if !matches!(error, bounded_process::Error::Spawn(_)) {
                 self.failed.set(true);
             }
             error.to_string()

@@ -72,9 +72,10 @@ fn command() -> clap::Command {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Check tools, logins and team state.
+    /// Check tools, logins and team setup.
     ///
     /// Checks are read-only. Exit 1 if any check reports a problem.
+    /// For member and plugin state, run brg status [TREE].
     Doctor {
         /// A registered root team. Omit it to check all trees.
         #[arg(add = crate::complete::roots())]
