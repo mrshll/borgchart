@@ -28,6 +28,8 @@ pub struct Slack {
     pub rate_limit: Option<String>,
     pub socket_url: String,
     pub connections: Vec<Vec<Value>>,
+    /// Number of the open to drop just after the WebSocket upgrade.
+    pub disconnect_before_hello: Option<usize>,
     pub acks: Vec<(Value, Instant)>,
     pub journal_before_ack: Vec<bool>,
     pub partial_replies: bool,
@@ -37,6 +39,7 @@ pub struct Slack {
     pub reply_delay: Duration,
     pub close_delay: Duration,
     pub close_replies: VecDeque<Duration>,
+    pub close_pongs: bool,
     pub closes: Vec<(Instant, Instant, Value)>,
     /// Envelope IDs sent but never acknowledged: `Harness::drop` fails on any.
     pub missed_acks: Vec<String>,
@@ -188,14 +191,21 @@ fn serve_socket(
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     let mut socket = tungstenite::accept(stream)?;
-    let (envelopes, close_reply) = {
+    let (envelopes, close_reply, close_pongs) = {
         let mut state = state.lock().unwrap();
+        if state.disconnect_before_hello == Some(state.opens.len()) {
+            return Ok(());
+        }
         let envelopes = if state.connections.is_empty() {
             vec![]
         } else {
             state.connections.remove(0)
         };
-        (envelopes, state.close_replies.pop_front())
+        (
+            envelopes,
+            state.close_replies.pop_front(),
+            state.close_pongs,
+        )
     };
     let mut envelopes = envelopes.into_iter().peekable();
     let hello = if envelopes.peek().is_some_and(|e| e["type"] == "hello") {
@@ -250,10 +260,14 @@ fn serve_socket(
         assert!(socket.read()?.is_close());
         let started = Instant::now();
         let health = serde_json::from_slice(&fs::read(state_dir.join("health.json"))?)?;
-        while started.elapsed() < delay {
-            std::thread::sleep(Duration::from_millis(25));
-            // Send traffic without flushing tungstenite's queued close reply.
-            let _ = socket.get_mut().write_all(b"\x8a\x00");
+        if close_pongs {
+            while started.elapsed() < delay {
+                std::thread::sleep(Duration::from_millis(25));
+                // Send traffic without flushing tungstenite's queued close reply.
+                let _ = socket.get_mut().write_all(b"\x8a\x00");
+            }
+        } else {
+            std::thread::sleep(delay);
         }
         let mut state = state.lock().unwrap();
         let _ = socket.flush();

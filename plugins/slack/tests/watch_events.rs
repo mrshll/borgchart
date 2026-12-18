@@ -496,9 +496,11 @@ fn duplicate_app_connections_cannot_report_healthy() {
 #[test]
 fn refresh_then_transient_duplicate_waits_for_close_and_catches_up_without_double_delivery() {
     let h = Harness::new();
+    save(&h, json!({"last":ts(&post(0))}));
     {
         let mut s = h.slack.lock().unwrap();
         s.close_replies = [Duration::from_millis(75); 2].into();
+        s.close_pongs = true;
         s.messages_on_open.insert(3, vec![post(1), post(2)]);
     }
     let clean = json!({"type":"hello","num_connections":1});
@@ -531,7 +533,7 @@ fn refresh_then_transient_duplicate_waits_for_close_and_catches_up_without_doubl
 }
 
 #[test]
-fn recheck_reopens_when_the_peer_stalls_its_close_reply() {
+fn recheck_reopens_while_the_peer_is_silent_during_close() {
     let h = Harness::new();
     h.slack.lock().unwrap().close_replies = [Duration::from_secs(3)].into();
     let high = json!({"type":"hello","num_connections":2});
