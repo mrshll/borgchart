@@ -14,6 +14,7 @@ pub mod composer;
 pub mod config;
 pub mod config_snapshot;
 pub mod diag;
+mod doctor;
 pub mod exec;
 mod fingerprint;
 pub mod frontmatter;

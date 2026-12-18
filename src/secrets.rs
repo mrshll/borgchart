@@ -59,6 +59,15 @@ impl Store {
         }
     }
 
+    pub(crate) fn missing_in(
+        &self,
+        dir: &std::path::Path,
+    ) -> Result<impl Iterator<Item = (String, String, String)>, String> {
+        Ok(team::plugin_secret_names(dir)?
+            .into_iter()
+            .filter(|(_, _, name)| !self.values.contains_key(name)))
+    }
+
     fn save(&self, id: &str, _lock: &Lock) -> Result<(), String> {
         state::write_private(&path(id), &serde_json::to_vec(self).unwrap())
             .map_err(|e| format!("cannot write registered secrets: {e}"))
@@ -197,17 +206,15 @@ fn list(tree: &str, json: bool) -> Result<(), String> {
     let registry = registry::load()?;
     for id in registry.instances.keys().filter(|id| root(id) == tree) {
         let record = registry::read_instance(&state::StateDir::new(id))?;
-        for (plugin, env, name) in team::plugin_secret_names(&record.team_dir)? {
-            if !store.values.contains_key(&name) {
-                if !json {
-                    println!(
-                        "missing {name} (team {id}, plugin {plugin}, env {env}) — brg secret add {tree} {name}"
-                    );
-                }
-                missing.push(
-                    serde_json::json!({ "team": id, "plugin": plugin, "name": name, "env": env }),
+        for (plugin, env, name) in store.missing_in(&record.team_dir)? {
+            if !json {
+                println!(
+                    "missing {name} (team {id}, plugin {plugin}, env {env}) — brg secret add {tree} {name}"
                 );
             }
+            missing.push(
+                serde_json::json!({ "team": id, "plugin": plugin, "name": name, "env": env }),
+            );
         }
     }
     if json {

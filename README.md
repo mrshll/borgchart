@@ -15,6 +15,7 @@ brg create engineering
 ```
 
 You need tmux, git, and the `claude` and `codex` CLIs, logged in.
+Run [`brg doctor`](docs/cli.md) to check tools, logins and registered teams.
 
 `create` prints your team and its lead, for example `engineering-k3f9/lead-q8m3`. Talk to the lead, watch the team, and stop it:
 

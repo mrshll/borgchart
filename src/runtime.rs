@@ -36,7 +36,7 @@ use crate::tree;
 use crate::validate::{Validated, validate};
 
 /// Environment names copied from your shell into every window. Nothing else is.
-const BASE_ENV: &[&str] = &[
+pub(crate) const BASE_ENV: &[&str] = &[
     "PATH",
     "HOME",
     "USER",
@@ -112,7 +112,11 @@ fn brg_path() -> PathBuf {
 /// there is one, whatever the caller's tmux settings say; until then, the
 /// socket brg's settings name.
 fn tmux_for(state: &StateDir) -> Tmux {
-    let tmux = Tmux::new(&state.tmux_conf(), base_env());
+    tmux_for_env(state, base_env())
+}
+
+fn tmux_for_env(state: &StateDir, env: BTreeMap<String, String>) -> Tmux {
+    let tmux = Tmux::new(&state.tmux_conf(), env);
     match state::read_meta(state)
         .ok()
         .flatten()
@@ -290,7 +294,7 @@ enum StartScope {
 }
 
 /// The vendor's own key a member gets with `auth: api_key`.
-fn key_name(vendor: Vendor) -> &'static str {
+pub(crate) fn key_name(vendor: Vendor) -> &'static str {
     match vendor {
         Vendor::Claude => "ANTHROPIC_API_KEY",
         Vendor::Codex => "OPENAI_API_KEY",
@@ -4550,6 +4554,20 @@ pub fn status(inst: &Instance) -> Result<Vec<StatusRow>, String> {
     status_with_messages(inst, false, &StatusRead::default()).0
 }
 
+/// Inspect one registered team without visiting its bus or updating blocks.
+pub(crate) fn doctor_status(
+    inst: &Instance,
+    env: &BTreeMap<String, String>,
+) -> Result<Vec<StatusRow>, String> {
+    status_with_counts(
+        inst,
+        None,
+        None,
+        &crate::watcher::methods::load(),
+        &StatusRead::doctor(env),
+    )
+}
+
 /// A message observation for Activity in the same status refresh.
 pub(crate) struct StatusMessages {
     tree: String,
@@ -4687,7 +4705,11 @@ fn status_with_counts(
     let v = validated(inst)?;
     let state = &inst.state;
     let session = state.session();
-    let tmux = tmux_for(state);
+    let doctor = read.doctor_env.is_some();
+    let tmux = match read.doctor_env {
+        Some(env) => tmux_for_env(state, env.clone()),
+        None => tmux_for(state),
+    };
     let windows = tmux.status_windows(&session, read);
     read.check()?;
     let meta = state::read_meta(state).ok().flatten().unwrap_or_default();
@@ -4697,6 +4719,8 @@ fn status_with_counts(
     let team_running = windows
         .iter()
         .any(|w| !w.dead && inst.record.members.contains_key(&w.name));
+    let expected = !inst.record.stopping
+        && (team_running || (meta.windows_started && meta.stopped_at.is_none()));
     let mut rows = Vec::new();
     for (i, _) in tree::order(&nodes) {
         read.check()?;
@@ -4742,7 +4766,7 @@ fn status_with_counts(
                 liveness: None,
                 unacked: None,
                 running: None,
-                expected_running: false,
+                expected_running: doctor && expected && member.start && member.max == 1,
                 start: member.start,
             });
             continue;
@@ -4843,7 +4867,7 @@ fn status_with_counts(
                     Some("codex") => Some(Vendor::Codex),
                     _ => None,
                 };
-                if vendor == Some(Vendor::Claude) {
+                if !doctor && vendor == Some(Vendor::Claude) {
                     row.remote_control_url = recorded_session(state, id)
                         .as_deref()
                         .and_then(claude_remote_control_url);
@@ -4863,7 +4887,9 @@ fn status_with_counts(
                                         && pane.window == *id
                                 })
                         });
-                let before = observed_start.and_then(|_| state::BlockSnapshot::read(state, id));
+                let before = (!doctor)
+                    .then(|| observed_start.and_then(|_| state::BlockSnapshot::read(state, id)))
+                    .flatten();
                 let observed = observed_start
                     .and_then(|inc| inc.pane.as_ref())
                     .and_then(|pane| {
@@ -5037,6 +5063,12 @@ fn status_with_counts(
             });
         }
         row.expected_running = team_running && row.state == STOPPED && member.start;
+        if doctor {
+            let ended = incarnation.as_ref().ok().and_then(Option::as_ref);
+            let stopped =
+                ended.and_then(|inc| inc.ended_reason.as_deref()) == Some(lifecycle::ENDED_STOPPED);
+            row.expected_running = expected && member.start && !stopped;
+        }
         if let Err(error) = resolved {
             row.detail = Some(match row.detail.take() {
                 Some(detail) => format!("{error}; {detail}"),
@@ -5088,7 +5120,7 @@ fn status_with_counts(
             worktree: None,
             unacked: None,
             running: None,
-            expected_running: false,
+            expected_running: doctor && expected,
             start: false,
         };
         rows.push(row);
@@ -5101,7 +5133,7 @@ fn status_with_counts(
             None => note.to_string(),
         });
     }
-    for (role_name, role) in &v.team.team_roles {
+    for (role_name, role) in v.team.team_roles.iter().filter(|_| !doctor) {
         let copies: Vec<_> = inst
             .record
             .copies
