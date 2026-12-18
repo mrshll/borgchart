@@ -1,7 +1,7 @@
 //! Bounded tool probes in the same small environment brg uses for members.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
@@ -23,8 +23,12 @@ pub(super) fn check(
     env: &Env,
     config: Option<&config::Config>,
 ) {
+    let github_profile = config
+        .and_then(|config| config.github.as_ref())
+        .map(|github| github.gh_config_dir.as_path());
     for name in ["tmux", "git", "claude", "codex", "gh"] {
-        let target = team.map_or_else(|| name.into(), |team| format!("{team}/{name}"));
+        let target = team.map_or_else(|| name.into(), |team| format!("{team}:{name}"));
+        let profile = github_profile.filter(|_| name == "gh");
         let path = env
             .get("PATH")
             .into_iter()
@@ -32,6 +36,9 @@ pub(super) fn check(
             .map(|dir| dir.join(name))
             .find(|path| paths::is_executable(path));
         let tool = match &path {
+            None if name == "gh" && profile.is_none() => {
+                unknown("optional executable missing from member PATH")
+            }
             None => problem(
                 "executable missing from member PATH",
                 format!("command -v {name}"),
@@ -41,9 +48,13 @@ pub(super) fn check(
         };
         checks.push(row("tool", &target, tool));
         if let (Some(path), Some(config)) = (path, config)
-            && matches!(name, "claude" | "codex" | "gh")
+            && (matches!(name, "claude" | "codex") || profile.is_some())
         {
-            checks.push(row("auth", target, auth(name, &path, env, config)));
+            checks.push(row(
+                "auth",
+                target,
+                auth(name, &path, env, config.auth, profile),
+            ));
         }
     }
 }
@@ -83,7 +94,7 @@ fn tmux_version(text: &str) -> Option<(u32, u32)> {
     Some((major.parse().ok()?, rest[..digits].parse().ok()?))
 }
 
-fn auth(name: &str, path: &Path, env: &Env, config: &config::Config) -> Finding {
+fn auth(name: &str, path: &Path, env: &Env, auth: config::Auth, profile: Option<&Path>) -> Finding {
     let (vendor, args, login): (_, &[_], _) = match name {
         "claude" => (
             Some(Vendor::Claude),
@@ -93,7 +104,7 @@ fn auth(name: &str, path: &Path, env: &Env, config: &config::Config) -> Finding 
         "codex" => (Some(Vendor::Codex), &["login", "status"], "codex login"),
         _ => (None, &["auth", "status"], "gh auth login"),
     };
-    if config.auth == config::Auth::ApiKey
+    if auth == config::Auth::ApiKey
         && let Some(vendor) = vendor
     {
         let key = runtime::key_name(vendor);
@@ -103,20 +114,6 @@ fn auth(name: &str, path: &Path, env: &Env, config: &config::Config) -> Finding 
             problem("required API key is missing", format!("test -n \"${key}\""))
         };
     }
-    let profile = if name == "gh" {
-        config
-            .github
-            .as_ref()
-            .map(|g| g.gh_config_dir.clone())
-            .or_else(|| {
-                std::env::var_os("GH_CONFIG_DIR")
-                    .filter(|dir| !dir.is_empty())
-                    .map(PathBuf::from)
-            })
-    } else {
-        None
-    };
-    let profile = profile.as_deref();
     match probe(path, args, env, profile)
         .as_ref()
         .and_then(|out| login_status(name, out))
@@ -130,7 +127,14 @@ fn auth(name: &str, path: &Path, env: &Env, config: &config::Config) -> Finding 
                     .filter(|path| !path.chars().any(char::is_control))
                     .map_or_else(
                         || "brg templates".into(),
-                        |path| format!("GH_CONFIG_DIR={} {login}", state::shell_quote(path)),
+                        |path| {
+                            format!(
+                                "env -u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN \
+                                 -u GITHUB_ENTERPRISE_TOKEN -u GH_HOST -u GH_REPO -u GH_DEBUG \
+                                 GH_CONFIG_DIR={} {login}",
+                                state::shell_quote(path)
+                            )
+                        },
                     ),
             };
             problem("logged out", fix)

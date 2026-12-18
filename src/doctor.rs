@@ -112,13 +112,9 @@ pub(crate) fn run(tree: Option<&str>, json: bool) -> ExitCode {
         };
         check_team(&mut checks, &id, &record.team_dir);
     }
-    if environments.is_empty() {
-        probes::check(
-            &mut checks,
-            None,
-            &probes::environment(&base),
-            config.as_ref(),
-        );
+    let effective = probes::environment(&base);
+    if (tree.is_none() || environments.is_empty()) && !environments.contains(&effective) {
+        probes::check(&mut checks, None, &effective, config.as_ref());
     }
 
     if json {
@@ -178,11 +174,14 @@ fn check_team(checks: &mut Vec<Check>, id: &str, dir: &Path) {
         Ok(missing) => {
             let root = id.split('/').next().unwrap();
             for name in missing {
-                let fix = format!("brg secret add {root} {name} < /path/to/secret-file");
+                let fix = format!("brg secret add {root} {name}");
                 checks.push(row(
                     "secret",
                     id,
-                    problem("required plugin secret is missing", fix),
+                    problem(
+                        "required plugin secret is missing. Pipe the value from a secret manager",
+                        fix,
+                    ),
                 ));
             }
         }
