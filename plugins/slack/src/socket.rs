@@ -6,15 +6,17 @@ use crate::{
 use borgchart::plugin::State;
 use serde_json::{Value, json};
 use std::{
-    net::{TcpStream, ToSocketAddrs},
+    io::{Read, Write},
+    net::{Shutdown, TcpStream, ToSocketAddrs},
     sync::{Mutex, mpsc},
     time::{Duration, Instant},
 };
-use tungstenite::{Message, client::IntoClientRequest};
+use tungstenite::{Message, WebSocket, client::IntoClientRequest};
 
 const DELIVERY_INTERVAL: Duration = Duration::from_secs(15);
 const PING_INTERVAL: Duration = Duration::from_secs(30);
 const SILENCE_LIMIT: Duration = Duration::from_secs(90);
+const CLOSE_LIMIT: Duration = Duration::from_secs(1);
 pub(crate) enum Event {
     Journaled,
     Duplicate,
@@ -48,6 +50,30 @@ impl Health {
         Ok(())
     }
 }
+fn finish_close(socket: &mut WebSocket<impl Read + Write>, stream: &TcpStream) {
+    let deadline = Instant::now() + CLOSE_LIMIT;
+    std::thread::scope(|scope| {
+        let (closed, wait) = mpsc::channel::<()>();
+        // An I/O timeout restarts on progress. Shut down the transport at the
+        // deadline even if the peer keeps sending data without closing.
+        if std::thread::Builder::new()
+            .spawn_scoped(scope, move || {
+                if wait.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    == Err(mpsc::RecvTimeoutError::Timeout)
+                {
+                    let _ = stream.shutdown(Shutdown::Both);
+                }
+            })
+            .is_err()
+        {
+            return;
+        }
+        if socket.close(None).is_ok() {
+            while Instant::now() < deadline && socket.read().is_ok() {}
+        }
+        drop(closed);
+    });
+}
 fn connection(
     api: &Api,
     files: &State,
@@ -55,6 +81,7 @@ fn connection(
     hello: &impl Fn() -> Result<bool>,
     wake: &mpsc::Sender<()>,
     health: &Mutex<Health>,
+    recheck_used: &mut bool,
 ) -> Result<bool> {
     let error =
         || Error::failure("Socket Mode connection failed; check connectivity and app access");
@@ -80,7 +107,7 @@ fn connection(
     let stream = TcpStream::connect_timeout(&address, PING_INTERVAL)?;
     stream.set_read_timeout(Some(PING_INTERVAL))?;
     stream.set_write_timeout(Some(PING_INTERVAL))?;
-    let (mut socket, _) = tungstenite::client_tls(request, stream).map_err(|_| error())?;
+    let (mut socket, _) = tungstenite::client_tls(request, &stream).map_err(|_| error())?;
     let mut last_frame = Instant::now();
     loop {
         let frame = match socket.read() {
@@ -108,19 +135,23 @@ fn connection(
         };
         let envelope: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
         if envelope["type"] == "disconnect" {
-            let _ = socket.close(None);
-            let _ = socket.flush();
+            finish_close(&mut socket, &stream);
             return Ok(true);
         }
         if envelope["type"] == "hello" {
+            let elevated = envelope["num_connections"].as_u64().unwrap_or(1) > 1;
+            let recheck = elevated && !*recheck_used;
+            *recheck_used = elevated;
             let mut status = health.lock().unwrap();
             status.hello = true;
-            status.connection = if envelope["num_connections"].as_u64().unwrap_or(1) > 1 {
-                "another Socket Mode connection is open for this app; stop the other listener"
-                    .into()
-            } else {
-                String::new()
-            };
+            if !recheck {
+                status.connection = if elevated {
+                    "another Socket Mode connection is open for this app; stop the other listener"
+                        .into()
+                } else {
+                    String::new()
+                };
+            }
             status.write(files)?;
             drop(status);
             let catch_up = match hello() {
@@ -135,6 +166,11 @@ fn connection(
             let mut status = health.lock().unwrap();
             status.catch_up = catch_up;
             status.write(files)?;
+            drop(status);
+            if recheck {
+                finish_close(&mut socket, &stream);
+                return Ok(true);
+            }
         }
         let Some(id) = envelope["envelope_id"].as_str() else {
             continue;
@@ -184,9 +220,10 @@ pub(crate) fn run(
             }
         });
         let mut backoff = 1;
+        let mut recheck_used = false;
         let result = loop {
             health.lock().unwrap().hello = false;
-            let result = connection(api, files, &event, &hello, &wake, health);
+            let result = connection(api, files, &event, &hello, &wake, health, &mut recheck_used);
             if health.lock().unwrap().hello {
                 backoff = 1;
             }

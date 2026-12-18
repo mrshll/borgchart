@@ -460,18 +460,29 @@ fn partial_thread_page_warns_that_later_replies_may_be_missing() {
 }
 
 #[test]
-fn duplicate_socket_connections_report_unhealthy_until_the_other_listener_stops() {
+fn duplicate_socket_connections_alert_after_one_recheck_and_clear_on_a_clean_hello() {
     let h = Harness::new();
-    h.slack.lock().unwrap().hello = Some(json!({"type":"hello", "num_connections":2}));
-    listen(&h, vec![vec![mention(0)]]);
-    assert_eq!(h.state("health.json")["ok"], false);
-    assert!(
-        h.state("health.json")["detail"]
-            .as_str()
-            .unwrap()
-            .contains("stop the other listener")
+    let high = json!({"type":"hello","num_connections":2});
+    let refresh = json!({"type":"disconnect","reason":"refresh_requested"});
+    h.slack.lock().unwrap().close_replies = [Duration::ZERO; 2].into();
+    listen(
+        &h,
+        vec![
+            vec![high.clone()],
+            vec![high, mention(0), refresh],
+            vec![json!({"type":"hello","num_connections":1}), mention(1)],
+        ],
     );
-    assert_eq!(h.sends().len(), 1);
+    let s = h.slack.lock().unwrap();
+    assert_eq!(s.opens.len(), 3);
+    let detail = |i: usize| s.closes[i].2["detail"].as_str().unwrap();
+    assert!(!detail(0).contains("stop the other listener"));
+    assert!(detail(1).contains("stop the other listener"));
+    assert_eq!(s.journal_before_ack, [true, true]);
+    assert_eq!(s.acks[0].0["envelope_id"], "event-0");
+    assert_eq!(s.acks[1].0["envelope_id"], "event-1");
+    assert_eq!(h.sends().len(), 2);
+    assert_eq!(h.state("health.json")["ok"], true);
 }
 
 #[test]
