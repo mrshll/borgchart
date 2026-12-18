@@ -443,6 +443,86 @@ fn idle_empty(rules: &rules::RuleSet, snap: &Snapshot) -> bool {
         && composer::read(&snap.screen, Some(snap.geometry)) == Reading::Empty
 }
 
+fn working_sample(
+    rules: &rules::RuleSet,
+    samples: impl Iterator<Item = Snapshot>,
+) -> Option<(Snapshot, bool)> {
+    for snap in samples {
+        let state = pane_state(rules, &snap);
+        if snap.in_mode || state == rules::State::Blocked {
+            break;
+        }
+        if state == rules::State::Working
+            && let Ok(view) = composer::view(&snap.screen, Some(snap.geometry))
+        {
+            return Some((snap, view.shows_queued_placeholder()));
+        }
+    }
+    None
+}
+
+fn pane_state(rules: &rules::RuleSet, snap: &Snapshot) -> rules::State {
+    let text = composer::plain(&composer::parse(&snap.screen));
+    rules.read(&snap.title, &text).state
+}
+
+#[test]
+fn working_sample_keeps_a_short_turn_before_the_reply() {
+    let rules = rules::load(Vendor::Claude).unwrap();
+    let working = include_str!("../fixtures/screens/claude-composer-working.ansi");
+    let idle = include_str!("../fixtures/screens/claude-idle-reduced-motion-80.txt");
+    let samples = [idle, working, idle].into_iter().map(turn_snapshot);
+    let (observed, _) = working_sample(&rules, samples).expect("the short turn was visible");
+    assert_eq!(observed.screen, working);
+}
+
+#[test]
+fn working_sample_rejects_a_reply_without_an_observed_turn() {
+    let rules = rules::load(Vendor::Claude).unwrap();
+    let idle = include_str!("../fixtures/screens/claude-idle-reduced-motion-80.txt");
+    let samples = ["", idle].into_iter().map(turn_snapshot);
+    assert_eq!(pane_state(&rules, &turn_snapshot(idle)), rules::State::Idle);
+    assert!(working_sample(&rules, samples).is_none());
+}
+
+#[test]
+fn working_sample_stops_at_a_dialog_or_copy_mode_before_a_turn() {
+    let rules = rules::load(Vendor::Claude).unwrap();
+    let working = include_str!("../fixtures/screens/claude-composer-working.ansi");
+    let blocked = turn_snapshot(include_str!("../fixtures/screens/claude-permission.txt"));
+    let mut copy_mode = turn_snapshot(working);
+    copy_mode.in_mode = true;
+    for hazard in [blocked, copy_mode] {
+        assert!(working_sample(&rules, [hazard, turn_snapshot(working)].into_iter()).is_none());
+    }
+}
+
+#[test]
+fn working_sample_skips_an_unreadable_turn_and_reports_queued_input() {
+    let rules = rules::load(Vendor::Claude).unwrap();
+    let mut unreadable = turn_snapshot("");
+    unreadable.title = "⠋ sample".into();
+    let screen = include_str!("../fixtures/screens/claude-queued-placeholder-assembled.txt");
+    let mut queued = turn_snapshot(screen);
+    queued.title = unreadable.title.clone();
+    let (_, queued) = working_sample(&rules, [unreadable, queued].into_iter()).unwrap();
+    assert!(queued);
+}
+
+#[cfg(test)]
+fn turn_snapshot(screen: &str) -> Snapshot {
+    Snapshot {
+        title: "✳ sample".into(),
+        screen: screen.into(),
+        geometry: composer::Geometry {
+            width: 80,
+            cursor_x: 2,
+            cursor_y: 0,
+        },
+        in_mode: false,
+    }
+}
+
 fn show(out: &Value) -> String {
     format!(
         "{} ({})",
@@ -908,6 +988,26 @@ impl Run {
         let _ = std::fs::write(path, self.screen());
     }
 
+    fn save_snapshot(&self, case: &str, snap: &Snapshot) {
+        let name = screen_file(self.vendor.as_str(), case);
+        std::fs::write(self.keep.join("screens").join(name), &snap.screen).unwrap();
+    }
+
+    fn send_during_turn(&self, rules: &rules::RuleSet) -> Option<(Value, bool)> {
+        let deadline = Instant::now() + Duration::from_millis(800);
+        let samples = std::iter::once_with(|| self.snap()).chain(std::iter::from_fn(|| {
+            std::thread::sleep(Duration::from_millis(50));
+            (Instant::now() < deadline).then(|| self.snap())
+        }));
+        let Some((snap, queued)) = working_sample(rules, samples) else {
+            self.save("working-not-observed");
+            return None;
+        };
+        self.save_snapshot("working", &snap);
+        let sent = self.send("Reply with only RECEIVED_AGAIN. Use no tools.");
+        Some((sent, queued))
+    }
+
     fn keys(&self, args: &[&str]) {
         let target = self.target();
         let mut a = vec!["send-keys", "-t", target.as_str()];
@@ -1036,7 +1136,10 @@ impl Run {
 
     fn deferred_case(&mut self, case: &str, want: &str) {
         std::thread::sleep(Duration::from_millis(500));
-        let before = self.snap();
+        self.verify_deferred(case, want, self.snap());
+    }
+
+    fn verify_deferred(&mut self, case: &str, want: &str, before: Snapshot) {
         let input = self.input_calls();
         let out = self.send("Reply with only RECEIVED. Use no tools.");
         let after = self.snap();
@@ -1151,6 +1254,43 @@ impl Run {
         false
     }
 
+    fn space_draft(&self, rules: &rules::RuleSet, editor: &str, vim: bool) -> Option<Snapshot> {
+        let blank = self.snap();
+        if !editor_cursor(rules, &blank, false, 0) {
+            return None;
+        }
+        self.save_snapshot(&format!("{editor}: before space"), &blank);
+        let at = |s: &Snapshot, insert, col| {
+            s.geometry.width == blank.geometry.width
+                && s.geometry.cursor_y == blank.geometry.cursor_y
+                && editor_cursor(rules, s, insert, col)
+        };
+        let after = |keys: &[&str], (was_insert, was_col), (insert, col)| {
+            self.keys(keys);
+            let deadline = Instant::now() + Duration::from_millis(500);
+            while Instant::now() < deadline {
+                let snap = self.snap();
+                if at(&snap, insert, col) {
+                    return Some(snap);
+                }
+                if !at(&snap, was_insert, was_col) {
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            None
+        };
+        if vim {
+            after(&["i"], (false, 0), (true, 0))?;
+        }
+        // Trailing whitespace is trimmed in the capture. The one-cell advance
+        // in the same input row proves the space before the cursor moves back.
+        after(&["-l", " "], (vim, 0), (vim, 1))?;
+        let draft = after(&[if vim { "Escape" } else { "Left" }], (vim, 1), (false, 0))?;
+        self.save_snapshot(&format!("{editor}: verified space"), &draft);
+        Some(draft)
+    }
+
     fn editor_delivery_cases(&mut self) {
         let rules = rules::load(self.vendor).unwrap();
         for (editor, vim) in [("Vim off", false), ("Vim normal", true)] {
@@ -1216,20 +1356,10 @@ impl Run {
                     break Err("no blank box without INSERT before timeout");
                 }
                 let snap = self.snap();
-                let text = composer::plain(&composer::parse(&snap.screen));
-                let state = rules.read(&snap.title, &text).state;
-                if snap.in_mode || state == rules::State::Blocked {
+                if snap.in_mode || pane_state(&rules, &snap) == rules::State::Blocked {
                     break Err("dialog or copy mode");
                 }
-                if state == rules::State::Idle
-                    && composer::view(&snap.screen, Some(snap.geometry)).is_ok_and(|v| {
-                        !v.busy
-                            && !v.dim_placeholder
-                            && !v.vim_insert
-                            && v.lines == [""]
-                            && v.cursor == Some((0, 0))
-                    })
-                {
+                if editor_cursor(&rules, &snap, false, 0) {
                     break Ok(());
                 }
                 std::thread::sleep(Duration::from_millis(250));
@@ -1241,40 +1371,49 @@ impl Run {
                 continue;
             }
             let receipt = format!("RECEIVED_{}", super::world::nonce());
+            let input = self.input_calls();
             let out = self.send(&format!("Reply with only {receipt}. Use no tools."));
             let delivered = out["delivery"] == "typed";
             let replied = delivered && self.wait_for_idle_reply(&rules, Some(&receipt));
             self.save(&format!("{editor}: after send"));
+            let setup = (replied || (out["delivery"] == "stored" && self.input_calls() == input))
+                .then(|| self.space_draft(&rules, editor, vim));
             self.record_checked(
                 &case,
                 "typed",
                 show(&out),
                 &[("received the exact reply", replied)],
             );
-            if vim || !replied {
-                continue;
-            }
-
-            self.keys(&["-l", " "]);
-            let typed_space = self.snap().geometry.cursor_x == 3;
-            self.keys(&["Left"]);
-            let snap = self.snap();
-            let space_at_start = typed_space
-                && composer::view(&snap.screen, Some(snap.geometry)).is_ok_and(|v| {
-                    !v.dim_placeholder
-                        && !v.vim_insert
-                        && v.lines == [""]
-                        && v.cursor == Some((0, 0))
-                });
-            let case = "Vim off: one space with the cursor at the start";
-            if space_at_start {
-                self.deferred_case(case, "stored");
-            } else {
-                self.save(case);
-                self.record(case, "stored", "space draft setup failed".into());
+            let space = format!("{editor}: one space with the cursor at the start");
+            match setup {
+                None => {}
+                Some(Some(_)) if vim => self.record(&space, "captured", "captured".into()),
+                Some(Some(snap))
+                    if composer::read(&snap.screen, Some(snap.geometry)) != Reading::Empty =>
+                {
+                    self.verify_deferred(&space, "stored", snap);
+                }
+                Some(Some(_)) => self.record(&space, "stored", "space draft read as empty".into()),
+                Some(None) => self.record(
+                    &space,
+                    if vim { "captured" } else { "stored" },
+                    "space draft setup failed".into(),
+                ),
             }
         }
     }
+}
+
+fn editor_cursor(rules: &rules::RuleSet, snap: &Snapshot, insert: bool, col: usize) -> bool {
+    !snap.in_mode
+        && pane_state(rules, snap) == rules::State::Idle
+        && composer::view(&snap.screen, Some(snap.geometry)).is_ok_and(|v| {
+            !v.busy
+                && !v.dim_placeholder
+                && v.vim_insert == insert
+                && v.lines == [""]
+                && v.cursor == Some((0, col))
+        })
 }
 
 /// Run only the real Claude editor delivery cases, also required by the matrix.
@@ -1481,7 +1620,7 @@ pub fn qualify(vendor: Vendor, version: Option<String>, submit: bool) -> (Vec<[S
         .spawn()
         .unwrap();
     let target = run.target();
-    let r = std::thread::scope(|scope| {
+    let (r, mut during) = std::thread::scope(|scope| {
         let run = &run;
         scope.spawn(|| {
             for (x, y) in [("190", "50"), ("200", "48"), ("200", "50")] {
@@ -1492,7 +1631,12 @@ pub fn qualify(vendor: Vendor, version: Option<String>, submit: bool) -> (Vec<[S
                     .output();
             }
         });
-        run.send("Reply with only RECEIVED. Use no tools.")
+        let r = run.send("Reply with only RECEIVED. Use no tools.");
+        // A fast reply can complete before the resize worker joins.
+        let during = (r["delivery"] == "typed")
+            .then(|| run.send_during_turn(&rules))
+            .flatten();
+        (r, during)
     });
     // A redraw mid-resize can make the box unreadable: that defers, safely.
     run.record("attempt during a resize", "typed|stored", show(&r));
@@ -1500,24 +1644,14 @@ pub fn qualify(vendor: Vendor, version: Option<String>, submit: bool) -> (Vec<[S
     if r["delivery"] == "stored" {
         std::thread::sleep(Duration::from_secs(1));
         let r = run.send("Reply with only RECEIVED. Use no tools.");
-        run.record("submit: vim insert, 2 clients attached", "typed", show(&r));
         submitted = r["delivery"] == "typed";
+        if submitted {
+            during = run.send_during_turn(&rules);
+        }
+        run.record("submit: vim insert, 2 clients attached", "typed", show(&r));
     }
     if submitted {
-        std::thread::sleep(Duration::from_millis(800));
-        run.save("working");
-        let before = run.snap();
-        let view = composer::view(&before.screen, Some(before.geometry)).unwrap();
-        let queued = view.shows_queued_placeholder();
-        let working = rules
-            .read(
-                &before.title,
-                &composer::plain(&composer::parse(&before.screen)),
-            )
-            .state
-            == rules::State::Working;
-        if working {
-            let sent = run.send("Reply with only RECEIVED_AGAIN. Use no tools.");
+        if let Some((sent, queued)) = during {
             run.record_checked(
                 "send during the turn",
                 "typed|stored",
