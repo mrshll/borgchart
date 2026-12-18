@@ -36,7 +36,7 @@ use crate::tree;
 use crate::validate::{Validated, validate};
 
 /// Environment names copied from your shell into every window. Nothing else is.
-const BASE_ENV: &[&str] = &[
+pub(crate) const BASE_ENV: &[&str] = &[
     "PATH",
     "HOME",
     "USER",
@@ -290,7 +290,7 @@ enum StartScope {
 }
 
 /// The vendor's own key a member gets with `auth: api_key`.
-fn key_name(vendor: Vendor) -> &'static str {
+pub(crate) fn key_name(vendor: Vendor) -> &'static str {
     match vendor {
         Vendor::Claude => "ANTHROPIC_API_KEY",
         Vendor::Codex => "OPENAI_API_KEY",

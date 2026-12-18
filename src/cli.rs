@@ -25,6 +25,7 @@ struct Cli {
 /// The top-level help's headed groups. Every visible command is in one.
 const GROUPS: &[(&str, &[&str])] = &[
     ("Team templates", &["templates", "validate", "secret"]),
+    ("Diagnostics", &["doctor"]),
     (
         "Teams and members",
         &[
@@ -71,6 +72,18 @@ fn command() -> clap::Command {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Check tools, logins and team setup.
+    ///
+    /// Checks are read-only. Exit 1 if any check reports a problem.
+    /// For member and plugin state, run brg status [TREE].
+    Doctor {
+        /// A registered root team. Omit it to check all trees.
+        #[arg(add = crate::complete::roots())]
+        tree: Option<String>,
+        /// Print the checks as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Check a team template, its timer schedules and brg's configuration.
     ///
     /// It also lists the files each agent role's instruction is read from.
@@ -508,7 +521,8 @@ pub fn main() -> ExitCode {
             ..
         }
     );
-    if !explicit_pack {
+    let skip_pack = explicit_pack || matches!(&cli.command, Command::Doctor { .. });
+    if !skip_pack {
         crate::bus::store::automatic::begin();
     }
     let code = run(cli, started);
@@ -517,7 +531,7 @@ pub fn main() -> ExitCode {
     if code != ExitCode::SUCCESS && !fenced {
         back_off();
     }
-    if !(explicit_pack || (waiting && fenced)) {
+    if !(skip_pack || (waiting && fenced)) {
         crate::bus::store::automatic::finish();
     }
     code
@@ -525,6 +539,7 @@ pub fn main() -> ExitCode {
 
 fn run(cli: Cli, started: std::time::Instant) -> ExitCode {
     match cli.command {
+        Command::Doctor { tree, json } => crate::doctor::run(tree.as_deref(), json),
         Command::Validate {
             template,
             json,
