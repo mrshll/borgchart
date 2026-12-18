@@ -78,11 +78,18 @@ before relying on it.
 
 Startup authentication failures retry with backoff from one to 60 seconds in
 normal mode.
-The listener refreshes immediately on `disconnect`; other socket failures
-reconnect with the same backoff, reset on `hello`. It pings after 30 idle seconds
-and reconnects after 90 seconds without a frame. `--once` follows refreshes,
-then finishes after a socket close/error and sends at most one more batch;
-connection setup errors exit non-zero.
+The listener refreshes on `disconnect` after closing its socket. Other socket
+failures reconnect with the same backoff, reset on `hello`. It pings after 30 idle
+seconds and reconnects after 90 seconds without a frame. `--once` follows refreshes
+and duplicate-connection rechecks, then finishes after a socket close/error and
+sends at most one more batch. Connection setup errors exit non-zero.
+
+If a `hello` reports more than one connection, the listener reconnects once to
+check again. A second elevated count makes health not ok while events continue.
+A clean `hello` clears the fault. Before a refresh or recheck, the listener
+waits up to one second for the WebSocket close handshake. The recheck briefly
+interrupts intake, with the one-page watch catch-up described above. Slack's
+timing for removing a closed connection from its count is unobserved.
 
 ## Mention requests
 
@@ -159,15 +166,17 @@ health. Records expire after 14 days. A restart delivers pending records. A
 crash after sending but before marking sent can deliver a copy; the ID
 identifies it. Actions do not take the listener's state lock.
 
-Stop any other Socket Mode listener for the app before cutover. More than one
-connection makes health not ok, since Slack distributes events between them.
+Stop any other Socket Mode listener for the app before cutover. Slack distributes
+events between connections. Mentions uses the same duplicate-connection recheck
+as [channel watch](#channel-watch).
 Startup authentication failures retry with backoff from one to 60 seconds in
-normal mode. The listener refreshes immediately on `disconnect`; other socket
-failures reconnect with backoff from one to 60 seconds, reset on `hello`. It
-pings after 30 idle seconds and reconnects after 90 seconds without a frame.
+normal mode. The listener refreshes on `disconnect` after closing its socket.
+Other socket failures reconnect with backoff from one to 60 seconds, reset on
+`hello`. It pings after 30 idle seconds and reconnects after 90 seconds without
+a frame.
 Normal mode runs continuously; `--once` finishes after a socket close/error,
 draining pending delivery and exiting non-zero on a connection setup error,
-but still follows `disconnect` refreshes. Mentions during downtime are lost: no
+and still follows refreshes and rechecks. Mentions during downtime are lost: no
 `eyes` means no confirmed delivery. Replies need another mention to
 start a new request. The owner should prove scopes, downtime and reconnect
 behavior with the app before relying on it.

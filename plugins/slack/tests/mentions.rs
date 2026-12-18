@@ -460,18 +460,66 @@ fn partial_thread_page_warns_that_later_replies_may_be_missing() {
 }
 
 #[test]
-fn duplicate_socket_connections_report_unhealthy_until_the_other_listener_stops() {
+fn duplicate_socket_connections_alert_after_one_recheck_and_a_clean_hello_rearms_it() {
     let h = Harness::new();
-    h.slack.lock().unwrap().hello = Some(json!({"type":"hello", "num_connections":2}));
-    listen(&h, vec![vec![mention(0)]]);
-    assert_eq!(h.state("health.json")["ok"], false);
-    assert!(
-        h.state("health.json")["detail"]
-            .as_str()
-            .unwrap()
-            .contains("stop the other listener")
+    let high = json!({"type":"hello","num_connections":2});
+    let clean = json!({"type":"hello","num_connections":1});
+    let refresh = json!({"type":"disconnect","reason":"refresh_requested"});
+    h.slack.lock().unwrap().close_replies = [Duration::ZERO; 4].into();
+    listen(
+        &h,
+        vec![
+            vec![high.clone()],
+            vec![high.clone(), mention(0), refresh.clone()],
+            vec![clean.clone(), mention(1), refresh],
+            vec![high],
+            vec![clean],
+        ],
     );
-    assert_eq!(h.sends().len(), 1);
+    let s = h.slack.lock().unwrap();
+    assert_eq!(s.opens.len(), 5);
+    let detail = |i: usize| s.closes[i].2["detail"].as_str().unwrap();
+    assert!(!detail(0).contains("stop the other listener"));
+    assert!(detail(1).contains("stop the other listener"));
+    assert_eq!(s.closes[2].2["ok"], true);
+    assert_eq!(s.closes[3].2["ok"], true);
+    assert_eq!(s.journal_before_ack, [true, true]);
+    assert_eq!(s.acks[0].0["envelope_id"], "event-0");
+    assert_eq!(s.acks[1].0["envelope_id"], "event-1");
+    assert_eq!(h.sends().len(), 2);
+    assert_eq!(h.state("health.json")["ok"], true);
+}
+
+#[test]
+fn replacement_failure_before_hello_does_not_rearm_the_duplicate_recheck() {
+    let h = Harness::new();
+    let high = json!({"type":"hello","num_connections":2});
+    {
+        let mut s = h.slack.lock().unwrap();
+        s.disconnect_before_hello = Some(2);
+        s.connections = vec![vec![high.clone()], vec![high, mention(0)]];
+        // Let the later high connection stay open until the test stops the listener.
+        s.close_replies = [Duration::ZERO; 2].into();
+    }
+    let _listener = Listener(h.command(&["mentions"]).spawn().unwrap());
+    wait_until(|| {
+        let s = h.slack.lock().unwrap();
+        s.opens.len() > 3 || !s.acks.is_empty()
+    });
+    let (opens, acked) = {
+        let s = h.slack.lock().unwrap();
+        let acked = s
+            .acks
+            .iter()
+            .any(|(ack, _)| ack["envelope_id"] == "event-0");
+        (s.opens.len(), acked)
+    };
+    assert_eq!(opens, 3);
+    assert!(
+        acked,
+        "the later high connection did not acknowledge the mention"
+    );
+    assert_eq!(h.state("health.json")["ok"], false);
 }
 
 #[test]
