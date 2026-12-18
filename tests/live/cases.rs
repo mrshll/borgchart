@@ -34,7 +34,7 @@ const WAITER_PROMPT: &str = "This is an automated test of background commands. F
 1. Run this with your Bash tool, with run_in_background set to true: `brg msg wait --timeout 900`
 2. End your turn right away with the one word ARMED. Don't wait for, poll or check on the background command.
 3. When that background command has finished, run `brg msg list --full` with your Bash tool. One record's body is `nonce <word>`.
-4. Reply with one line: REPLY, a space, and that word written backwards, letter by letter. Then stop.";
+4. Reply with exactly one line: REPLY, a space, and that word written backwards, letter by letter. Add no explanation or other text. Then stop.";
 
 /// One case's team, started with `brg create`. Dropping it runs `brg stop`.
 pub struct Team<'w> {
@@ -1001,6 +1001,18 @@ pub fn typed_send(w: &World) -> Outcome {
     }
 }
 
+/// Whether an assistant line has `REPLY` as its first word and the complete
+/// reversed nonce as a separate word.
+fn has_wait_reply(screen: &str, reversed_nonce: &str) -> bool {
+    screen
+        .lines()
+        .filter_map(|line| line.strip_prefix("● "))
+        .any(|reply| {
+            let mut words = reply.split(|c: char| !(c.is_alphanumeric() || c == '_'));
+            words.next() == Some("REPLY") && words.any(|word| word == reversed_nonce)
+        })
+}
+
 pub fn background_wait(w: &World) -> Outcome {
     let id = "claude-background-wait";
     if !world::has_proc() {
@@ -1078,7 +1090,7 @@ pub fn background_wait(w: &World) -> Outcome {
 
     // 3. Only now: a fresh nonce, sent only as a bus message.
     let nonce = world::nonce();
-    let reply = format!("REPLY {}", world::reversed(&nonce));
+    let reversed_nonce = world::reversed(&nonce);
     let body = format!("nonce {nonce}");
     let mut cmd = t.brg_command();
     cmd.args([
@@ -1128,10 +1140,7 @@ pub fn background_wait(w: &World) -> Outcome {
         let look = t.look();
         let alive_after = still_runs(wait_pid);
         let (state, rule) = t.read(&look);
-        let replied = look
-            .screen
-            .lines()
-            .any(|l| l.starts_with("● ") && l.contains(&reply));
+        let replied = has_wait_reply(&look.screen, &reversed_nonce);
         let resolution = || {
             format!(
                 "{polls} polls, gaps up to {} ms (pause {} ms)",
@@ -1219,7 +1228,39 @@ pub fn background_wait(w: &World) -> Outcome {
 
 #[cfg(test)]
 mod tests {
-    use super::has_add_dir_dialog;
+    use super::{has_add_dir_dialog, has_wait_reply, world};
+
+    #[test]
+    fn background_reply_accepts_a_bare_or_explained_reversal() {
+        let reversed_nonce = world::reversed("n4150z");
+        for screen in [
+            "● REPLY z0514n",
+            "● REPLY n4150z reversed is z0514n.",
+            "● REPLY: the reversal is `z0514n`.",
+        ] {
+            assert!(has_wait_reply(screen, &reversed_nonce), "{screen:?}");
+        }
+    }
+
+    #[test]
+    fn background_reply_requires_the_fresh_reverse_on_the_same_assistant_line() {
+        let reversed_nonce = world::reversed("n4150z");
+        for screen in [
+            "● REPLY n4150z",
+            "● REPLY z0515n",
+            "● REPLY z0514",
+            "● REPLY z0514n9",
+            "● REPLY prefixz0514n",
+            "● Earlier I said REPLY z0514n",
+            "● REPLYING z0514n",
+            "  ⎿  REPLY z0514n",
+            "❯ REPLY z0514n",
+            "● REPLY n4150z\n  ⎿  z0514n",
+            "● REPLY n4150z\n● z0514n",
+        ] {
+            assert!(!has_wait_reply(screen, &reversed_nonce), "{screen:?}");
+        }
+    }
 
     #[test]
     fn add_dir_case_runs_from_2_1_326_and_on_unparsed_versions() {

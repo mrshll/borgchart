@@ -357,7 +357,7 @@ rm -rf -- "$dir"
     /// tmux's global options up to the command (`capture-pane -S -20` names
     /// no socket) and allows only `-L name`, `-S path`, `-f file` and `-C`,
     /// each a separate argument: any other would need a full option parser
-    /// to tell what follows it. Five exact vendor read queries without a
+    /// to tell what follows it. Six exact vendor read queries without a
     /// socket flag may use a verified private `$TMUX` socket, pinned with
     /// `-S`. All other socketless calls are refused. A refusal exits 2 and
     /// adds a line to the directory's refusal record.
@@ -431,6 +431,8 @@ if [ -z "$server" ]; then
   if [ "$#" = 3 ] && [ "$1" = show ]; then
     [ "$2" = -Av ] && [ "$3" = mouse ] && query=1
     [ "$2" = -gv ] && [ "$3" = focus-events ] && query=1
+  elif [ "$#" = 3 ] && [ "$1" = list-clients ] && [ "$2" = -F ] && [ "$3" = '#{{client_control_mode}}' ]; then
+    query=1
   elif [ "$#" = 5 ] && [ "$1" = display-message ] && [ "$2" = -p ] && [ "$3" = -t ]; then
     case $4 in %?*) target=${{4#%}} ;; *) refuse "socketless target" ;; esac
     case $target in *[!0-9]*) refuse "socketless target" ;; esac
