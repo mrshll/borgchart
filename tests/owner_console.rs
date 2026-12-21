@@ -1578,13 +1578,7 @@ fn activity_observes_followups_without_settling_owner_messages_or_running_extern
     let env = &roads.env;
     let tree = roads.create("east");
     let original = roads.send(&tree, "lead-owl", "external:owner", "Survey the pier?", &[]);
-    roads.send(
-        &tree,
-        "lead-owl",
-        "external:owner",
-        "Pier surveyed",
-        &[&original],
-    );
+    roads.send(&tree, "lead-owl", "external:owner", "done", &[&original]);
     for program in ["gh", "xdg-open", "open", "browser"] {
         team_env::script(
             &env.path(&format!("bin/{program}")),
@@ -1597,13 +1591,13 @@ fn activity_observes_followups_without_settling_owner_messages_or_running_extern
     let mut command = env.cmd(&["status", "-i"]);
     command.env("BROWSER", env.path("bin/browser"));
     let screen = Screen::open(env, &command, "120", "36");
-    screen.wait("Pier surveyed");
+    screen.wait("done");
     screen.keys(&["r"]);
     screen.wait_for("both messages still in Activity", |frame| {
         frame
             .split_once("── Activity")
             .is_some_and(|(_, activity)| {
-                activity.contains("Survey the pier?") && activity.contains("Pier surveyed")
+                activity.contains("Survey the pier?") && activity.contains("done")
             })
     });
     screen.close();
