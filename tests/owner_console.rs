@@ -726,6 +726,61 @@ fn resolve_owner_work(roads: &Roads, tree: &str) -> Value {
 }
 
 #[test]
+fn owner_resolution_leaves_requests_and_noncompletion_replies_open() {
+    let roads = Roads::new();
+    let tree = roads.create("east");
+    let send = |body, refs: &[&str]| roads.send(&tree, "lead-owl", "external:owner", body, refs);
+    let request = send("Survey the pier?", &[]);
+    let revised = send("Survey the ramp instead", &[&request]);
+    let extra_words = send("done with the survey", &[&request]);
+    let uppercase = send("Done", &[&request]);
+
+    let resolved = resolve_owner_work(&roads, &tree);
+    println!("resolve: {resolved}");
+    assert_eq!(resolved["acked"], serde_json::json!([]));
+    let inbox = roads.inbox(&tree);
+    let open: Vec<_> = inbox["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|record| record["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(open, [&request, &revised, &extra_words, &uppercase]);
+}
+
+#[test]
+fn owner_resolution_closes_only_the_direct_request_in_a_chain_on_retry() {
+    let roads = Roads::new();
+    let tree = roads.create("east");
+    let send = |body, refs: &[&str]| roads.send(&tree, "lead-owl", "external:owner", body, refs);
+    let request = send("Survey the pier?", &[]);
+    let revised = send("Survey the ramp instead", &[&request]);
+    let latest = send("Check the north ramp first", &[&revised]);
+    let done = send(" \tdone\n ", &[&latest]);
+
+    let resolved = resolve_owner_work(&roads, &tree);
+    println!("resolve: {resolved}");
+    assert_eq!(
+        resolved["acked"],
+        serde_json::json!([
+            {"id": latest, "outcome": "acked"},
+            {"id": done, "outcome": "acked"},
+        ])
+    );
+    let retry = resolve_owner_work(&roads, &tree);
+    println!("retry: {retry}");
+    assert_eq!(retry["acked"], serde_json::json!([]));
+    let inbox = roads.inbox(&tree);
+    let open: Vec<_> = inbox["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|record| record["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(open, [&request, &revised]);
+}
+
+#[test]
 fn owner_resolution_uses_only_the_same_authors_owner_requests() {
     let roads = Roads::new();
     let tree = roads.create("east");
@@ -741,7 +796,7 @@ fn owner_resolution_uses_only_the_same_authors_owner_requests() {
         &tree,
         "lead-owl",
         "external:owner",
-        "Pier surveyed",
+        "done",
         &[&request, &traffic],
     );
     let other = roads.send(
@@ -754,13 +809,7 @@ fn owner_resolution_uses_only_the_same_authors_owner_requests() {
     roads
         .env
         .ok(&["create", &format!("{tree}/scout"), "--name", "fox"]);
-    let different_author = roads.send(
-        &tree,
-        "scout-fox",
-        "external:owner",
-        "Deck inspected",
-        &[&other],
-    );
+    let different_author = roads.send(&tree, "scout-fox", "external:owner", "done", &[&other]);
 
     resolve_owner_work(&roads, &tree);
     for id in [&request, &followup] {
@@ -794,7 +843,7 @@ fn owner_resolution_honours_a_deleted_roots_followup() {
         &tree,
         "lead-owl",
         "external:owner",
-        "Detour approved",
+        "done",
         &[&resolved, &other],
     );
     let author = format!("{tree}/lead-owl");
@@ -819,7 +868,7 @@ fn owner_resolution_finishes_a_reply_acked_alone_despite_unrelated_settled_damag
     let old = send("Inspect the north pier?", &[]);
     let damaged = send("Old ramp schedule", &[]);
     let held_original = send("Approve the detour?", &[]);
-    let held_reply = send("Detour approved", &[&held_original]);
+    let held_reply = send("done", &[&held_original]);
     let ancestor = send("Check the crossing?", &[]);
     let settled_original = send("Crossing checked", &[&ancestor]);
     env.ok(&[
@@ -832,7 +881,7 @@ fn owner_resolution_finishes_a_reply_acked_alone_despite_unrelated_settled_damag
         &ancestor,
         &settled_original,
     ]);
-    let open_reply = send("Crossing sign installed", &[&settled_original]);
+    let open_reply = send("done", &[&settled_original]);
     let paths =
         borgchart::bus::layout::StorePaths::from_root(&env.path(&format!("state/{tree}/messages")));
     let seq = borgchart::bus::record::parse_record_id(&damaged).unwrap();
@@ -853,7 +902,7 @@ fn owner_resolution_finishes_a_reply_acked_alone_despite_unrelated_settled_damag
     }
     assert_eq!(roads.record(&tree, &old)["acked"], false);
 
-    let resolved = send("North pier inspected", &[&old]);
+    let resolved = send("done", &[&old]);
     resolve_owner_work(&roads, &tree);
     assert_eq!(roads.record(&tree, &old)["acked"], true);
     assert_eq!(roads.record(&tree, &resolved)["acked"], true);
@@ -885,7 +934,7 @@ fn activity_skips_unreadable_settled_records_even_when_a_followup_references_the
         &traffic,
     ]);
     let original = send("Approve the detour?", &[]);
-    let reply = send("Detour approved", &[&settled, &original]);
+    let reply = send("done", &[&settled, &original]);
     let pending = send("Inspect the north pier?", &[]);
 
     let paths =
@@ -898,7 +947,7 @@ fn activity_skips_unreadable_settled_records_even_when_a_followup_references_the
     fs::write(settled_path(&traffic), "unreadable").unwrap();
 
     let screen = Screen::open(env, &env.cmd(&["status", "-i"]), "120", "36");
-    let first = screen.wait("Detour approved");
+    let first = screen.wait("done");
     assert!(!first.contains("Check the crossing?"), "{first}");
     assert!(!first.contains("Old ramp schedule"), "{first}");
     let before = [&original, &reply, &pending].map(|id| roads.record(&tree, id));
@@ -922,7 +971,7 @@ fn activity_skips_unreadable_settled_records_even_when_a_followup_references_the
     fs::write(&required, saved).unwrap();
     screen.keys(&["r"]);
     let refreshed = screen.wait("Check the crossing?");
-    assert!(refreshed.contains("Detour approved"), "{refreshed}");
+    assert!(refreshed.contains("done"), "{refreshed}");
     assert!(!refreshed.contains("Old ramp schedule"), "{refreshed}");
     screen.close();
     resolve_owner_work(&roads, &tree);
@@ -1024,10 +1073,10 @@ fn activity_reads_a_packed_tail_without_resolving_an_older_reference() {
     });
     assert!(!first.contains("Old north pier inspection"), "{first}");
     let pending = send("Approve the detour?", &[]);
-    let reply = send("Detour approved", &[&original, &pending]);
+    let reply = send("done", &[&original, &pending]);
     screen.keys(&["r"]);
     let refreshed = screen.wait_for("owner reply across the packed boundary", |text| {
-        text.contains("Detour approved") && text.contains("Approve the detour?")
+        text.contains("done") && text.contains("Approve the detour?")
     });
     assert!(
         !refreshed.contains("Old north pier inspection"),
@@ -1529,13 +1578,7 @@ fn activity_observes_followups_without_settling_owner_messages_or_running_extern
     let env = &roads.env;
     let tree = roads.create("east");
     let original = roads.send(&tree, "lead-owl", "external:owner", "Survey the pier?", &[]);
-    roads.send(
-        &tree,
-        "lead-owl",
-        "external:owner",
-        "Pier surveyed",
-        &[&original],
-    );
+    roads.send(&tree, "lead-owl", "external:owner", "done", &[&original]);
     for program in ["gh", "xdg-open", "open", "browser"] {
         team_env::script(
             &env.path(&format!("bin/{program}")),
@@ -1548,13 +1591,13 @@ fn activity_observes_followups_without_settling_owner_messages_or_running_extern
     let mut command = env.cmd(&["status", "-i"]);
     command.env("BROWSER", env.path("bin/browser"));
     let screen = Screen::open(env, &command, "120", "36");
-    screen.wait("Pier surveyed");
+    screen.wait("done");
     screen.keys(&["r"]);
     screen.wait_for("both messages still in Activity", |frame| {
         frame
             .split_once("── Activity")
             .is_some_and(|(_, activity)| {
-                activity.contains("Survey the pier?") && activity.contains("Pier surveyed")
+                activity.contains("Survey the pier?") && activity.contains("done")
             })
     });
     screen.close();
@@ -1577,8 +1620,8 @@ fn resolving_overlapping_followups_acks_each_original_once_before_its_reply() {
     let send = |body, refs: &[&str]| roads.send(&tree, "lead-owl", "external:owner", body, refs);
     let pier = send("Survey the pier?", &[]);
     let ramp = send("Inspect the ramp?", &[]);
-    let survey = send("Pier surveyed", &[&pier]);
-    let inspected = send("Both sites checked", &[&pier, &ramp]);
+    let survey = send("done", &[&pier]);
+    let inspected = send("done", &[&pier, &ramp]);
     let resolution = resolve_owner_work(&roads, &tree);
     let expected = serde_json::json!([
         {"id": pier, "outcome": "acked"},
@@ -1600,13 +1643,7 @@ fn resolver_refuses_other_callers_and_requires_the_exact_root() {
     let env = &roads.env;
     let tree = roads.create("east");
     let original = roads.send(&tree, "lead-owl", "external:owner", "Survey the pier?", &[]);
-    roads.send(
-        &tree,
-        "lead-owl",
-        "external:owner",
-        "Pier surveyed",
-        &[&original],
-    );
+    roads.send(&tree, "lead-owl", "external:owner", "done", &[&original]);
     env.ok(&["create", &format!("{tree}/span"), "--name", "south"]);
     let child = format!("{tree}/span-south");
     let args = [
@@ -1672,7 +1709,7 @@ fn resolver_refuses_a_busy_store_then_recomputes_after_replacement() {
     let tree = roads.create("east");
     let send = |body, refs: &[&str]| roads.send(&tree, "lead-owl", "external:owner", body, refs);
     let original = send("Survey the pier?", &[]);
-    let followup = send("Pier surveyed", &[&original]);
+    let followup = send("done", &[&original]);
 
     let store = env.path(&format!("state/{tree}/messages"));
     let lock = fs::File::open(store.join("lock")).unwrap();
@@ -1700,7 +1737,7 @@ fn resolver_refuses_a_busy_store_then_recomputes_after_replacement() {
     assert_eq!(send("Survey the deck?", &[]), original);
     assert_eq!(send("Inspect the ramp?", &[]), followup);
     let fresh = send("Check the crossing?", &[]);
-    let fresh_reply = send("Crossing checked", &[&fresh]);
+    let fresh_reply = send("done", &[&fresh]);
     assert_eq!(
         resolve_owner_work(&roads, &tree)["acked"],
         serde_json::json!([
@@ -1741,7 +1778,7 @@ fn resolver_reports_partial_and_uncertain_writes_with_the_remaining_ids() {
             |body, refs: &[&str]| roads.send(&tree, "lead-owl", "external:owner", body, refs);
         let pier = send("Survey the pier?", &[]);
         let ramp = send("Inspect the ramp?", &[]);
-        let reply = send("Both sites checked", &[&pier, &ramp]);
+        let reply = send("done", &[&pier, &ramp]);
         let out = env
             .cmd(&["msg", "resolve", "--team", &tree, "--json"])
             .env(inject, format!("{ramp}.json"))

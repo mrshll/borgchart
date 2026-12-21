@@ -189,9 +189,11 @@ From outside any team, the owner can acknowledge these resolutions in one pass.
 brg msg resolve --team roads-east --external owner --json
 ```
 
-Give the exact root team ID. `--external owner` is the default. A reply from
-the same root lead to its own request closes that request by reference, regardless
-of the reply body. The command acknowledges the original before the reply.
+Give the exact root team ID. `--external owner` is the default. A reply closes
+an owner request when it directly references that request, is from the same
+root lead and contains exactly lowercase `done` after trimming surrounding
+whitespace. Other follow-ups leave the requests open. The command acknowledges
+the original before the reply.
 If the reply is already acknowledged, it can still close the pending original.
 The JSON `acked` array reports newly acknowledged IDs in write order and is
 empty when no acknowledgements were needed. In text mode, each acknowledgement

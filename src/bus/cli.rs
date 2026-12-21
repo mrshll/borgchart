@@ -79,10 +79,11 @@ pub enum MsgCommand {
         #[arg(long)]
         json: bool,
     },
-    /// Acknowledge owner requests closed by replies from their own authors.
+    /// Acknowledge owner requests closed by `done` replies from their own authors.
     ///
     /// Run outside any team with --team ROOT and the exact root team ID.
-    /// A root lead closes its request by replying to it with --reply-to.
+    /// A root lead closes its request by sending lowercase done with
+    /// --reply-to. Surrounding whitespace is ignored.
     /// Acknowledges each original before its reply. If a batch stops or
     /// durability is uncertain, inspect the reported record and list again.
     Resolve {
