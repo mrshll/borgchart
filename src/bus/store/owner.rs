@@ -84,7 +84,11 @@ impl<'a, Active: Fn() -> bool> OwnerRecords<'a, Active> {
         let mut ids = Vec::new();
         for reply in self.open.records.values() {
             check_read((self.active)())?;
-            if reply.reply_to.is_empty() || !is_root_author(&reply.from) || !owner_record(reply) {
+            if reply.body.trim() != "done"
+                || reply.reply_to.is_empty()
+                || !is_root_author(&reply.from)
+                || !owner_record(reply)
+            {
                 continue;
             }
             if !self.load_references(reply.seq, &reply.reply_to)? {
@@ -166,7 +170,7 @@ mod tests {
     use super::*;
     use crate::bus::{SCHEMA, store::record_id};
 
-    fn record(seq: u64, reply_to: &[&str]) -> Record {
+    fn record(seq: u64, body: &str, reply_to: &[&str]) -> Record {
         Record {
             ack_required: true,
             schema: SCHEMA,
@@ -176,7 +180,7 @@ mod tests {
             from: "roads-east/lead-owl".into(),
             to: TO_OWNER.into(),
             reply_to: reply_to.iter().map(|id| id.to_string()).collect(),
-            body: "Check the detour".into(),
+            body: body.into(),
         }
     }
 
@@ -196,20 +200,24 @@ mod tests {
     #[test]
     fn resolution_puts_each_original_before_its_equal_time_reply() {
         assert_eq!(
-            resolutions([record(1, &[]), record(2, &[]), record(3, &["m1", "m2"])]),
+            resolutions([
+                record(1, "Check the pier", &[]),
+                record(2, "Check the ramp", &[]),
+                record(3, "done", &["m1", "m2"]),
+            ]),
             [1, 2, 3]
         );
     }
 
     #[test]
     fn resolution_skips_replies_with_stale_or_corrupt_references() {
-        let mut corrupt = record(4, &["m1"]);
+        let mut corrupt = record(4, "done", &["m1"]);
         corrupt.at = "unknown".into();
         assert!(
             resolutions([
-                record(1, &[]),
-                record(2, &["m1", "roads-west:m1"]),
-                record(3, &["m1", "m9"]),
+                record(1, "Check the detour", &[]),
+                record(2, "done", &["m1", "roads-west:m1"]),
+                record(3, "done", &["m1", "m9"]),
                 corrupt,
             ])
             .is_empty()
