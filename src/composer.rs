@@ -400,19 +400,20 @@ fn shows_empty_shortcut(line: &Line) -> bool {
         Some((item, shortcut)) => (Some(item), shortcut),
         None => (None, items),
     };
-    match (mode, shortcut, preceding_item) {
+    let styled_cells = match (mode, shortcut, preceding_item) {
         (AUTO | MANUAL, "← 1 agent", None)
         | (MANUAL, "? for shortcuts", None)
-        | (MANUAL, "← 1 agent", Some("? for shortcuts")) => {}
-        (MANUAL, "← 1 agent", Some(item)) if is_pr_badge(item) => {}
+        | (MANUAL, "← 1 agent", Some("? for shortcuts")) => shortcut.chars().count(),
+        (MANUAL, "← 1 agent", Some(item)) if is_pr_badge(item) => shortcut.chars().count(),
+        (MANUAL, "← for agents", Some("? for shortcuts")) => text.trim().chars().count(),
         _ => return false,
-    }
+    };
     // A plain-text quote of the footer has no vendor shortcut styling.
     line.0
         .iter()
         .rev()
         .skip_while(|cell| cell.ch.is_whitespace())
-        .take(shortcut.chars().count())
+        .take(styled_cells)
         .filter(|cell| !cell.ch.is_whitespace())
         .all(|cell| cell.style.fg != Fg::Default)
 }

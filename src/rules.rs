@@ -301,6 +301,7 @@ mod tests {
             ("claude-2.1.341-add-dir.txt", State::Blocked),
             ("claude-2.1.341-repository-trust.txt", State::Blocked),
             ("claude-2.1.341-trust.txt", State::Blocked),
+            ("claude-2.1.353-trust.txt", State::Blocked),
             ("claude-composer-draft-normal.ansi", State::Idle),
             ("claude-composer-draft.ansi", State::Idle),
             ("claude-composer-empty-normal.ansi", State::Idle),
@@ -420,6 +421,7 @@ mod tests {
             CLAUDE_TRUST,
             include_str!("../tests/fixtures/screens/claude-2.1.325-trust-yes.txt"),
             include_str!("../tests/fixtures/screens/claude-2.1.341-trust.txt"),
+            include_str!("../tests/fixtures/screens/claude-2.1.353-trust.txt"),
         ] {
             let reading = claude().read("", screen);
             assert_eq!(reading.state, State::Blocked);
