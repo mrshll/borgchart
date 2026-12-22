@@ -51,6 +51,8 @@ Only explicit keys are stored. At every start or resume, the team's choices for 
 | `brg msg integrity-check [--json]` | Audit the whole store, including settled history, for gaps, unreadable files and stray temporaries. Every start in the root team, including adding or starting one member, also audits the whole store. The audit is read-only. With [automatic packing](bus.md#automatic-packing) enabled, a command can pack an eligible range after output |
 | `brg msg pack --team ROOT [--dry-run]` | From outside any team, pack full ranges of 1,000 settled messages and finish interrupted cleanup. Use the exact root ID. Preview eligibility and cleanup with `--dry-run` without writing. See [message commands](bus.md#commands) |
 
+**Unreadable roots in status.** Bare `brg status` and `brg status --json` print the readable trees to stdout, report each unreadable root and its cause on stderr, and exit 1. JSON still returns an array, empty when no roots can be read. Watch and interactive status show discovery errors alongside the readable trees.
+
 **Creating a tree that needs secrets.** Register each name against the new root ID before running `create`. For example, pipe `example-secrets read fake://orchard/pager-token | brg secret add orchard-north PAGER_TOKEN`, then run `brg create orchard --name north`. A create refused for missing names prints their add commands and a retry command with the suffix chosen for that ID. If create issues the ID and rolls back before any window starts, choose a new suffix and register the values again.
 
 **Creating from a folder of clones.** Each child team selects one clone. Teams can share it in separate worktrees. The root lead sequences overlapping work.

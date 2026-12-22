@@ -114,7 +114,7 @@ fn watch_draw(
             let prompt = if section.is_some() && !errors[1].is_empty() {
                 errors[1]
             } else {
-                "there are no teams"
+                "there are no teams to show"
             };
             frame.render_widget(Paragraph::new(prompt), area);
         }
@@ -227,13 +227,13 @@ pub fn watch(one: Option<&Instance>, interval: Duration) -> Result<(), String> {
         return watch_plain(one, interval);
     }
     let mut all = false;
-    let mut sections = load(one, all)?;
+    let mut error = String::new();
+    let mut sections = load(one, all, &mut error)?;
     let mut source = None;
     let mut selected = None;
     let mut feed = None;
     let mut motion = Motion::default();
     let mut messages = false;
-    let mut error = String::new();
     let mut follower_error = String::new();
     let mut refresh_time = SystemTime::now();
     let mut terminal = ratatui::try_init().map_err(|e| format!("cannot start the screen: {e}"))?;
@@ -250,10 +250,9 @@ pub fn watch(one: Option<&Instance>, interval: Duration) -> Result<(), String> {
         loop {
             let refresh = std::mem::take(&mut refresh_now) || refreshed.elapsed() >= interval;
             if refresh {
-                match load(one, all) {
+                match load(one, all, &mut error) {
                     Ok(new) => {
                         sections = new;
-                        error.clear();
                         refresh_time = SystemTime::now();
                     }
                     Err(e) => error = e,
@@ -391,12 +390,15 @@ fn clock(epoch: u64) -> String {
 /// Every team's header and tree, read again now, and all their rows; a
 /// team whose status fails shows its error in its place.
 fn every_text() -> Result<(String, Vec<StatusRow>), String> {
-    let all = address::every()?;
-    if all.is_empty() {
+    let (all, errors) = address::every()?;
+    if all.is_empty() && errors.is_empty() {
         return Ok((format!("{}\n", address::known()), Vec::new()));
     }
     let mut text = String::new();
     let mut every = Vec::new();
+    for error in errors {
+        text.push_str(&format!("{error}\n"));
+    }
     for inst in &all {
         match runtime::status(inst) {
             Ok(rows) => {
@@ -450,21 +452,29 @@ impl Section {
 /// The named team, or every team read from the registry now. With
 /// every team, one whose status fails shows its error as its header.
 /// `all` shows every row, including roles that a terminal usually hides.
-fn load(one: Option<&Instance>, all: bool) -> Result<Vec<Section>, String> {
+fn load(one: Option<&Instance>, all: bool, errors: &mut String) -> Result<Vec<Section>, String> {
     match one {
-        Some(inst) => Ok(vec![Section::from_status(
-            inst.clone(),
-            Ok(runtime::status(inst)?),
-            all,
-        )]),
-        None => Ok(address::every()?
-            .into_iter()
-            .map(|inst| {
-                let rows = runtime::status(&inst);
-                Section::from_status(inst, rows, all)
-            })
-            .collect()),
+        Some(inst) => {
+            let rows = runtime::status(inst)?;
+            errors.clear();
+            Ok(vec![Section::from_status(inst.clone(), Ok(rows), all)])
+        }
+        None => {
+            let (instances, failed) = address::every()?;
+            *errors = root_errors(&failed);
+            Ok(instances
+                .into_iter()
+                .map(|inst| {
+                    let rows = runtime::status(&inst);
+                    Section::from_status(inst, rows, all)
+                })
+                .collect())
+        }
     }
+}
+
+fn root_errors(errors: &[String]) -> String {
+    safe_chars(&errors.join(" · ").replace('\n', " ")).collect()
 }
 
 /// Keep marked rows and their ancestors, then summarize each parent's hidden children.
@@ -575,14 +585,14 @@ fn line_key(sections: &[Section], (s, r): (usize, Option<usize>)) -> (String, Op
 fn reload(
     one: Option<&Instance>,
     all: bool,
-    headers: bool,
     sections: &mut Vec<Section>,
+    errors: &mut String,
     table_state: &mut TableState,
 ) {
-    let Ok(new) = load(one, all) else {
+    let Ok(new) = load(one, all, errors) else {
         return;
     };
-    replace_sections(new, headers, sections, table_state);
+    replace_sections(new, one.is_none(), sections, table_state);
 }
 
 fn replace_sections(
@@ -1322,6 +1332,7 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
     )
     .then(console::Console::default);
     let owner_mode = owner.is_some();
+    let mut errors = String::new();
     let (mut sections, mut terminal) = match &mut owner {
         Some(owner) => {
             let terminal = interactive_terminal(true)?;
@@ -1333,7 +1344,7 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
                 }
             }
         }
-        None => (load(one, all)?, interactive_terminal(false)?),
+        None => (load(one, all, &mut errors)?, interactive_terminal(false)?),
     };
     let headers = one.is_none();
     // One team: the same header line as `brg status` on a terminal (the
@@ -1374,7 +1385,7 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
             redraw |= refresh.start_due(one);
             owner.local_progress = refresh.progress;
         } else if last.elapsed() >= REFRESH {
-            reload(one, all, headers, &mut sections, &mut table_state);
+            reload(one, all, &mut sections, &mut errors, &mut table_state);
             last = Instant::now();
         }
 
@@ -1401,7 +1412,8 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
             } else if table_state.selected().is_some_and(|s| s >= lines.len()) {
                 table_state.select(Some(lines.len().saturating_sub(1)));
             }
-            let note = (!owner_mode && headers && sections.is_empty()).then(address::known);
+            let note = (!owner_mode && headers && sections.is_empty() && errors.is_empty())
+                .then(address::known);
             (tree_height, tree_rows) = (0, Vec::new());
             if let Err(e) = terminal.draw(|f| {
                 if let Some(owner) = &mut owner {
@@ -1452,7 +1464,11 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
                         &sections,
                         headers,
                         &mut table_state,
-                        &message,
+                        if message.is_empty() {
+                            &errors
+                        } else {
+                            &message
+                        },
                         note.as_deref(),
                         colour,
                         animate.then_some(spin),
@@ -1527,14 +1543,14 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
                     if owner_mode {
                         refold_sections(&mut sections, all, headers, &mut table_state);
                     } else {
-                        reload(one, all, headers, &mut sections, &mut table_state);
+                        reload(one, all, &mut sections, &mut errors, &mut table_state);
                     }
                 }
                 KeyCode::Char('r') => {
                     if owner_mode {
                         refresh.request();
                     } else {
-                        reload(one, all, headers, &mut sections, &mut table_state);
+                        reload(one, all, &mut sections, &mut errors, &mut table_state);
                     }
                 }
                 KeyCode::Enter => {
@@ -1557,7 +1573,7 @@ pub fn interactive(one: Option<&Instance>) -> Result<(), String> {
                             if owner_mode {
                                 refold_sections(&mut sections, all, headers, &mut table_state);
                             } else {
-                                reload(one, all, headers, &mut sections, &mut table_state);
+                                reload(one, all, &mut sections, &mut errors, &mut table_state);
                             }
                             continue 'interactive;
                         }

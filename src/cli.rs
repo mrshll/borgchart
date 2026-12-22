@@ -280,6 +280,9 @@ enum Command {
     },
     /// Show a team tree, or every top-level one, with nested child teams.
     ///
+    /// Bare status and --json print readable trees even when a root cannot be read.
+    /// Each failed root is reported on stderr and the command exits 1.
+    ///
     /// Delivery failures, missing Codex sessions and unreadable idle Claude boxes alert;
     /// unverified vendor versions show a notice to run the live tier (CONTRIBUTING.md).
     ///
@@ -749,11 +752,15 @@ fn run(cli: Cli, started: std::time::Instant) -> ExitCode {
                     Err(e) => fail(e),
                 };
             }
-            let all: Vec<Instance> = match one {
-                Some(inst) => vec![inst],
+            let (all, errors) = match one {
+                Some(inst) => (vec![inst], Vec::new()),
                 None => or_fail!(address::every()),
             };
             let mut code = ExitCode::SUCCESS;
+            for error in &errors {
+                eprintln!("brg: {error}");
+                code = ExitCode::from(1);
+            }
             let mut rows = Vec::new();
             let mut text = String::new();
             for inst in &all {
@@ -773,9 +780,9 @@ fn run(cli: Cli, started: std::time::Instant) -> ExitCode {
                     "{}",
                     serde_json::to_string_pretty(&rows).unwrap_or_default()
                 );
-            } else if all.is_empty() {
+            } else if all.is_empty() && errors.is_empty() {
                 println!("{}", address::known());
-            } else {
+            } else if !all.is_empty() {
                 if std::io::stdout().is_terminal() {
                     println!(
                         "{}\n",

@@ -233,6 +233,93 @@ impl<'a> Screen<'a> {
     }
 }
 
+#[test]
+fn bare_status_preserves_readable_roots_and_reports_missing_records() {
+    let roads = Roads::new();
+    let healthy = roads.create("east");
+    let broken = roads.create("west");
+    let env = &roads.env;
+    fs::remove_file(env.path(&format!("state/{broken}/team.json"))).unwrap();
+
+    let text = env.brg(&["status"]);
+    let json = env.brg(&["status", "--json"]);
+    for out in [&text, &json] {
+        assert_eq!(out.status.code(), Some(1), "{}", both(out));
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(&broken) && err.contains("no record"), "{err}");
+        assert!(!stdout(out).contains(&broken), "{}", both(out));
+    }
+    assert!(stdout(&text).contains(&healthy), "{}", both(&text));
+    let rows: Vec<Value> = serde_json::from_slice(&json.stdout).unwrap();
+    assert!(rows.iter().any(|row| row["team"] == healthy), "{rows:?}");
+}
+
+#[test]
+fn bare_status_distinguishes_unreadable_roots_from_an_empty_registry() {
+    let roads = Roads::new();
+    let env = &roads.env;
+    let empty = env.ok(&["status"]);
+    assert!(!stdout(&empty).trim().is_empty(), "{}", both(&empty));
+    let empty_json = env.ok(&["status", "--json"]);
+    assert!(empty_json.stderr.is_empty(), "{}", both(&empty_json));
+    let rows: Vec<Value> = serde_json::from_slice(&empty_json.stdout).unwrap();
+    assert!(rows.is_empty(), "{rows:?}");
+
+    let broken = roads.create("west");
+    fs::remove_file(env.path(&format!("state/{broken}/team.json"))).unwrap();
+    let text = env.brg(&["status"]);
+    assert_eq!(text.status.code(), Some(1), "{}", both(&text));
+    assert!(stdout(&text).trim().is_empty(), "{}", both(&text));
+    let json = env.brg(&["status", "--json"]);
+    assert_eq!(json.status.code(), Some(1), "{}", both(&json));
+    let rows: Vec<Value> = serde_json::from_slice(&json.stdout).unwrap();
+    assert!(rows.is_empty(), "{rows:?}");
+}
+
+#[test]
+fn live_status_keeps_readable_roots_visible_alongside_discovery_errors() {
+    let roads = Roads::new();
+    let healthy = roads.create("east");
+    let broken = roads.create("west");
+    let env = &roads.env;
+    fs::remove_file(env.path(&format!("state/{broken}/team.json"))).unwrap();
+
+    let mut painted = env.cmd(&["status", "--watch"]);
+    painted.env("NO_COLOR", "");
+    let mut plain = env.cmd(&["status", "--watch"]);
+    plain.env("NO_COLOR", "1");
+    let frames = [
+        (painted, "q", "q quit", "painted watch"),
+        (plain, "C-c", "Ctrl-C to stop", "plain watch"),
+        (
+            env.cmd(&["status", "--interactive"]),
+            "q",
+            "quit",
+            "outside interactive",
+        ),
+        (
+            roads.as_member(&healthy, "lead-owl", &["status", "--interactive"]),
+            "q",
+            "quit",
+            "in-team interactive",
+        ),
+    ]
+    .map(|(command, key, ready, mode)| {
+        let screen = Screen::open(env, &command, "120", "36");
+        let frame = screen.wait_for(mode, |frame| {
+            frame.contains(&healthy) && (frame.contains(ready) || frame.contains(&broken))
+        });
+        screen.exit_with(key);
+        (mode, frame)
+    });
+    let missing: Vec<_> = frames
+        .iter()
+        .filter(|(_, frame)| !frame.contains(&broken))
+        .map(|(mode, _)| mode)
+        .collect();
+    assert!(missing.is_empty(), "missing root error in {missing:?}");
+}
+
 /// Pause the first two status passes at their pane reads so the test can
 /// publish after the store scan and inspect the first frame before it changes.
 fn gated_status(roads: &Roads) -> Command {
