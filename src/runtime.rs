@@ -210,10 +210,37 @@ fn has_line(screen: &str, line: &str) -> bool {
     screen.lines().any(|l| l.trim_end() == line)
 }
 
-/// The folder Claude's trust dialog names, wrapped until the next blank line.
+/// The absolute folder named in a recognized Claude trust dialog.
 pub fn trust_dialog_path(screen: &str) -> Option<PathBuf> {
+    const WORKSPACE: &str = "Accessing workspace:";
+    const QUESTION: &str = "Trust this folder?";
+    let is_heading = |line: &str| matches!(line.trim(), WORKSPACE | QUESTION);
     let mut lines = screen.lines();
-    lines.find(|l| l.trim() == "Accessing workspace:")?;
+    let heading = lines.find(|line| is_heading(line))?;
+    if lines.clone().any(is_heading) {
+        return None;
+    }
+    if heading.trim() == QUESTION {
+        let dialog = screen
+            .trim_matches('\n')
+            .strip_suffix("\n\n enter to confirm · esc to cancel")?;
+        let rows: Vec<_> = dialog.lines().collect();
+        let [rule, title, "", path, "", warning, "", no, yes] = rows.as_slice() else {
+            return None;
+        };
+        let path = path.strip_prefix(' ')?;
+        return (*title == " Trust this folder?"
+            && rule.starts_with("───")
+            && rule.chars().all(|c| c == '─')
+            && path.starts_with('/')
+            && warning.starts_with(" Files here can run code without asking.")
+            && matches!(
+                (*no, *yes),
+                (TRUST_NO_SELECTED, "   Yes, I trust this folder")
+                    | ("   No, exit", TRUST_YES_SELECTED)
+            ))
+        .then(|| PathBuf::from(path));
+    }
     let mut path = lines.find(|l| !l.trim().is_empty())?.trim().to_string();
     for line in lines.take_while(|l| !l.trim().is_empty()) {
         path.push_str(line.trim());
@@ -229,7 +256,7 @@ fn trust_target<'a>(
     start: &'a Started,
 ) -> Option<(&'a Path, &'static str)> {
     let folder = start.trust_dir.as_deref()?;
-    if trust_dialog_path(screen).as_deref() != Some(folder) {
+    if trust_dialog_path(screen)?.as_os_str() != folder.as_os_str() {
         return None;
     }
     match rule? {
@@ -6877,6 +6904,54 @@ mod tests {
             watch_codex_trust: false,
             pane: None,
         }
+    }
+
+    #[test]
+    fn claude_folder_trust_question_requires_its_own_exact_declared_path() {
+        let screen = concat!(
+            "\n────────────────────────────────────────────────────────────\n",
+            " Trust this folder?\n\n",
+            " /tmp/example/folder\n\n",
+            " Files here can run code without asking. Learn more: ",
+            "https://code.claude.com/docs/en/permissions\n\n",
+            " ❯ No, exit\n",
+            "   Yes, I trust this folder\n\n",
+            " enter to confirm · esc to cancel\n\n",
+        );
+        let yes = screen.replace(
+            " ❯ No, exit\n   Yes, I trust this folder",
+            "   No, exit\n ❯ Yes, I trust this folder",
+        );
+        let rules =
+            rules::parse(include_str!("../rules/claude.yaml"), "bundled Claude rules").unwrap();
+        let mut start = repository_trust_start();
+        start.trust_dir = Some("/tmp/example/folder".into());
+        let can_grant = |screen: &str, start: &Started| {
+            let rule = rules.read("", screen).rule;
+            trust_target(screen, rule.as_deref(), start).is_some()
+        };
+        assert!(can_grant(screen, &start));
+        assert!(can_grant(&yes, &start));
+        for malformed in [
+            screen.replace("/tmp/example/folder", "/tmp/example/other"),
+            screen.replace("/tmp/example/folder", "/tmp/example/./folder"),
+            screen.replace("/tmp/example/folder", "tmp/example/folder"),
+            screen.replace(" Trust this folder?", " Open this folder?"),
+            screen.replace(
+                " Trust this folder?",
+                " Trust this folder?\n Trust this folder?",
+            ),
+            format!(" Accessing workspace:\n\n /tmp/example/folder\n\n{screen}"),
+            screen.replace(" /tmp/example/folder\n\n", ""),
+            screen.replace(" /tmp/example/folder", " See /tmp/example/folder"),
+            screen.replace("Files here can run code without asking.", "Unrelated text."),
+            screen.replace("   Yes, I trust this folder", TRUST_YES_SELECTED),
+            screen.replace(" ❯ No, exit", "   Another choice"),
+        ] {
+            assert!(!can_grant(&malformed, &start), "{malformed}");
+        }
+        start.trust_dir = None;
+        assert!(!can_grant(screen, &start));
     }
 
     #[test]

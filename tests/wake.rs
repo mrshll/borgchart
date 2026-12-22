@@ -199,6 +199,37 @@ fn claude_plain_footer_shortcuts_only_prove_an_empty_box_at_the_start_cursor() {
 }
 
 #[test]
+fn claude_manual_agents_footer_distinguishes_empty_from_a_space_at_the_start() {
+    let (box_screen, _) = claude("empty-normal").trim_end().rsplit_once('\n').unwrap();
+    let at_start = at(200, 2, 47);
+    for (mode, hints) in [
+        (
+            "\x1b[38;5;248m⏸ manual mode on",
+            " · ? for shortcuts · ← for agents",
+        ),
+        (
+            "\x1b[38;5;248m⏸ manual mode on",
+            "\x1b[39m \x1b[38;5;248m· ? for shortcuts · ← for agents",
+        ),
+        (
+            "\x1b[38;5;246m⏸ manual mode on",
+            " · ? for shortcuts · ← for agents",
+        ),
+    ] {
+        let capture = format!("{box_screen}\n\x1b[39m  {mode}{hints}\x1b[39m\n");
+        assert_eq!(composer::read(&capture, at_start), Reading::Empty);
+        assert_eq!(composer::read(&capture, at(200, 3, 47)), Reading::Draft);
+        assert_ne!(composer::read(&capture, None), Reading::Empty);
+        let space = format!("{box_screen}\n\x1b[39m  {mode}\x1b[39m\n");
+        assert_ne!(composer::read(&space, at_start), Reading::Empty);
+        let draft = capture.replace("❯\u{a0}", "❯\u{a0}draft");
+        assert_eq!(composer::read(&draft, at_start), Reading::Draft);
+        let busy = capture.replace("❯\u{a0}", "\x1b[2m❯\u{a0}\x1b[0m");
+        assert_eq!(composer::read(&busy, at_start), Reading::Busy);
+    }
+}
+
+#[test]
 fn claude_insert_mode_below_a_footer_notice_proves_the_box_is_empty() {
     let notice = screen!("claude-idle.txt")
         .lines()
@@ -222,6 +253,12 @@ fn claude_quote_status_line_or_malformed_shortcut_cannot_prove_emptiness() {
         "  › quoted text · \x1b[38;5;248m? for shortcuts",
         "  ⏸ manual mode on · \x1b[38;5;248m? for shortcuts · unexpected text",
         "  ⏸ manual mode on · ? for shortcuts · ← 1 agent",
+        "  ⏸ manual mode on · ? for shortcuts · ← for agents",
+        "  ⏸ manual mode on · ? for shortcuts · \x1b[38;5;248m← for agents",
+        "  \x1b[38;5;248m⏸ manual mode on · ← for agents",
+        "  \x1b[38;5;248m⏸ manual mode on · ← for agents · ? for shortcuts",
+        "  \x1b[38;5;248m⏵⏵ auto mode on (shift+tab to cycle) · ← for agents",
+        "  \x1b[38;5;248m⏵⏵ auto mode on (shift+tab to cycle) · ? for shortcuts · ← for agents",
         "  unrelated status\n\x1b[38;5;248m  ⏸ manual mode on · ? for shortcuts",
         "  ⏸ manual mode on\n  › quoted text: \"-- INSERT --\"",
         "\x1b[38;5;248m  ← 1 agent",
@@ -968,6 +1005,38 @@ fn claude_empty_shortcut_enables_typed_send_without_insert_marker() {
             assert!(e.screen().contains("changed"));
         }
     }
+}
+
+#[test]
+fn claude_manual_agents_footer_delivers_after_the_space_draft_is_cleared() {
+    let e = Env::new(Vendor::Claude);
+    e.send_setup(Vendor::Claude, false, false);
+    e.control("shortcut=agents");
+    e.keys(&["Space", "Escape"]);
+    e.wait_for("the manual footer with a space at the start", |e| {
+        let snap = wake::snapshot(&e.tmux, &e.pane()).unwrap();
+        snap.geometry.cursor_x == 2
+            && snap.screen.contains("⏸ manual mode on")
+            && !snap.screen.contains("← for agents")
+            && !snap.screen.contains("-- INSERT --")
+    });
+    let (code, out) = e.send_message("draft should stay", &[]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["delivery"], "stored", "{out}");
+    assert!(e.events("paste").is_empty());
+    assert!(e.events("enter").is_empty());
+
+    e.keys(&["i", "C-u", "Escape"]);
+    e.wait_for("the empty manual footer", |e| {
+        let screen = e.screen();
+        screen.contains("← for agents") && !screen.contains("-- INSERT --")
+    });
+    let (code, out) = e.send_message("hello", &[]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["delivery"], "typed", "{out}");
+    let submitted = e.submissions();
+    assert_eq!(submitted.len(), 1, "{submitted:?}");
+    assert!(submitted[0].contains("\nhello\n"), "{submitted:?}");
 }
 
 #[test]
