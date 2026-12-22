@@ -139,13 +139,46 @@ impl Agent {
     fn draw(&self) {
         let (title, mut body) = match (self.vendor, self.mode) {
             (_, Mode::RepositoryTrust) => {
-                let mut screen = include_str!("../fixtures/screens/claude-2.1.335-repository-trust-124.txt")
-                    .replace(
-                        "/tmp/brg-trust-probe-sample/state/worktrees/example-engineering-team.linked-member-with-a-long-folder-name",
-                        &std::env::current_dir().unwrap().display().to_string(),
-                    ).replace("/tmp/brg-trust-probe-sample/source", &fs::read_to_string(
-                        PathBuf::from(std::env::var_os("HOME").unwrap()).join("fake-agent/repository-trust")
-                    ).unwrap());
+                let flags = PathBuf::from(std::env::var_os("HOME").unwrap()).join("fake-agent");
+                let cwd = std::env::current_dir().unwrap();
+                let worktree = cwd.to_str().unwrap();
+                let repository = fs::read_to_string(flags.join("repository-trust")).unwrap();
+                let worktree_suffix = |scenario: &str| {
+                    let changed = scenario == "wrong-worktree"
+                        || (scenario == "changed-after-selection" && self.trust_choice == 1);
+                    if changed { "-other" } else { "" }
+                };
+                let mut screen = if let Ok(scenario) =
+                    fs::read_to_string(flags.join("repository-trust-80"))
+                {
+                    let fixture =
+                        include_str!("../fixtures/screens/claude-2.1.355-repository-trust-80.txt");
+                    let (heading, paths) = fixture.split_once("\n │ ").unwrap();
+                    let (_, tail) = paths.split_once("\n\n").unwrap();
+                    let (first, last) = worktree.split_at(64);
+                    let suffix = worktree_suffix(&scenario);
+                    format!(
+                        "{heading}\n │ {repository}\n │ Opened from {first}\n │ {last}{suffix}\n\n{tail}"
+                    )
+                } else if let Ok(scenario) = fs::read_to_string(flags.join("repository-trust-200"))
+                {
+                    include_str!("../fixtures/screens/claude-2.1.355-repository-trust-200.txt")
+                        .replace(
+                            "/tmp/brg-consent-355.abcdefgh/example-repository",
+                            &repository,
+                        )
+                        .replace(
+                            "/tmp/brg-consent-355.abcdefgh/example-linked-worktree",
+                            &format!("{worktree}{}", worktree_suffix(&scenario)),
+                        )
+                } else {
+                    include_str!("../fixtures/screens/claude-2.1.335-repository-trust-124.txt")
+                        .replace(
+                            "/tmp/brg-trust-probe-sample/state/worktrees/example-engineering-team.linked-member-with-a-long-folder-name",
+                            worktree,
+                        )
+                        .replace("/tmp/brg-trust-probe-sample/source", &repository)
+                };
                 if self.trust_choice == 1 {
                     screen = screen
                         .replace(" ❯ No, exit", "   No, exit")

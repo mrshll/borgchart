@@ -1,0 +1,14 @@
+────────────────────────────────────────────────────────────────────────────────
+ Trust this repository?
+
+ │ /home/tester/work/_temp/brg-live-sample/repository-1
+ │ Opened from /home/tester/work/_temp/brg-live-sample/state-for-a-fresh-reposi
+ │ tory-with-a-long-linked-worktree-path-worktrees/worktree-2-demo.truster-test
+
+ Files here can run code without asking.
+ Learn more: https://code.claude.com/docs/en/permissions
+
+ ❯ No, exit
+   Yes, I trust this repository
+
+ enter to confirm · esc to cancel

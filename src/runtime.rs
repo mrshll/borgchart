@@ -205,6 +205,8 @@ const ADD_DIR_RULE: &str = "add-dir-dialog";
 const TRUST_NO_SELECTED: &str = " ❯ No, exit";
 const TRUST_YES_SELECTED: &str = " ❯ Yes, I trust this folder";
 const REPOSITORY_YES_SELECTED: &str = " ❯ Yes, I trust this folder and its repository";
+const REPOSITORY_QUESTION: &str = " Trust this repository?";
+const REPOSITORY_QUESTION_YES_SELECTED: &str = " ❯ Yes, I trust this repository";
 
 fn has_line(screen: &str, line: &str) -> bool {
     screen.lines().any(|l| l.trim_end() == line)
@@ -258,6 +260,13 @@ fn trust_target<'a>(
     start: &'a Started,
 ) -> Option<(&'a Path, &'static str)> {
     let folder = start.trust_dir.as_deref()?;
+    if rule == Some(REPOSITORY_TRUST_RULE) && has_line(screen, REPOSITORY_QUESTION) {
+        let repository = start.trust_repository.as_deref()?;
+        let (displayed_repo, displayed_folder) = repository_question_paths(screen)?;
+        return (repository.to_str() == Some(displayed_repo)
+            && folder.to_str() == Some(&displayed_folder))
+        .then_some((repository, REPOSITORY_QUESTION_YES_SELECTED));
+    }
     if trust_dialog_path(screen)?.as_os_str() != folder.as_os_str() {
         return None;
     }
@@ -280,6 +289,51 @@ fn trust_target<'a>(
         }
         _ => None,
     }
+}
+
+/// Match the captured repository question at 80 or 200 columns.
+fn repository_question_paths(screen: &str) -> Option<(&str, String)> {
+    const WARNING: &str = " Files here can run code without asking.";
+    const LINK: &str = " Learn more: https://code.claude.com/docs/en/permissions";
+    const WIDE_WARNING: &str = " Files here can run code without asking. Learn more";
+    let dialog = screen
+        .trim_matches('\n')
+        .strip_suffix("\n\n enter to confirm · esc to cancel")?;
+    let (heading, choices) = dialog.rsplit_once("\n\n")?;
+    let rows: Vec<_> = heading.split('\n').collect();
+    let [border, REPOSITORY_QUESTION, "", repo, opened, tail @ ..] = rows.as_slice() else {
+        return None;
+    };
+    let (repo, first, last) = match (border.chars().count(), tail) {
+        (80, [wrapped, "", WARNING, LINK]) => {
+            let repo = repo.strip_prefix(" │ ")?;
+            let first = opened.strip_prefix(" │ Opened from ")?;
+            let last = wrapped.strip_prefix(" │ ")?;
+            // The 15-cell label and 64 ASCII bytes fill the first worktree row.
+            if repo.len() > 76 || first.len() != 64 || !(1..=76).contains(&last.len()) {
+                return None;
+            }
+            (repo, first, last)
+        }
+        (200, ["", WIDE_WARNING]) if repo.len() < 200 && opened.len() < 200 => (
+            repo.strip_prefix(' ')?,
+            opened.strip_prefix(" Opened from ")?,
+            "",
+        ),
+        _ => return None,
+    };
+    (border.chars().all(|c| c == '─')
+        && repo.starts_with('/')
+        && first.starts_with('/')
+        && [repo, first, last]
+            .into_iter()
+            .all(|path| path.bytes().all(|b| (b' '..=b'~').contains(&b)))
+        && matches!(
+            choices.split_once('\n'),
+            Some((TRUST_NO_SELECTED, "   Yes, I trust this repository"))
+                | Some(("   No, exit", REPOSITORY_QUESTION_YES_SELECTED))
+        ))
+    .then(|| (repo, [first, last].concat()))
 }
 
 /// What a start reports for a member another start replaced while this one
@@ -6982,6 +7036,174 @@ mod tests {
         assert!(trust_target(&screen, Some(REPOSITORY_TRUST_RULE), &start).is_none());
         start.trust_repository = Some("/tmp/example/│ repository".into());
         assert!(trust_target(&screen, Some(REPOSITORY_TRUST_RULE), &start).is_some());
+    }
+
+    const REPOSITORY_TRUST_80: &str =
+        include_str!("../tests/fixtures/screens/claude-2.1.355-repository-trust-80.txt");
+
+    fn narrow_repository_trust_start() -> Started {
+        let mut start = repository_trust_start();
+        start.trust_repository =
+            Some("/home/tester/work/_temp/brg-live-sample/repository-1".into());
+        start.trust_dir = Some(
+            concat!(
+                "/home/tester/work/_temp/brg-live-sample/state-for-a-fresh-reposi",
+                "tory-with-a-long-linked-worktree-path-worktrees/worktree-2-demo.truster-test"
+            )
+            .into(),
+        );
+        start
+    }
+
+    #[test]
+    fn narrow_repository_consent_identifies_the_same_grant_before_and_after_selection() {
+        let start = narrow_repository_trust_start();
+        let yes = REPOSITORY_TRUST_80.replace(
+            " ❯ No, exit\n   Yes, I trust this repository",
+            "   No, exit\n ❯ Yes, I trust this repository",
+        );
+        let rules =
+            rules::parse(include_str!("../rules/claude.yaml"), "bundled Claude rules").unwrap();
+        for screen in [REPOSITORY_TRUST_80, &yes] {
+            let rule = rules.read("", screen).rule;
+            let (target, selected_yes) = trust_target(screen, rule.as_deref(), &start).unwrap();
+            assert_eq!(Some(target), start.trust_repository.as_deref());
+            assert!(has_line(&yes, selected_yes));
+            assert!(!has_line(REPOSITORY_TRUST_80, selected_yes));
+        }
+    }
+
+    #[test]
+    fn narrow_repository_consent_refuses_mismatched_paths_and_ambiguous_dialogs() {
+        let screen = REPOSITORY_TRUST_80;
+        let mut start = narrow_repository_trust_start();
+        let target = |screen: &str, start: &Started| {
+            trust_target(screen, Some(REPOSITORY_TRUST_RULE), start).is_some()
+        };
+        for malformed in [
+            screen.replace("/repository-1", "/./repository-1"),
+            screen.replace("truster-test", "truster-demo"),
+            screen.replace(" │ /home/", " │ home/"),
+            screen.replace("reposi\n │ tory", "repos\n │ itory"),
+            screen.replace("reposi\n │ tory", "reposit\n │ ory"),
+            screen.replace("reposi\n │ tory", "reposi\n tory"),
+            screen.replace("reposi\n │ tory", "reposi\n │  tory"),
+            screen.replace("truster-test", "truster-test "),
+            screen.replace(" Opened from ", " Rooted in "),
+            screen.replace("Trust this repository?", "Trust this folder?"),
+            screen.replace(
+                "Files here can run code without asking.",
+                "Files elsewhere can run code.",
+            ),
+            screen.replace("/en/permissions", "/en/security"),
+            screen.replace("Yes, I trust this repository", "Yes, I trust this folder"),
+            screen.replace(
+                "   Yes, I trust this repository",
+                " ❯ Yes, I trust this repository",
+            ),
+            screen.replace(" ❯ No, exit", "   No, exit"),
+            screen.replace(
+                "enter to confirm · esc to cancel",
+                "enter to confirm · esc to exit",
+            ),
+            screen.replace(" enter to confirm · esc to cancel\n", ""),
+            format!("{screen}\n Another prompt"),
+        ] {
+            assert!(!target(&malformed, &start), "{malformed}");
+        }
+        let repository = start.trust_repository.take();
+        assert!(!target(screen, &start));
+        start.trust_repository = repository;
+        start.trust_dir = None;
+        assert!(!target(screen, &start));
+    }
+
+    #[test]
+    fn narrow_repository_consent_refuses_a_border_one_column_short() {
+        let start = narrow_repository_trust_start();
+        let screen = REPOSITORY_TRUST_80.strip_prefix('─').unwrap();
+        assert!(trust_target(screen, Some(REPOSITORY_TRUST_RULE), &start).is_none());
+    }
+
+    #[test]
+    fn narrow_repository_consent_refuses_a_matching_repository_in_the_last_column() {
+        let mut start = narrow_repository_trust_start();
+        // A three-cell gutter plus 77 ASCII bytes would use the reserved last cell.
+        let repository = format!("/{}", "a".repeat(76));
+        let screen = REPOSITORY_TRUST_80.replace(
+            start.trust_repository.as_ref().unwrap().to_str().unwrap(),
+            &repository,
+        );
+        start.trust_repository = Some(repository.into());
+        assert!(trust_target(&screen, Some(REPOSITORY_TRUST_RULE), &start).is_none());
+    }
+
+    const REPOSITORY_TRUST_200: &str =
+        include_str!("../tests/fixtures/screens/claude-2.1.355-repository-trust-200.txt");
+    const DEFAULT_WIDTH_REPO: &str = "/tmp/brg-consent-355.abcdefgh/example-repository";
+    const DEFAULT_WIDTH_WORKTREE: &str = "/tmp/brg-consent-355.abcdefgh/example-linked-worktree";
+
+    fn default_width_repository_trust_start() -> Started {
+        let mut start = repository_trust_start();
+        start.trust_repository = Some(DEFAULT_WIDTH_REPO.into());
+        start.trust_dir = Some(DEFAULT_WIDTH_WORKTREE.into());
+        start
+    }
+
+    #[test]
+    fn default_width_repository_consent_requires_matching_paths_and_the_observed_layout() {
+        let screen = REPOSITORY_TRUST_200;
+        let repo = DEFAULT_WIDTH_REPO;
+        let worktree = DEFAULT_WIDTH_WORKTREE;
+        let start = default_width_repository_trust_start();
+        let rules =
+            rules::parse(include_str!("../rules/claude.yaml"), "bundled Claude rules").unwrap();
+        let target = |screen: &str, start: &Started| {
+            let reading = rules.read("", screen);
+            trust_target(screen, reading.rule.as_deref(), start).map(|(path, _)| path.to_owned())
+        };
+        let yes = screen.replace(
+            " ❯ No, exit\n   Yes, I trust this repository",
+            "   No, exit\n ❯ Yes, I trust this repository",
+        );
+        for observed in [screen, &yes] {
+            assert_eq!(target(observed, &start).as_deref(), Some(Path::new(repo)));
+        }
+        for malformed in [
+            screen.replace(repo, &format!("{repo}-other")),
+            screen.replace(worktree, &format!("{worktree} ")),
+            screen.replacen('─', "", 1),
+            screen.replace(&"─".repeat(200), &"─".repeat(80)),
+            screen.replace(&format!("\n {repo}"), &format!("\n │ {repo}")),
+            screen.replace("linked-worktree", "linked-\n worktree"),
+            screen.replace("Learn more", "Learn More"),
+            screen.replace(
+                " ❯ No, exit\n   Yes, I trust this repository",
+                "   Yes, I trust this repository\n ❯ No, exit",
+            ),
+        ] {
+            assert!(target(&malformed, &start).is_none(), "{malformed}");
+        }
+    }
+
+    #[test]
+    fn default_width_repository_consent_refuses_a_matching_repository_in_the_last_column() {
+        let mut start = default_width_repository_trust_start();
+        // One leading space plus 199 ASCII path bytes fills the row.
+        let repository = format!("/{}", "a".repeat(198));
+        let screen = REPOSITORY_TRUST_200.replace(DEFAULT_WIDTH_REPO, &repository);
+        start.trust_repository = Some(repository.into());
+        assert!(trust_target(&screen, Some(REPOSITORY_TRUST_RULE), &start).is_none());
+    }
+
+    #[test]
+    fn default_width_repository_consent_refuses_a_matching_worktree_in_the_last_column() {
+        let mut start = default_width_repository_trust_start();
+        // The 13-cell Opened from label plus 187 ASCII path bytes fills the row.
+        let worktree = format!("/{}", "a".repeat(186));
+        let screen = REPOSITORY_TRUST_200.replace(DEFAULT_WIDTH_WORKTREE, &worktree);
+        start.trust_dir = Some(worktree.into());
+        assert!(trust_target(&screen, Some(REPOSITORY_TRUST_RULE), &start).is_none());
     }
 
     #[test]
