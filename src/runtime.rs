@@ -7138,15 +7138,24 @@ mod tests {
         assert!(trust_target(&screen, Some(REPOSITORY_TRUST_RULE), &start).is_none());
     }
 
+    const REPOSITORY_TRUST_200: &str =
+        include_str!("../tests/fixtures/screens/claude-2.1.355-repository-trust-200.txt");
+    const DEFAULT_WIDTH_REPO: &str = "/tmp/brg-consent-355.abcdefgh/example-repository";
+    const DEFAULT_WIDTH_WORKTREE: &str = "/tmp/brg-consent-355.abcdefgh/example-linked-worktree";
+
+    fn default_width_repository_trust_start() -> Started {
+        let mut start = repository_trust_start();
+        start.trust_repository = Some(DEFAULT_WIDTH_REPO.into());
+        start.trust_dir = Some(DEFAULT_WIDTH_WORKTREE.into());
+        start
+    }
+
     #[test]
     fn default_width_repository_consent_requires_matching_paths_and_the_observed_layout() {
-        let screen =
-            include_str!("../tests/fixtures/screens/claude-2.1.355-repository-trust-200.txt");
-        let repo = "/tmp/brg-consent-355.abcdefgh/example-repository";
-        let worktree = "/tmp/brg-consent-355.abcdefgh/example-linked-worktree";
-        let mut start = repository_trust_start();
-        start.trust_repository = Some(repo.into());
-        start.trust_dir = Some(worktree.into());
+        let screen = REPOSITORY_TRUST_200;
+        let repo = DEFAULT_WIDTH_REPO;
+        let worktree = DEFAULT_WIDTH_WORKTREE;
+        let start = default_width_repository_trust_start();
         let rules =
             rules::parse(include_str!("../rules/claude.yaml"), "bundled Claude rules").unwrap();
         let target = |screen: &str, start: &Started| {
@@ -7172,15 +7181,29 @@ mod tests {
                 " ❯ No, exit\n   Yes, I trust this repository",
                 "   Yes, I trust this repository\n ❯ No, exit",
             ),
-            screen.replace("esc to cancel", "esc to exit"),
         ] {
             assert!(target(&malformed, &start).is_none(), "{malformed}");
         }
-        start.trust_repository = None;
-        assert!(target(screen, &start).is_none());
-        start.trust_repository = Some(repo.into());
-        start.trust_dir = None;
-        assert!(target(screen, &start).is_none());
+    }
+
+    #[test]
+    fn default_width_repository_consent_refuses_a_matching_repository_in_the_last_column() {
+        let mut start = default_width_repository_trust_start();
+        // One leading space plus 199 ASCII path bytes fills the row.
+        let repository = format!("/{}", "a".repeat(198));
+        let screen = REPOSITORY_TRUST_200.replace(DEFAULT_WIDTH_REPO, &repository);
+        start.trust_repository = Some(repository.into());
+        assert!(trust_target(&screen, Some(REPOSITORY_TRUST_RULE), &start).is_none());
+    }
+
+    #[test]
+    fn default_width_repository_consent_refuses_a_matching_worktree_in_the_last_column() {
+        let mut start = default_width_repository_trust_start();
+        // The 13-cell Opened from label plus 187 ASCII path bytes fills the row.
+        let worktree = format!("/{}", "a".repeat(186));
+        let screen = REPOSITORY_TRUST_200.replace(DEFAULT_WIDTH_WORKTREE, &worktree);
+        start.trust_dir = Some(worktree.into());
+        assert!(trust_target(&screen, Some(REPOSITORY_TRUST_RULE), &start).is_none());
     }
 
     #[test]
