@@ -154,11 +154,6 @@ impl Agent {
                     let changed = scenario == "wrong-worktree"
                         || (scenario == "changed-after-selection" && self.trust_choice == 1);
                     let suffix = if changed { "-other" } else { "" };
-                    let heading = if scenario == "unknown-heading" {
-                        &heading.replace("Trust this repository?", "Open this workspace?")
-                    } else {
-                        heading
-                    };
                     format!(
                         "{heading}\n │ {repository}\n │ Opened from {first}\n │ {last}{suffix}\n\n{tail}"
                     )

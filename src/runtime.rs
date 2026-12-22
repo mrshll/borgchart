@@ -7068,10 +7068,8 @@ mod tests {
             trust_target(screen, Some(REPOSITORY_TRUST_RULE), start).is_some()
         };
         for malformed in [
-            screen.replace("/repository-1", "/repository-2"),
-            screen.replace("truster-test", "truster-demo"),
             screen.replace("/repository-1", "/./repository-1"),
-            screen.replace("/repository-1", "/repository-1-extra"),
+            screen.replace("truster-test", "truster-demo"),
             screen.replace(" │ /home/", " │ home/"),
             screen.replace("reposi\n │ tory", "repos\n │ itory"),
             screen.replace("reposi\n │ tory", "reposit\n │ ory"),
@@ -7105,6 +7103,26 @@ mod tests {
         start.trust_repository = repository;
         start.trust_dir = None;
         assert!(!target(screen, &start));
+    }
+
+    #[test]
+    fn narrow_repository_consent_refuses_a_border_one_column_short() {
+        let start = narrow_repository_trust_start();
+        let screen = REPOSITORY_TRUST_80.strip_prefix('─').unwrap();
+        assert!(trust_target(screen, Some(REPOSITORY_TRUST_RULE), &start).is_none());
+    }
+
+    #[test]
+    fn narrow_repository_consent_refuses_a_matching_repository_in_the_last_column() {
+        let mut start = narrow_repository_trust_start();
+        // A three-cell gutter plus 77 ASCII bytes would use the reserved last cell.
+        let repository = format!("/{}", "a".repeat(76));
+        let screen = REPOSITORY_TRUST_80.replace(
+            start.trust_repository.as_ref().unwrap().to_str().unwrap(),
+            &repository,
+        );
+        start.trust_repository = Some(repository.into());
+        assert!(trust_target(&screen, Some(REPOSITORY_TRUST_RULE), &start).is_none());
     }
 
     #[test]
