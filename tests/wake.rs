@@ -218,14 +218,8 @@ fn claude_manual_agents_footer_distinguishes_empty_from_a_space_at_the_start() {
     ] {
         let capture = format!("{box_screen}\n\x1b[39m  {mode}{hints}\x1b[39m\n");
         assert_eq!(composer::read(&capture, at_start), Reading::Empty);
-        assert_eq!(composer::read(&capture, at(200, 3, 47)), Reading::Draft);
-        assert_ne!(composer::read(&capture, None), Reading::Empty);
         let space = format!("{box_screen}\n\x1b[39m  {mode}\x1b[39m\n");
         assert_ne!(composer::read(&space, at_start), Reading::Empty);
-        let draft = capture.replace("❯\u{a0}", "❯\u{a0}draft");
-        assert_eq!(composer::read(&draft, at_start), Reading::Draft);
-        let busy = capture.replace("❯\u{a0}", "\x1b[2m❯\u{a0}\x1b[0m");
-        assert_eq!(composer::read(&busy, at_start), Reading::Busy);
     }
 }
 

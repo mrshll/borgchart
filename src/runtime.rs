@@ -221,6 +221,8 @@ pub fn trust_dialog_path(screen: &str) -> Option<PathBuf> {
         return None;
     }
     if heading.trim() == QUESTION {
+        const WARNING: &str = " Files here can run code without asking. Learn more: \
+                               https://code.claude.com/docs/en/permissions";
         let dialog = screen
             .trim_matches('\n')
             .strip_suffix("\n\n enter to confirm · esc to cancel")?;
@@ -233,7 +235,7 @@ pub fn trust_dialog_path(screen: &str) -> Option<PathBuf> {
             && rule.starts_with("───")
             && rule.chars().all(|c| c == '─')
             && path.starts_with('/')
-            && warning.starts_with(" Files here can run code without asking.")
+            && *warning == WARNING
             && matches!(
                 (*no, *yes),
                 (TRUST_NO_SELECTED, "   Yes, I trust this folder")
@@ -6908,16 +6910,8 @@ mod tests {
 
     #[test]
     fn claude_folder_trust_question_requires_its_own_exact_declared_path() {
-        let screen = concat!(
-            "\n────────────────────────────────────────────────────────────\n",
-            " Trust this folder?\n\n",
-            " /tmp/example/folder\n\n",
-            " Files here can run code without asking. Learn more: ",
-            "https://code.claude.com/docs/en/permissions\n\n",
-            " ❯ No, exit\n",
-            "   Yes, I trust this folder\n\n",
-            " enter to confirm · esc to cancel\n\n",
-        );
+        let screen = include_str!("../tests/fixtures/screens/claude-2.1.353-trust.txt");
+        // The capture highlights No. Model the same prompt after moving to Yes.
         let yes = screen.replace(
             " ❯ No, exit\n   Yes, I trust this folder",
             "   No, exit\n ❯ Yes, I trust this folder",
@@ -6932,6 +6926,7 @@ mod tests {
         };
         assert!(can_grant(screen, &start));
         assert!(can_grant(&yes, &start));
+        let warning_tail = " Learn more: https://code.claude.com/docs/en/permissions";
         for malformed in [
             screen.replace("/tmp/example/folder", "/tmp/example/other"),
             screen.replace("/tmp/example/folder", "/tmp/example/./folder"),
@@ -6945,6 +6940,11 @@ mod tests {
             screen.replace(" /tmp/example/folder\n\n", ""),
             screen.replace(" /tmp/example/folder", " See /tmp/example/folder"),
             screen.replace("Files here can run code without asking.", "Unrelated text."),
+            screen.replace(warning_tail, ""),
+            screen.replace(
+                warning_tail,
+                " Saying yes trusts the whole repository at /tmp/example/repository.",
+            ),
             screen.replace("   Yes, I trust this folder", TRUST_YES_SELECTED),
             screen.replace(" ❯ No, exit", "   Another choice"),
         ] {
