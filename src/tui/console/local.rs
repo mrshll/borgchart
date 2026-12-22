@@ -24,6 +24,7 @@ pub(in crate::tui) struct Local {
     pub(super) activity: Activity,
     pub(super) colours: RootColours,
     pub(super) empty_note: Option<String>,
+    pub(super) root_errors: String,
     tree_partial: bool,
     #[cfg(feature = "test-support")]
     elapsed: Duration,
@@ -42,12 +43,13 @@ impl Local {
         #[cfg(feature = "test-support")]
         let started = Instant::now();
         read.check()?;
-        let instances = address::every()?;
-        let empty_note = (one.is_none() && instances.is_empty()).then(address::known);
+        let (instances, errors) = address::every()?;
+        let mut tree_partial = !errors.is_empty();
+        let empty_note =
+            (one.is_none() && instances.is_empty() && !tree_partial).then(address::known);
         let mut unavailable = Vec::new();
         let mut activity = Activity::default();
         let mut sections = Vec::new();
-        let mut tree_partial = false;
         for inst in instances {
             read.check()?;
             let (rows, messages) = runtime::status_with_messages(&inst, true, read);
@@ -95,6 +97,7 @@ impl Local {
             activity,
             colours,
             empty_note,
+            root_errors: crate::tui::root_errors(&errors),
             tree_partial,
             #[cfg(feature = "test-support")]
             elapsed: started.elapsed(),

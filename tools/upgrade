@@ -217,18 +217,27 @@ def rollout(dry_run: bool, member: bool) -> int:
     if not dry_run and not make(*install):
         say("summary: install failed; no trees were upped")
         return 1
-    members, _ = running_members(data(run("status", "--json")))
+    status = run("status", "--json")
+    if status.returncode == 1:
+        # Status can report unreadable roots and still return the readable rows.
+        say(f"failed: {status.stderr.strip() or 'brg status exited 1'}")
+        rows = json.loads(status.stdout)
+        if not isinstance(rows, list):
+            raise ValueError("brg status did not return a list of rows")
+    else:
+        rows = data(status)
+    members, _ = running_members(rows)
     if dry_run:
         say("dry-run: make install")
         for tree in members:
             say(f"dry-run: brg up {tree} (apply, then run again to verify)")
-        return 0
+        return status.returncode
     results = {}
     for tree in members:
         applied = reconcile(tree, verify=False)
         settled = reconcile(tree, verify=True)
         results[tree] = applied and settled
-    if not results:
+    if not results and not status.returncode:
         say("summary: no running trees")
     for tree, ok in results.items():
         summary = "ok" if ok else f"inspect with: {shlex.join([BRG, 'status', tree])}"
@@ -240,7 +249,7 @@ def rollout(dry_run: bool, member: bool) -> int:
     except FileNotFoundError:
         revision = f"unknown ({revision_path} missing)"
     say(f"installed revision: {revision}")
-    return 0 if all(results.values()) else 1
+    return 0 if not status.returncode and all(results.values()) else 1
 
 
 def upgrade(dry_run: bool) -> int:

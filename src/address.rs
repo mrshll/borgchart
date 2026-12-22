@@ -62,15 +62,17 @@ pub fn known() -> String {
     }
 }
 
-/// Every top-level team, read now. Status nests child teams beneath these.
-pub fn every() -> Result<Vec<Instance>, String> {
+/// Read the top-level teams and collect any per-root discovery errors.
+pub fn every() -> Result<(Vec<Instance>, Vec<String>), String> {
     let registry = registry::load()?;
-    Ok(registry
-        .instances
-        .keys()
-        .filter(|id| !id.contains('/'))
-        .filter_map(|id| instance(id).ok())
-        .collect())
+    let (mut instances, mut errors) = (Vec::new(), Vec::new());
+    for id in registry.instances.keys().filter(|id| !id.contains('/')) {
+        match instance(id) {
+            Ok(inst) => instances.push(inst),
+            Err(e) => errors.push(format!("{id}: {e}")),
+        }
+    }
+    Ok((instances, errors))
 }
 
 /// The registered team `id`. The error says what to write instead when

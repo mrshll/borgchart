@@ -31,16 +31,22 @@ impl Console {
         let area = frame.area();
         let stale_age = self.stale_age(Instant::now());
         let warning = self.warning_line(stale_age, usize::from(area.width), colour);
-        let has_warning = warning.is_some();
+        let roots =
+            (!self.root_errors.is_empty()).then(|| Line::raw(format!("! {}", self.root_errors)));
         let [band, body, footer] = Layout::vertical([
-            Constraint::Length(1 + u16::from(has_warning)),
+            Constraint::Length(1 + u16::from(warning.is_some()) + u16::from(roots.is_some())),
             Constraint::Min(0),
             Constraint::Length(1),
         ])
         .areas(area);
         let summary = self.summary_header(rows, usize::from(band.width), colour);
         frame.render_widget(
-            Paragraph::new(std::iter::once(summary).chain(warning).collect::<Vec<_>>()),
+            Paragraph::new(
+                std::iter::once(summary)
+                    .chain(roots)
+                    .chain(warning)
+                    .collect::<Vec<_>>(),
+            ),
             band,
         );
         let show_activity = body.height >= MIN_TREE_HEIGHT + MIN_ACTIVITY_HEIGHT;

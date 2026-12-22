@@ -24,6 +24,7 @@ pub(super) struct Console {
     activity: Activity,
     pub(super) colours: RootColours,
     unavailable: Vec<String>,
+    root_errors: String,
     pub(super) refreshed: SystemTime,
     displayed: Instant,
     pub(super) local_progress: Progress,
@@ -95,6 +96,7 @@ impl Default for Console {
             activity: Activity::default(),
             colours: RootColours::default(),
             unavailable: Vec::new(),
+            root_errors: String::new(),
             refreshed: SystemTime::now(),
             displayed: Instant::now(),
             local_progress: Progress::default(),
@@ -117,6 +119,7 @@ impl Console {
         self.activity = local.activity;
         self.colours = local.colours;
         self.unavailable = local.unavailable;
+        self.root_errors = local.root_errors;
         local.sections
     }
 
