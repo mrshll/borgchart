@@ -310,6 +310,9 @@ fn live_status_keeps_readable_roots_visible_alongside_discovery_errors() {
             frame.contains(&healthy) && (frame.contains(ready) || frame.contains(&broken))
         });
         screen.exit_with(key);
+        if mode == "outside interactive" {
+            assert!(frame.contains("Local partial"), "{frame}");
+        }
         (mode, frame)
     });
     let missing: Vec<_> = frames

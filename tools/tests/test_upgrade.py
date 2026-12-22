@@ -32,6 +32,8 @@ elif args[0] == "status":
     out = s["statuses"].pop(0) if len(s["statuses"]) > 1 else s["statuses"][0]
     if s.get("status_codes"):
         code = s["status_codes"].pop(0)
+    if "status_error" in s:
+        print(s["status_error"], file=sys.stderr)
 elif args[:2] == ["secret", "list"]:
     assert name == "brg-built" and args[-1] == "--json"
     tree = args[2]
@@ -304,6 +306,29 @@ def test_failed_up_still_applies_the_other_trees_and_fails(fake: FakeUpgrade) ->
     assert "partial rollout" in result.stdout
     assert "resolver failed" in result.stderr
     assert "brg status sample-1111" in result.stdout
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["apply", "preview"])
+def test_up_keeps_readable_trees_and_fails_when_status_is_partial(
+    fake: FakeUpgrade, dry_run: bool
+) -> None:
+    result = fake.run_up(
+        {
+            "status_codes": [1],
+            "status_error": "brg: sample-2222: team has no record",
+        },
+        **({"DRY_RUN": "1"} if dry_run else {}),
+    )
+    assert result.returncode != 0
+    assert "sample-2222" in result.stdout + result.stderr
+    if dry_run:
+        assert "brg up sample-1111" in result.stdout
+        assert fake.actions() == []
+    else:
+        assert [call[2] for call in fake.calls() if call[1] == "up"] == [
+            "sample-1111",
+            "sample-1111",
+        ]
 
 
 @pytest.mark.parametrize(
