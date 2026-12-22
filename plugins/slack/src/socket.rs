@@ -17,6 +17,10 @@ const DELIVERY_INTERVAL: Duration = Duration::from_secs(15);
 const PING_INTERVAL: Duration = Duration::from_secs(30);
 const SILENCE_LIMIT: Duration = Duration::from_secs(90);
 const CLOSE_LIMIT: Duration = Duration::from_secs(1);
+const RECHECK_INTERVAL: Duration = Duration::from_secs(60);
+const CONFIRMED_RECHECK_INTERVAL: Duration = Duration::from_secs(900);
+const REOPEN_PAUSE: Duration = Duration::from_secs(2);
+
 #[derive(Default)]
 struct Recheck {
     deadline: Option<Instant>,
@@ -28,8 +32,11 @@ impl Recheck {
             *self = Self::default();
         } else if self.deadline.is_none() {
             self.readings = (self.readings + 1).min(3);
-            let seconds = if self.readings == 3 { 900 } else { 60 };
-            self.deadline = Some(now + Duration::from_secs(seconds));
+            let interval = match self.readings {
+                3 => CONFIRMED_RECHECK_INTERVAL,
+                _ => RECHECK_INTERVAL,
+            };
+            self.deadline = Some(now + interval);
         }
         self.readings == 3
     }
@@ -41,11 +48,6 @@ impl Recheck {
         // The next hello counts even if a replacement fails before sending it.
         self.deadline = None;
         true
-    }
-}
-fn settle(controlled_recheck: bool, wait: impl FnOnce(Duration)) {
-    if controlled_recheck {
-        wait(Duration::from_secs(2));
     }
 }
 pub(crate) enum Event {
@@ -139,10 +141,14 @@ fn connection(
     stream.set_read_timeout(Some(PING_INTERVAL))?;
     stream.set_write_timeout(Some(PING_INTERVAL))?;
     let (mut socket, _) = tungstenite::client_tls(request, &stream).map_err(|_| error())?;
-    let mut last_frame = Instant::now();
+    #[cfg(not(test))]
+    let (now, wait) = (Instant::now, std::thread::sleep);
+    #[cfg(test)]
+    let (now, wait) = (tests::now, tests::wait);
+    let mut last_frame = now();
     let mut has_hello = false;
     let controlled_recheck = loop {
-        if recheck.due(has_hello, Instant::now()) {
+        if recheck.due(has_hello, now()) {
             break true;
         }
         let frame = match socket.read() {
@@ -151,7 +157,7 @@ fn connection(
                 if matches!(
                     e.kind(),
                     std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
-                ) && last_frame.elapsed() < SILENCE_LIMIT =>
+                ) && now() - last_frame < SILENCE_LIMIT =>
             {
                 socket
                     .send(Message::Ping(vec![].into()))
@@ -160,7 +166,7 @@ fn connection(
             }
             Err(_) => return Ok(false),
         };
-        last_frame = Instant::now();
+        last_frame = now();
         let Message::Text(text) = frame else {
             if frame.is_close() {
                 return Ok(false);
@@ -218,7 +224,9 @@ fn connection(
     finish_close(&mut socket, &stream);
     drop(socket);
     drop(stream);
-    settle(controlled_recheck, std::thread::sleep);
+    if controlled_recheck {
+        wait(REOPEN_PAUSE);
+    }
     Ok(true)
 }
 pub(crate) fn run(
@@ -299,4 +307,4 @@ pub(crate) fn auth(api: &Api, files: &State, once: bool) -> Result<Value> {
 
 #[cfg(test)]
 #[path = "socket_tests.rs"]
-mod tests;
+pub(crate) mod tests;

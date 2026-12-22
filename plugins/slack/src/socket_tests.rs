@@ -1,6 +1,36 @@
-//! Socket Mode recheck timing with synthetic monotonic time.
-use super::{Recheck, settle};
-use std::time::{Duration, Instant};
+//! Socket Mode deadlines and the clock used by the offline socket test.
+use super::Recheck;
+use std::{
+    fs,
+    io::{self, Read},
+    path::PathBuf,
+    sync::OnceLock,
+    time::{Duration, Instant},
+};
+
+pub(crate) const CLOCK_DIR: &str = "BRG_SLACK_RECHECK_CLOCK_DIR";
+
+pub(super) fn now() -> Instant {
+    let Some(dir) = std::env::var_os(CLOCK_DIR).map(PathBuf::from) else {
+        return Instant::now();
+    };
+    static START: OnceLock<Instant> = OnceLock::new();
+    let seconds = fs::read_to_string(dir.join("clock"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    *START.get_or_init(Instant::now) + Duration::from_secs(seconds)
+}
+
+pub(super) fn wait(duration: Duration) {
+    let Some(dir) = std::env::var_os(CLOCK_DIR).map(PathBuf::from) else {
+        std::thread::sleep(duration);
+        return;
+    };
+    fs::write(dir.join("next-pause"), duration.as_nanos().to_string()).unwrap();
+    fs::rename(dir.join("next-pause"), dir.join("pause")).unwrap();
+    io::stdin().read_exact(&mut [0]).unwrap();
+}
 
 #[test]
 fn a_clean_second_recheck_never_flags_two_transient_high_readings() {
@@ -61,13 +91,4 @@ fn a_replacement_failure_before_hello_neither_counts_nor_restarts_the_sequence()
     assert!(!recheck.due(true, at(259)));
     assert!(recheck.due(true, at(260)));
     assert!(recheck.hello(true, at(262)));
-}
-
-#[test]
-fn only_a_controlled_recheck_waits_before_reopening() {
-    let mut pauses = Vec::new();
-    settle(false, |pause| pauses.push(pause));
-    assert!(pauses.is_empty());
-    settle(true, |pause| pauses.push(pause));
-    assert_eq!(pauses, [Duration::from_secs(2)]);
 }

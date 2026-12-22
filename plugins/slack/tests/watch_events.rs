@@ -1,5 +1,12 @@
 //! Channel intake through fake Socket Mode, Slack HTTP and the message bus.
+#[path = "support/rechecks.rs"]
+mod rechecks;
+// Compile the shared loop with its test clock in this process-test target.
+#[allow(dead_code)]
+#[path = "../src/socket.rs"]
+mod socket;
 mod support;
+use brg_slack::{Error, Result, api};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -483,7 +490,7 @@ fn socket_open_failure_exits_nonzero_and_preserves_health_cause() {
 }
 
 #[test]
-fn early_refreshes_do_not_flag_transient_counts_or_duplicate_catch_up() {
+fn early_refreshes_keep_health_ok_and_deliver_history_only_and_live_posts_once() {
     let h = Harness::new();
     save(&h, json!({"last":ts(&post(0))}));
     {
@@ -499,7 +506,7 @@ fn early_refreshes_do_not_flag_transient_counts_or_duplicate_catch_up() {
         &h,
         vec![
             vec![high.clone(), event(1), refresh.clone()],
-            vec![high, event(2), refresh],
+            vec![high, refresh],
             vec![clean, event(3), event(4)],
         ],
     );
@@ -510,9 +517,9 @@ fn early_refreshes_do_not_flag_transient_counts_or_duplicate_catch_up() {
         assert!(replied <= opened, "reopened before the close reply");
         assert_eq!(health["ok"], true);
     }
-    assert_eq!(s.journal_before_ack, [true; 4]);
+    assert_eq!(s.journal_before_ack, [true; 3]);
     assert_eq!(s.acks[0].0["envelope_id"], "event-1");
-    assert_eq!(s.acks[3].0["envelope_id"], "event-4");
+    assert_eq!(s.acks[2].0["envelope_id"], "event-4");
     let expected: Vec<_> = (1..=4)
         .map(|i| format!("post ts={}", ts(&post(i))))
         .collect();
