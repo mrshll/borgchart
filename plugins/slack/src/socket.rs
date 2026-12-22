@@ -17,6 +17,39 @@ const DELIVERY_INTERVAL: Duration = Duration::from_secs(15);
 const PING_INTERVAL: Duration = Duration::from_secs(30);
 const SILENCE_LIMIT: Duration = Duration::from_secs(90);
 const CLOSE_LIMIT: Duration = Duration::from_secs(1);
+const RECHECK_INTERVAL: Duration = Duration::from_secs(60);
+const CONFIRMED_RECHECK_INTERVAL: Duration = Duration::from_secs(900);
+const REOPEN_PAUSE: Duration = Duration::from_secs(2);
+
+#[derive(Default)]
+struct Recheck {
+    deadline: Option<Instant>,
+    readings: u8,
+}
+impl Recheck {
+    fn hello(&mut self, elevated: bool, now: Instant) -> bool {
+        if !elevated {
+            *self = Self::default();
+        } else if self.deadline.is_none() {
+            self.readings = (self.readings + 1).min(3);
+            let interval = match self.readings {
+                3 => CONFIRMED_RECHECK_INTERVAL,
+                _ => RECHECK_INTERVAL,
+            };
+            self.deadline = Some(now + interval);
+        }
+        self.readings == 3
+    }
+
+    fn due(&mut self, has_hello: bool, now: Instant) -> bool {
+        if !has_hello || self.deadline.is_none_or(|deadline| now < deadline) {
+            return false;
+        }
+        // The next hello counts even if a replacement fails before sending it.
+        self.deadline = None;
+        true
+    }
+}
 pub(crate) enum Event {
     Journaled,
     Duplicate,
@@ -81,7 +114,7 @@ fn connection(
     hello: &impl Fn() -> Result<bool>,
     wake: &mpsc::Sender<()>,
     health: &Mutex<Health>,
-    recheck_used: &mut bool,
+    recheck: &mut Recheck,
 ) -> Result<bool> {
     let error =
         || Error::failure("Socket Mode connection failed; check connectivity and app access");
@@ -108,15 +141,23 @@ fn connection(
     stream.set_read_timeout(Some(PING_INTERVAL))?;
     stream.set_write_timeout(Some(PING_INTERVAL))?;
     let (mut socket, _) = tungstenite::client_tls(request, &stream).map_err(|_| error())?;
-    let mut last_frame = Instant::now();
-    loop {
+    #[cfg(not(test))]
+    let (now, wait) = (Instant::now, std::thread::sleep);
+    #[cfg(test)]
+    let (now, wait) = (tests::now, tests::wait);
+    let mut last_frame = now();
+    let mut has_hello = false;
+    let controlled_recheck = loop {
+        if recheck.due(has_hello, now()) {
+            break true;
+        }
         let frame = match socket.read() {
             Ok(frame) => frame,
             Err(tungstenite::Error::Io(e))
                 if matches!(
                     e.kind(),
                     std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
-                ) && last_frame.elapsed() < SILENCE_LIMIT =>
+                ) && now() - last_frame < SILENCE_LIMIT =>
             {
                 socket
                     .send(Message::Ping(vec![].into()))
@@ -125,7 +166,7 @@ fn connection(
             }
             Err(_) => return Ok(false),
         };
-        last_frame = Instant::now();
+        last_frame = now();
         let Message::Text(text) = frame else {
             if frame.is_close() {
                 return Ok(false);
@@ -135,23 +176,19 @@ fn connection(
         };
         let envelope: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
         if envelope["type"] == "disconnect" {
-            finish_close(&mut socket, &stream);
-            return Ok(true);
+            break false;
         }
         if envelope["type"] == "hello" {
             let elevated = envelope["num_connections"].as_u64().unwrap_or(1) > 1;
-            let recheck = elevated && !*recheck_used;
-            *recheck_used = elevated;
+            let confirmed = recheck.hello(elevated, last_frame);
+            has_hello = true;
             let mut status = health.lock().unwrap();
             status.hello = true;
-            if !recheck {
-                status.connection = if elevated {
-                    "another Socket Mode connection is open for this app; stop the other listener"
-                        .into()
-                } else {
-                    String::new()
-                };
-            }
+            status.connection = if confirmed {
+                "Slack repeatedly reported elevated Socket Mode connection counts; check for another listener".into()
+            } else {
+                String::new()
+            };
             status.write(files)?;
             drop(status);
             let catch_up = match hello() {
@@ -166,11 +203,6 @@ fn connection(
             let mut status = health.lock().unwrap();
             status.catch_up = catch_up;
             status.write(files)?;
-            drop(status);
-            if recheck {
-                finish_close(&mut socket, &stream);
-                return Ok(true);
-            }
         }
         let Some(id) = envelope["envelope_id"].as_str() else {
             continue;
@@ -188,7 +220,14 @@ fn connection(
         if matches!(outcome, Event::Journaled) {
             let _ = wake.send(());
         }
+    };
+    finish_close(&mut socket, &stream);
+    drop(socket);
+    drop(stream);
+    if controlled_recheck {
+        wait(REOPEN_PAUSE);
     }
+    Ok(true)
 }
 pub(crate) fn run(
     api: &Api,
@@ -220,10 +259,10 @@ pub(crate) fn run(
             }
         });
         let mut backoff = 1;
-        let mut recheck_used = false;
+        let mut recheck = Recheck::default();
         let result = loop {
             health.lock().unwrap().hello = false;
-            let result = connection(api, files, &event, &hello, &wake, health, &mut recheck_used);
+            let result = connection(api, files, &event, &hello, &wake, health, &mut recheck);
             if health.lock().unwrap().hello {
                 backoff = 1;
             }
@@ -265,3 +304,7 @@ pub(crate) fn auth(api: &Api, files: &State, once: bool) -> Result<Value> {
         backoff = (backoff * 2).min(60);
     }
 }
+
+#[cfg(test)]
+#[path = "socket_tests.rs"]
+pub(crate) mod tests;

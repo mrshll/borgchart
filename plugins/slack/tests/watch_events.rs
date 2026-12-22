@@ -1,5 +1,12 @@
 //! Channel intake through fake Socket Mode, Slack HTTP and the message bus.
+#[path = "support/rechecks.rs"]
+mod rechecks;
+// Compile the shared loop with its test clock in this process-test target.
+#[allow(dead_code)]
+#[path = "../src/socket.rs"]
+mod socket;
 mod support;
+use brg_slack::{Error, Result, api};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -483,49 +490,37 @@ fn socket_open_failure_exits_nonzero_and_preserves_health_cause() {
 }
 
 #[test]
-fn duplicate_app_connections_cannot_report_healthy() {
-    let h = Harness::new();
-    let high = json!({"type":"hello","num_connections":2});
-    h.slack.lock().unwrap().close_replies = [Duration::ZERO].into();
-    listen(&h, vec![vec![high.clone()], vec![high, event(0)]]);
-    assert_eq!(h.slack.lock().unwrap().opens.len(), 2);
-    assert_eq!(h.state("health.json")["ok"], false);
-    assert_eq!(lines(&h).len(), 1);
-}
-
-#[test]
-fn refresh_then_transient_duplicate_waits_for_close_and_catches_up_without_double_delivery() {
+fn early_refreshes_keep_health_ok_and_deliver_history_only_and_live_posts_once() {
     let h = Harness::new();
     save(&h, json!({"last":ts(&post(0))}));
     {
         let mut s = h.slack.lock().unwrap();
         s.close_replies = [Duration::from_millis(75); 2].into();
         s.close_pongs = true;
-        s.messages_on_open.insert(3, vec![post(1), post(2)]);
+        s.messages_on_open.insert(3, vec![post(2), post(3)]);
     }
+    let high = json!({"type":"hello","num_connections":2});
     let clean = json!({"type":"hello","num_connections":1});
     let refresh = json!({"type":"disconnect","reason":"refresh_requested"});
     listen(
         &h,
         vec![
-            vec![clean.clone(), refresh],
-            vec![json!({"type":"hello","num_connections":2})],
-            vec![clean, event(2), event(3)],
+            vec![high.clone(), event(1), refresh.clone()],
+            vec![high, refresh],
+            vec![clean, event(3), event(4)],
         ],
     );
     let s = h.slack.lock().unwrap();
     assert_eq!(s.opens.len(), 3);
     assert_eq!(s.closes.len(), 2);
-    for ((started, replied, health), opened) in s.closes.iter().zip(&s.opens[1..]) {
+    for ((_, replied, health), opened) in s.closes.iter().zip(&s.opens[1..]) {
         assert!(replied <= opened, "reopened before the close reply");
         assert_eq!(health["ok"], true);
-        let gap = opened.duration_since(*started);
-        eprintln!("mock close-to-reopen: {gap:?}");
     }
-    assert_eq!(s.journal_before_ack, [true, true]);
-    assert_eq!(s.acks[0].0["envelope_id"], "event-2");
-    assert_eq!(s.acks[1].0["envelope_id"], "event-3");
-    let expected: Vec<_> = (1..=3)
+    assert_eq!(s.journal_before_ack, [true; 3]);
+    assert_eq!(s.acks[0].0["envelope_id"], "event-1");
+    assert_eq!(s.acks[2].0["envelope_id"], "event-4");
+    let expected: Vec<_> = (1..=4)
         .map(|i| format!("post ts={}", ts(&post(i))))
         .collect();
     assert_eq!(lines(&h), expected);
@@ -533,16 +528,16 @@ fn refresh_then_transient_duplicate_waits_for_close_and_catches_up_without_doubl
 }
 
 #[test]
-fn recheck_reopens_while_the_peer_is_silent_during_close() {
+fn refresh_reopens_while_the_peer_is_silent_during_close() {
     let h = Harness::new();
     h.slack.lock().unwrap().close_replies = [Duration::from_secs(3)].into();
-    let high = json!({"type":"hello","num_connections":2});
-    listen(&h, vec![vec![high], vec![event(1)]]);
+    let refresh = json!({"type":"disconnect","reason":"refresh_requested"});
+    listen(&h, vec![vec![refresh], vec![event(1)]]);
     let s = h.slack.lock().unwrap();
     assert_eq!(s.opens.len(), 2);
     assert!(
         s.opens[1] < s.closes[0].1,
-        "recheck waited for the stalled peer"
+        "refresh waited for the stalled peer"
     );
     assert_eq!(s.acks.len(), 1);
 }
