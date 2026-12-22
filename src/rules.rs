@@ -302,6 +302,7 @@ mod tests {
             ("claude-2.1.341-repository-trust.txt", State::Blocked),
             ("claude-2.1.341-trust.txt", State::Blocked),
             ("claude-2.1.353-trust.txt", State::Blocked),
+            ("claude-2.1.355-repository-trust-200.txt", State::Blocked),
             ("claude-2.1.355-repository-trust-80.txt", State::Blocked),
             ("claude-composer-draft-normal.ansi", State::Idle),
             ("claude-composer-draft.ansi", State::Idle),

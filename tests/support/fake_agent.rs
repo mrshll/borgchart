@@ -143,6 +143,11 @@ impl Agent {
                 let cwd = std::env::current_dir().unwrap();
                 let worktree = cwd.to_str().unwrap();
                 let repository = fs::read_to_string(flags.join("repository-trust")).unwrap();
+                let worktree_suffix = |scenario: &str| {
+                    let changed = scenario == "wrong-worktree"
+                        || (scenario == "changed-after-selection" && self.trust_choice == 1);
+                    if changed { "-other" } else { "" }
+                };
                 let mut screen = if let Ok(scenario) =
                     fs::read_to_string(flags.join("repository-trust-80"))
                 {
@@ -151,12 +156,21 @@ impl Agent {
                     let (heading, paths) = fixture.split_once("\n │ ").unwrap();
                     let (_, tail) = paths.split_once("\n\n").unwrap();
                     let (first, last) = worktree.split_at(64);
-                    let changed = scenario == "wrong-worktree"
-                        || (scenario == "changed-after-selection" && self.trust_choice == 1);
-                    let suffix = if changed { "-other" } else { "" };
+                    let suffix = worktree_suffix(&scenario);
                     format!(
                         "{heading}\n │ {repository}\n │ Opened from {first}\n │ {last}{suffix}\n\n{tail}"
                     )
+                } else if let Ok(scenario) = fs::read_to_string(flags.join("repository-trust-200"))
+                {
+                    include_str!("../fixtures/screens/claude-2.1.355-repository-trust-200.txt")
+                        .replace(
+                            "/tmp/brg-consent-355.abcdefgh/example-repository",
+                            &repository,
+                        )
+                        .replace(
+                            "/tmp/brg-consent-355.abcdefgh/example-linked-worktree",
+                            &format!("{worktree}{}", worktree_suffix(&scenario)),
+                        )
                 } else {
                     include_str!("../fixtures/screens/claude-2.1.335-repository-trust-124.txt")
                         .replace(

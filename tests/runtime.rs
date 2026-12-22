@@ -2525,7 +2525,7 @@ fn restricted_default_does_not_grant_repository_trust() {
     assert_repository_prompt_untouched(repository_trust_env("", true));
 }
 
-fn narrow_repository_trust_launch(scenario: &str) -> (Env, Output) {
+fn repository_trust_launch(width: usize, scenario: &str) -> (Env, Output) {
     // Leave room for a symlinked /tmp while keeping the repository on one row
     // and the worktree long enough for a two-row path.
     let env = Env::in_dir(
@@ -2567,15 +2567,22 @@ fn narrow_repository_trust_launch(scenario: &str) -> (Env, Output) {
     );
     env.write("home/fake-agent/trust", "");
     env.write("home/fake-agent/repository-trust", repo.to_str().unwrap());
-    env.write("home/fake-agent/repository-trust-80", scenario);
     env.write(
-        "tmux.conf",
-        "set-hook -g after-new-session 'resize-window -x 80'\n",
+        &format!("home/fake-agent/repository-trust-{width}"),
+        scenario,
     );
-    env.config(&format!(
-        "auto_trust: true\ntmux: {{user_config: {}}}\n",
-        serde_json::to_string(&env.path("tmux.conf")).unwrap(),
-    ));
+    if width == 80 {
+        env.write(
+            "tmux.conf",
+            "set-hook -g after-new-session 'resize-window -x 80'\n",
+        );
+        env.config(&format!(
+            "auto_trust: true\ntmux: {{user_config: {}}}\n",
+            serde_json::to_string(&env.path("tmux.conf")).unwrap(),
+        ));
+    } else {
+        env.config("auto_trust: true\n");
+    }
     let out = env.brg(&["up"]);
     assert!(
         out.status.success(),
@@ -2588,11 +2595,20 @@ fn narrow_repository_trust_launch(scenario: &str) -> (Env, Output) {
 
 #[test]
 fn repository_trust_accepts_the_wrapped_prompt_for_the_registered_worktree() {
-    let (env, out) = narrow_repository_trust_launch("");
+    assert_repository_trust_accepts_registered_worktree(80);
+}
+
+#[test]
+fn repository_trust_accepts_the_default_width_prompt_for_the_registered_worktree() {
+    assert_repository_trust_accepts_registered_worktree(200);
+}
+
+fn assert_repository_trust_accepts_registered_worktree(width: usize) {
+    let (env, out) = repository_trust_launch(width, "");
     assert_eq!(
         env.tmux(&["list-panes", "-a", "-F", "#{pane_width}"])
             .trim(),
-        "80"
+        width.to_string()
     );
     let row = status_of(&env, "alpha");
     assert_eq!(
@@ -2601,18 +2617,25 @@ fn repository_trust_accepts_the_wrapped_prompt_for_the_registered_worktree() {
         "{}",
         stdout(&out)
     );
-    env.wait_for("alpha idle after wrapped repository trust", |e| {
+    env.wait_for("alpha idle after repository trust", |e| {
         e.state_of("alpha") == "idle"
     });
 }
 
 #[test]
-fn repository_trust_sends_no_confirmation_when_the_wrapped_prompt_changes() {
-    for scenario in ["wrong-worktree", "changed-after-selection"] {
-        let (env, _) = narrow_repository_trust_launch(scenario);
+fn repository_trust_sends_no_confirmation_when_a_worktree_path_differs() {
+    for (width, scenario) in [
+        (80, "wrong-worktree"),
+        (80, "changed-after-selection"),
+        (200, "changed-after-selection"),
+    ] {
+        let (env, _) = repository_trust_launch(width, scenario);
         let row = status_of(&env, "alpha");
-        assert_eq!(row["state"], "blocked", "{scenario}: {row}");
-        assert!(row["trust_accepted"].is_null(), "{scenario}: {row}");
+        assert_eq!(row["state"], "blocked", "{width}, {scenario}: {row}");
+        assert!(
+            row["trust_accepted"].is_null(),
+            "{width}, {scenario}: {row}"
+        );
         let keys: Vec<_> = env
             .events("alpha")
             .into_iter()
@@ -2622,10 +2645,10 @@ fn repository_trust_sends_no_confirmation_when_the_wrapped_prompt_changes() {
         if scenario == "changed-after-selection" {
             assert!(
                 !keys.is_empty() && keys.iter().all(|&key| !matches!(key, b'\r' | b'\n')),
-                "{scenario}: {keys:?}"
+                "{width}, {scenario}: {keys:?}"
             );
         } else {
-            assert!(keys.is_empty(), "{scenario}: {keys:?}");
+            assert!(keys.is_empty(), "{width}, {scenario}: {keys:?}");
         }
     }
 }
