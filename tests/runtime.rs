@@ -23,7 +23,10 @@ struct Env {
 
 impl Env {
     fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        Self::in_dir(tempfile::tempdir().unwrap())
+    }
+
+    fn in_dir(dir: tempfile::TempDir) -> Self {
         let tmux = common::PrivateTmux::new();
         let socket = tmux.socket("brg-test");
         let env = Env { tmux, dir, socket };
@@ -2520,6 +2523,126 @@ fn folder_auto_trust_leaves_a_different_repository_to_a_person() {
 #[test]
 fn restricted_default_does_not_grant_repository_trust() {
     assert_repository_prompt_untouched(repository_trust_env("", true));
+}
+
+fn narrow_repository_trust_launch(scenario: &str) -> (Env, Output) {
+    // Keep the repository short enough for its one row even with a long TMPDIR.
+    let env = Env::in_dir(
+        tempfile::Builder::new()
+            .prefix("example-repository-consent-")
+            .tempdir_in("/tmp")
+            .unwrap(),
+    );
+    let repo = env.path("work").canonicalize().unwrap();
+    let git = || {
+        let mut cmd = common::command("git");
+        cmd.env("HOME", env.path("home")).current_dir(&repo);
+        cmd
+    };
+    assert!(git().args(["init", "--quiet"]).status().unwrap().success());
+    let out = git()
+        .args([
+            "-c",
+            "user.name=Example",
+            "-c",
+            "user.email=example@example.test",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "Initial commit",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    env.write(
+        "team/template.yaml",
+        "roles:\n  alpha: {prompt: alpha.md, worktree: true}\n",
+    );
+    env.write("home/fake-agent/trust", "");
+    env.write(
+        "home/fake-agent/repository-trust",
+        if scenario == "wrong-repository" {
+            "/tmp/example/other-repository"
+        } else {
+            repo.to_str().unwrap()
+        },
+    );
+    env.write("home/fake-agent/repository-trust-80", scenario);
+    if scenario == "preselected-yes" {
+        env.write("home/fake-agent/trust-yes", "");
+    }
+    env.write(
+        "tmux.conf",
+        "set-hook -g after-new-session 'resize-window -x 80'\n",
+    );
+    env.config(&format!(
+        "auto_trust: true\ntmux: {{user_config: {}}}\n",
+        serde_json::to_string(&env.path("tmux.conf")).unwrap(),
+    ));
+    let out = env.brg(&["up"]);
+    assert!(
+        out.status.success(),
+        "{}\n{}",
+        stdout(&out),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    (env, out)
+}
+
+#[test]
+fn repository_trust_accepts_the_wrapped_prompt_for_the_registered_worktree() {
+    let (env, out) = narrow_repository_trust_launch("");
+    assert_eq!(
+        env.tmux(&["list-panes", "-a", "-F", "#{pane_width}"])
+            .trim(),
+        "80"
+    );
+    let row = status_of(&env, "alpha");
+    assert_eq!(
+        row["trust_accepted"],
+        env.path("work").canonicalize().unwrap().to_str().unwrap(),
+        "{}",
+        stdout(&out)
+    );
+    env.wait_for("alpha idle after wrapped repository trust", |e| {
+        e.state_of("alpha") == "idle"
+    });
+}
+
+#[test]
+fn repository_trust_sends_no_confirmation_when_the_wrapped_prompt_changes() {
+    for scenario in [
+        "wrong-worktree",
+        "wrong-repository",
+        "unknown-heading",
+        "preselected-yes",
+        "changed-after-selection",
+    ] {
+        let (env, _) = narrow_repository_trust_launch(scenario);
+        let row = status_of(&env, "alpha");
+        assert_eq!(row["state"], "blocked", "{scenario}: {row}");
+        assert!(row["trust_accepted"].is_null(), "{scenario}: {row}");
+        let keys: Vec<_> = env
+            .events("alpha")
+            .into_iter()
+            .filter(|event| event["event"] == "repository-trust-key")
+            .map(|event| event["byte"].as_u64().unwrap() as u8)
+            .collect();
+        if scenario == "changed-after-selection" {
+            assert!(
+                !keys.is_empty() && keys.chunks(4).all(|key| key == b"\x1b[4~"),
+                "{scenario}: {keys:?}"
+            );
+        } else {
+            assert!(keys.is_empty(), "{scenario}: {keys:?}");
+        }
+    }
 }
 
 #[test]
