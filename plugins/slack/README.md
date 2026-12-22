@@ -47,8 +47,8 @@ are skipped. `thread_broadcast` replies and explicitly allowlisted bots'
 an allowlist, every human qualifies.
 
 Use **one Socket Mode listener per Slack app**. Slack distributes events among
-connections; another connection makes health not ok. To run watch and mentions
-together, use separate Slack apps and separate state directories. Set
+connections. To run watch and mentions together, use separate Slack apps and
+separate state directories. Set
 `SLACK_SKIP_MENTIONS: "true"` on watch if mentions of its bot should
 bypass channel intake.
 
@@ -68,8 +68,8 @@ including apps declared in child teams.
 The first `hello` establishes a baseline without replaying history. Each later
 `hello`, including reconnects, catches up from the saved last timestamp or
 `now − SLACK_WINDOW_HOURS`, whichever is later. Catch-up reads **one page of up
-to 200 channel messages**: posts and broadcasts qualify, plain thread replies
-during downtime are lost, and older messages beyond that page can be missed.
+to 200 channel messages**: posts and broadcasts qualify. Plain thread replies
+during downtime can be lost, and older messages beyond that page can be missed.
 A catch-up error makes health not ok while socket events continue; a successful
 catch-up clears it. Catch-up can hold acknowledgements for up to five seconds
 after each `hello`. Slack may redeliver those envelopes; `seen` absorbs
@@ -81,15 +81,30 @@ normal mode.
 The listener refreshes on `disconnect` after closing its socket. Other socket
 failures reconnect with the same backoff, reset on `hello`. It pings after 30 idle
 seconds and reconnects after 90 seconds without a frame. `--once` follows refreshes
-and duplicate-connection rechecks, then finishes after a socket close/error and
+and connection-count rechecks, then finishes after a socket close/error and
 sends at most one more batch. Connection setup errors exit non-zero.
 
-If a `hello` reports more than one connection, the listener reconnects once to
-check again. A second elevated count makes health not ok while events continue.
-A clean `hello` clears the fault. Before a refresh or recheck, the listener
-waits up to one second for the WebSocket close handshake. The recheck briefly
-interrupts intake, with the one-page watch catch-up described above. Slack's
-timing for removing a closed connection from its count is unobserved.
+Watch and mentions both recheck when a `hello` reports more than one connection.
+They keep listening and acknowledging events while waiting at least a minute
+for each of two fresh readings. Health stays ok for this count until both
+readings are elevated. It then asks you to check for another listener, and
+rechecks at most once every 15 minutes. A clean `hello` clears the fault and
+resets the sequence. An early refresh leaves the recheck schedule in place.
+How long Slack counts a closed connection is unknown. A stale count could
+outlast both quick checks.
+
+Before a refresh or recheck, the listener waits up to one second for the
+WebSocket close handshake. Only rechecks add a two-second pause before
+reopening. A continuously high count can cause up to 97 recheck interruptions
+in its first 24 hours (two quick checks and up to 95 further checks), then
+up to 96 per day. The first day can include 194 seconds of intentional pauses,
+up to 97 seconds of close waits, and variable reopen and network time. Ordinary
+disconnects are separate.
+
+Slack uses acknowledgements to decide whether to retry an event. Events during
+an interruption may go unreplayed, and watch recovery is limited to the page
+described above. Mentions and plain thread replies can be lost during a gap.
+[Slack Socket Mode documentation](https://docs.slack.dev/apis/events-api/using-socket-mode/).
 
 ## Mention requests
 
@@ -167,7 +182,7 @@ crash after sending but before marking sent can deliver a copy; the ID
 identifies it. Actions do not take the listener's state lock.
 
 Stop any other Socket Mode listener for the app before cutover. Slack distributes
-events between connections. Mentions uses the same duplicate-connection recheck
+events between connections. Mentions uses the same connection-count rechecks
 as [channel watch](#channel-watch).
 Startup authentication failures retry with backoff from one to 60 seconds in
 normal mode. The listener refreshes on `disconnect` after closing its socket.
@@ -176,8 +191,8 @@ Other socket failures reconnect with backoff from one to 60 seconds, reset on
 a frame.
 Normal mode runs continuously; `--once` finishes after a socket close/error,
 draining pending delivery and exiting non-zero on a connection setup error,
-and still follows refreshes and rechecks. Mentions during downtime are lost: no
-`eyes` means no confirmed delivery. Replies need another mention to
+and still follows refreshes and rechecks. Mentions during downtime can be lost.
+Without `eyes`, delivery is unconfirmed. Replies need another mention to
 start a new request. The owner should prove scopes, downtime and reconnect
 behavior with the app before relying on it.
 
@@ -255,8 +270,9 @@ Every other result, including a timeout, keeps it for retry; a refused batch of
 several items is first sent again one item at a time, because a restricted
 recipient accepts only a short notice. Sending runs off
 the socket thread and releases the cursor lock, so a slow send cannot delay
-acknowledgements. Health writes `ok`, UTC `at` and `detail` to `health.json`;
-connection, duplicate-listener, delivery and catch-up errors make it not ok.
+acknowledgements. Health writes `ok`, UTC `at` and `detail` to `health.json`.
+Connection errors, confirmed elevated connection counts, delivery errors and
+catch-up errors make it not ok.
 Listening health includes the count of ignored envelopes.
 
 Promotions send once and print brg's result, including its message ID, on success.
