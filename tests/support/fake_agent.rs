@@ -355,7 +355,7 @@ impl Agent {
                     .into(),
                 );
                 if self.unreadable {
-                    body.extend(["  extra vendor footer"; 4].map(String::from));
+                    body.extend(["  ── extra vendor footer"; 4].map(String::from));
                 }
             } else {
                 body.push(String::new());

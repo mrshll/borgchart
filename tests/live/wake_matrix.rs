@@ -1412,9 +1412,6 @@ impl Run {
                     ("received the exact reply", replied),
                 ],
             );
-            if !replied {
-                break;
-            }
         }
     }
 }
