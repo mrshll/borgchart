@@ -328,17 +328,20 @@ pub(super) fn lock_for_mutation(bus: &Bus) -> Result<(Bus, fs::File), Failure> {
 fn lock_for_write(bus: &Bus, wait: bool) -> Result<(Bus, fs::File), Failure> {
     let fresh = open(&bus.state)?;
     let root = fresh.paths.root.parent().expect("tree root");
-    fsx::ensure_private_tree(root, &fresh.paths.root).map_err(|e| {
-        Failure::new(
-            Code::Error,
-            format!(
-                "team `{}`'s message storage can't be used: {}",
-                fresh.instance,
-                fresh.hide_paths(&e.to_string())
-            ),
-        )
-    })?;
-    let lock = state::open_lock(&fresh.paths.bus_lock())
+    fsx::check_private_dir(root)
+        .and_then(|_| fsx::check_private_dir(&fresh.paths.root))
+        .map_err(|e| {
+            Failure::new(
+                Code::Error,
+                format!(
+                    "team `{}`'s message storage can't be used: {}",
+                    fresh.instance,
+                    fresh.hide_paths(&e.to_string())
+                ),
+            )
+        })?;
+    // A publisher that raced with deletion must never recreate the store.
+    let lock = state::open_lock_file(&fresh.paths.bus_lock(), false)
         .map_err(|e| Failure::io("cannot open messages/lock", e))?;
     if wait {
         lock.lock()
@@ -350,6 +353,14 @@ fn lock_for_write(bus: &Bus, wait: bool) -> Result<(Bus, fs::File), Failure> {
             }
             fs::TryLockError::Error(e) => Failure::io("cannot lock messages/lock", e),
         })?;
+    }
+    let registry = crate::registry::load_at(root.parent().expect("state home"))
+        .map_err(|e| Failure::new(Code::Corrupt, fresh.hide_paths(&e)))?;
+    if !registry.instances.contains_key(&bus.instance) {
+        return Err(Failure::new(
+            Code::NotFound,
+            format!("team `{}` was deleted", bus.instance),
+        ));
     }
     Ok((open(&bus.state)?, lock))
 }

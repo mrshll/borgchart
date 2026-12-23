@@ -18,8 +18,7 @@
 //!
 //! Work folders, kept members' and child teams' folders, repositories, other
 //! worktrees and messages are never touched. `brg destroy` applies
-//! the same folder rules to every member and child team of the tree it forgets
-//! ([`tree_folders`]).
+//! the same folder rules to every member and child team of the tree it forgets.
 
 use std::path::{Path, PathBuf};
 
@@ -230,7 +229,7 @@ fn issued<'a>(
 /// it is there, clean, and nobody works in it; otherwise say why it stays.
 fn worktree(root: Option<&Path>, address: &str, held: &[PathBuf], what: &str, out: &mut Outcome) {
     let dir = crate::worktree::path(address);
-    if dir.symlink_metadata().is_err() {
+    if matches!(dir.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
         return;
     }
     let Some(root) = root else {
@@ -245,12 +244,17 @@ fn worktree(root: Option<&Path>, address: &str, held: &[PathBuf], what: &str, ou
             &format!("a team, kept member or child team works there ({what})"),
         );
     }
-    match crate::worktree::unsaved(root, &dir) {
-        Ok(None) => match crate::worktree::remove(root, &dir) {
+    match crate::worktree::inspect(root, &dir) {
+        Ok(Ok(None)) => {}
+        Ok(Ok(Some(check))) => match check.remove() {
             Ok(()) => out.removed(&dir, &format!("clean git worktree of {what}")),
-            Err(e) => out.error(format!("cannot remove git worktree {}: {e}", dir.display())),
+            Err(e) => out.error(format!(
+                "left git worktree {} ({e}); {}",
+                dir.display(),
+                check.manual_removal()
+            )),
         },
-        Ok(Some(why)) => out.kept(
+        Ok(Err(why)) => out.kept(
             &dir,
             &format!("git worktree with {why} ({what}); left as it is"),
         ),
@@ -261,7 +265,30 @@ fn worktree(root: Option<&Path>, address: &str, held: &[PathBuf], what: &str, ou
     }
 }
 
-/// Why the git worktree at `dir` isn't clean, or `None` when it is:
+/// All worktree checks use the repository's administrative directory.
+pub(crate) fn worktree_git(
+    admin: &Path,
+    dir: &Path,
+) -> impl Fn(&Path, &[&str]) -> Result<String, String> + use<> {
+    let trusted: Vec<String> = [
+        "--git-dir".to_string(),
+        admin.display().to_string(),
+        "--work-tree".to_string(),
+        dir.display().to_string(),
+    ]
+    .into_iter()
+    .chain(HARDENED.iter().map(|s| s.to_string()))
+    .collect();
+    move |dir, args| git_with(dir, &trusted, args)
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct WorktreeInputs {
+    tips: String,
+    remotes: String,
+}
+
+/// Find the inputs to the content proof for a clean worktree. Reject:
 /// - no other repository or worktree inside it, even in ignored folders
 ///   (`git worktree remove` would delete it with the rest);
 /// - no modified, staged or untracked (non-ignored) files, and no file git
@@ -273,23 +300,18 @@ fn worktree(root: Option<&Path>, address: &str, held: &[PathBuf], what: &str, ou
 /// repository (from [`crate::worktree::admin_dir`]), never through `dir`'s
 /// `.git` file, which whoever works in `dir` can point at a repository whose
 /// configuration runs commands; and with no hooks or file-system monitor.
-pub(crate) fn clean_worktree(admin: &Path, dir: &Path) -> Result<Option<String>, String> {
+pub(crate) fn worktree_inputs(
+    git: &impl Fn(&Path, &[&str]) -> Result<String, String>,
+    dir: &Path,
+) -> Result<Result<WorktreeInputs, String>, String> {
     if nested_git(dir).map_err(|e| format!("cannot read it: {e}"))? {
-        return Ok(Some("another repository or worktree inside it".into()));
+        return Ok(Err("another repository or worktree inside it".into()));
     }
-    let trusted: Vec<String> = [
-        "--git-dir".to_string(),
-        admin.display().to_string(),
-        "--work-tree".to_string(),
-        dir.display().to_string(),
-    ]
-    .into_iter()
-    .chain(HARDENED.iter().map(|s| s.to_string()))
-    .collect();
-    let git = |dir: &Path, args: &[&str]| git_with(dir, &trusted, args);
     let top = git(dir, &["rev-parse", "--show-toplevel"])?;
-    let same = |a: &Path, b: &Path| a.canonicalize().ok() == b.canonicalize().ok();
-    if !same(Path::new(top.trim()), dir) {
+    let real = dir
+        .canonicalize()
+        .map_err(|e| format!("cannot resolve it: {e}"))?;
+    if Path::new(top.trim()).canonicalize().ok() != Some(real) {
         return Err(format!("git places its top at {}", top.trim()));
     }
     let status = git(
@@ -302,11 +324,11 @@ pub(crate) fn clean_worktree(admin: &Path, dir: &Path) -> Result<Option<String>,
         ],
     )?;
     if !status.trim().is_empty() {
-        return Ok(Some("uncommitted or untracked changes".into()));
+        return Ok(Err("uncommitted or untracked changes".into()));
     }
     let tagged = git(dir, &["ls-files", "-v"])?;
     if tagged.lines().any(|line| !line.starts_with("H ")) {
-        return Ok(Some("files git is told to skip or assume unchanged".into()));
+        return Ok(Err("files git is told to skip or assume unchanged".into()));
     }
     let mut tips = git(dir, &["rev-parse", "HEAD"])?;
     tips.push_str(&git(dir, &["log", "-g", "--format=%H", "HEAD"])?);
@@ -314,19 +336,30 @@ pub(crate) fn clean_worktree(admin: &Path, dir: &Path) -> Result<Option<String>,
         dir,
         &["for-each-ref", "--format=%(objectname)", "refs/worktree/"],
     )?);
-    let tips: std::collections::BTreeSet<&str> = tips.split_whitespace().collect();
-    let mut args = vec!["rev-list"];
-    args.extend(tips.iter().copied());
-    args.extend(["--not", "--remotes"]);
-    let unpushed = git(dir, &args)?;
-    if unpushed.trim().is_empty() {
-        return Ok(None);
-    }
     let remotes = git(
         dir,
         &["for-each-ref", "--format=%(objectname)", "refs/remotes/"],
     )?;
-    let mut remotes: std::collections::BTreeSet<&str> = remotes.split_whitespace().collect();
+    Ok(Ok(WorktreeInputs { tips, remotes }))
+}
+
+pub(crate) fn unaccounted(
+    git: &impl Fn(&Path, &[&str]) -> Result<String, String>,
+    dir: &Path,
+    inputs: &WorktreeInputs,
+) -> Result<Option<String>, String> {
+    let tips: std::collections::BTreeSet<&str> = inputs.tips.split_whitespace().collect();
+    let mut remotes: std::collections::BTreeSet<&str> = inputs.remotes.split_whitespace().collect();
+    #[cfg(feature = "test-support")]
+    crate::bus::store::mutation_pause("BORGCHART_TEST_INSPECT_PAUSE").map_err(|e| e.message)?;
+    let mut args = vec!["rev-list"];
+    args.extend(tips.iter().copied());
+    args.push("--not");
+    args.extend(remotes.iter().copied());
+    let unpushed = git(dir, &args)?;
+    if unpushed.trim().is_empty() {
+        return Ok(None);
+    }
     let mut comparison_note = "";
     if !remotes.is_empty() {
         // Even an unused configured driver makes a content check unsafe. Git
@@ -387,17 +420,21 @@ pub(crate) fn clean_worktree(admin: &Path, dir: &Path) -> Result<Option<String>,
     )))
 }
 
-/// Whether a `.git` (file or folder) sits anywhere below `dir`'s top,
-/// never following a symlink.
+/// Whether another Git repository sits inside the worktree.
 fn nested_git(dir: &Path) -> std::io::Result<bool> {
     let mut stack = vec![dir.to_path_buf()];
     while let Some(next) = stack.pop() {
+        if next != dir && next.join("HEAD").is_file() && next.join("objects").is_dir() {
+            return Ok(true);
+        }
         for entry in std::fs::read_dir(&next)? {
             let entry = entry?;
-            if next != dir && entry.file_name() == ".git" {
+            let dot_git = entry.file_name() == ".git";
+            let directory = entry.file_type()?.is_dir();
+            if dot_git && (next != dir || directory) {
                 return Ok(true);
             }
-            if entry.file_type()?.is_dir() && !(next == dir && entry.file_name() == ".git") {
+            if directory && !dot_git {
                 stack.push(entry.path());
             }
         }
@@ -492,18 +529,58 @@ fn run_git(
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+/// Remove a state entry from brg's state home without following links.
+pub(crate) fn remove_state_tree(path: &Path) -> std::io::Result<()> {
+    use rustix::fs::{AtFlags, Dir, Mode, OFlags, fchmod, fstat, open, openat, unlinkat};
+    use rustix::io::Errno;
+    use std::{
+        ffi::CStr,
+        os::fd::{AsFd, BorrowedFd},
+        path::Component,
+    };
+
+    const FLAGS: OFlags = OFlags::RDONLY
+        .union(OFlags::DIRECTORY)
+        .union(OFlags::NOFOLLOW)
+        .union(OFlags::CLOEXEC);
+    fn remove(parent: BorrowedFd<'_>, name: &CStr) -> rustix::io::Result<()> {
+        let dir = match openat(parent, name, FLAGS, Mode::empty()) {
+            Ok(dir) => dir,
+            Err(Errno::NOTDIR | Errno::LOOP) => return unlinkat(parent, name, AtFlags::empty()),
+            Err(e) => return Err(e),
+        };
+        let mode = Mode::from_raw_mode(fstat(&dir)?.st_mode);
+        if !mode.contains(Mode::RWXU) {
+            fchmod(&dir, mode | Mode::RWXU)?;
+        }
+        for entry in Dir::read_from(&dir)? {
+            let entry = entry?;
+            if !matches!(entry.file_name().to_bytes(), b"." | b"..") {
+                remove(dir.as_fd(), entry.file_name())?;
+            }
+        }
+        unlinkat(parent, name, AtFlags::REMOVEDIR)
+    }
+
+    let home = state::state_home();
+    let relative = path.strip_prefix(&home).map_err(std::io::Error::other)?;
+    let mut parent = open(&home, FLAGS, Mode::empty())?;
+    let mut parts = relative.components().peekable();
+    while let Some(Component::Normal(name)) = parts.next() {
+        if parts.peek().is_none() {
+            let name = std::ffi::CString::new(name.as_encoded_bytes())?;
+            return remove(parent.as_fd(), &name).map_err(Into::into);
+        }
+        parent = openat(parent, name, FLAGS, Mode::empty())?;
+    }
+    Err(std::io::Error::other("invalid state path"))
+}
+
 /// Remove a state folder brg owns, if it is there.
 fn remove_state(path: &Path, what: &str, out: &mut Outcome) {
-    let Ok(meta) = path.symlink_metadata() else {
-        return;
-    };
-    let removed = if meta.is_dir() {
-        std::fs::remove_dir_all(path)
-    } else {
-        std::fs::remove_file(path)
-    };
-    match removed {
+    match remove_state_tree(path) {
         Ok(()) => out.removed(path, what),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => out.error(format!("cannot remove {}: {e}", path.display())),
     }
 }

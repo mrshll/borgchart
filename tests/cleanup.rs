@@ -12,6 +12,82 @@ use std::fs;
 
 use team_env::*;
 
+#[test]
+fn delete_destroy_and_cleanup_remove_read_only_state_without_touching_link_targets() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let env = Env::new();
+    let outside = env.path("outside");
+    env.write("outside/keep", "outside state");
+    fs::set_permissions(outside.join("keep"), fs::Permissions::from_mode(0o400)).unwrap();
+    fs::set_permissions(&outside, fs::Permissions::from_mode(0o500)).unwrap();
+    let seed = |path: &std::path::Path| {
+        fs::create_dir_all(path.join("locked")).unwrap();
+        fs::write(path.join("locked/local"), "inside state").unwrap();
+        symlink(&outside, path.join("locked/link")).unwrap();
+        symlink(outside.join("keep"), path.join("locked/file-link")).unwrap();
+        fs::set_permissions(path.join("locked"), fs::Permissions::from_mode(0o500)).unwrap();
+    };
+    let inst = env.create("oncall", "work/a");
+    let lead = env.member(&inst, "lead");
+    env.ok(&["stop", &inst]);
+    let team_state = env.path(&format!("state/{inst}"));
+    let member_state = team_state.join("members").join(&lead);
+    seed(&member_state);
+    let removed = env.brg(&["delete", &format!("{inst}/{lead}")]);
+    if member_state.exists() {
+        fs::set_permissions(
+            member_state.join("locked"),
+            fs::Permissions::from_mode(0o700),
+        )
+        .unwrap();
+    }
+    assert!(removed.status.success(), "{}", both(&removed));
+    assert!(!member_state.exists());
+
+    // An earlier deletion that was interrupted after unregistering the member.
+    seed(&member_state);
+    let cleaned = env.brg(&["cleanup", &inst]);
+    if member_state.exists() {
+        fs::set_permissions(
+            member_state.join("locked"),
+            fs::Permissions::from_mode(0o700),
+        )
+        .unwrap();
+    }
+    assert!(cleaned.status.success(), "{}", both(&cleaned));
+    assert!(!member_state.exists());
+
+    for command in ["delete", "destroy"] {
+        let inst = if command == "delete" {
+            inst.clone()
+        } else {
+            env.create("oncall", "work/a")
+        };
+        let state = env.path(&format!("state/{inst}"));
+        seed(&state);
+        let removed = env.brg(&[command, &inst]);
+        if state.exists() {
+            fs::set_permissions(state.join("locked"), fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        assert!(removed.status.success(), "{}", both(&removed));
+        assert!(!state.exists());
+    }
+    let mode = fs::metadata(&outside).unwrap().permissions().mode() & 0o777;
+    let file_mode = fs::metadata(outside.join("keep"))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    fs::set_permissions(&outside, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(mode, 0o500);
+    assert_eq!(file_mode, 0o400);
+    assert_eq!(
+        fs::read_to_string(outside.join("keep")).unwrap(),
+        "outside state"
+    );
+}
+
 /// The test team with `helper` and `dev`, a team role whose child teams use
 /// the `dev` template, each in its own worktree.
 const TEAM_WITH_WORKTREES: &str = r#"
@@ -342,6 +418,132 @@ fn delete_keeps_local_work_added_after_squash() {
         "local work\n"
     );
     env.ok(&["stop", &inst]);
+}
+
+#[test]
+fn work_added_after_delete_keeps_member_and_child_worktrees_for_cleanup() {
+    use std::process::Stdio;
+
+    let env = worktrees_env();
+    let inst = env.create("oncall", "work/a");
+    let member = helper(&env, &inst);
+    let target = format!("{inst}/{member}");
+    env.ok(&["stop", &target]);
+    let created = stdout(&env.ok(&["create", &format!("{inst}/dev")]));
+    let child = created.split_whitespace().next().unwrap();
+    for (target, force) in [(target.as_str(), false), (child, true)] {
+        let leaf = env.worktree(target);
+        let gate = env.path(if force {
+            "remove-child"
+        } else {
+            "remove-member"
+        });
+        let mut args = vec!["delete", target];
+        if force {
+            args.push("--force");
+        }
+        let deleting = env
+            .cmd(&args)
+            .env("BORGCHART_TEST_DELETE_REMOVE_PAUSE", &gate)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        env.wait_for("deleted routing before removal", || {
+            gate.with_extension("waiting").exists()
+        });
+        change(&leaf, "late.txt", "late work\n");
+        assert!(git(&leaf, &["status", "--porcelain"]).is_empty());
+        fs::write(&gate, b"").unwrap();
+        let deleted = deleting.wait_with_output().unwrap();
+        assert!(!deleted.status.success(), "{}", both(&deleted));
+        assert!(
+            both(&deleted).contains(leaf.to_str().unwrap()),
+            "{}",
+            both(&deleted)
+        );
+        assert_eq!(
+            fs::read_to_string(leaf.join("late.txt")).unwrap(),
+            "late work\n"
+        );
+        assert!(!env.brg(&["start", target]).status.success());
+
+        let cleaned = env.ok(&["cleanup", &inst]);
+        assert!(
+            stdout(&cleaned).contains(leaf.to_str().unwrap()),
+            "{}",
+            both(&cleaned)
+        );
+        assert_eq!(
+            fs::read_to_string(leaf.join("late.txt")).unwrap(),
+            "late work\n"
+        );
+    }
+    env.ok(&["stop", &inst]);
+}
+
+#[test]
+fn deleting_the_owning_team_gives_manual_recovery_for_a_kept_worktree() {
+    use std::process::Stdio;
+
+    let env = worktrees_env();
+    let repo = "work/team repo";
+    fs::rename(env.path("work/a"), env.path(repo)).unwrap();
+    let inst = env.create("oncall", repo);
+    let late = helper(&env, &inst);
+    let clean = helper(&env, &inst);
+    let kept = env.worktree(&format!("{inst}/{late}"));
+    let removed = env.worktree(&format!("{inst}/{clean}"));
+    let admin = git(&kept, &["rev-parse", "--absolute-git-dir"]);
+    env.ok(&["stop", &inst]);
+
+    let gate = env.path("remove");
+    let deleting = env
+        .cmd(&["delete", &inst])
+        .env("BORGCHART_TEST_DELETE_REMOVE_PAUSE", &gate)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    env.wait_for("team unregistration", || {
+        gate.with_extension("waiting").exists()
+    });
+    change(&kept, "late.txt", "late work\n");
+    fs::write(&gate, b"").unwrap();
+    let out = deleting.wait_with_output().unwrap();
+    assert!(!out.status.success());
+    let text = both(&out);
+    assert!(text.contains(&format!("deleted {inst}")), "{text}");
+    let options = "-c core.fsmonitor=false -c core.hooksPath=/dev/null";
+    for args in [
+        "status --short",
+        "log -g HEAD",
+        "for-each-ref refs/worktree/",
+    ] {
+        assert!(
+            text.contains(&format!(
+                "git {options} --git-dir='{}' --work-tree={} {args}",
+                admin.trim(),
+                kept.display()
+            )),
+            "{text}"
+        );
+    }
+    assert!(
+        text.contains(&format!(
+            "git -C '{}' {options} worktree remove {}",
+            env.path(repo).display(),
+            kept.display()
+        )),
+        "{text}"
+    );
+    assert!(!removed.exists(), "{text}");
+    assert!(!env.path(&format!("state/{inst}")).exists());
+    env.ok(&["cleanup"]);
+    assert_eq!(
+        fs::read_to_string(kept.join("late.txt")).unwrap(),
+        "late work\n"
+    );
 }
 
 fn rewritten_work_is_removed(scenario: &str) {

@@ -71,6 +71,50 @@ fn registered(env: &Env) -> Vec<String> {
 }
 
 #[test]
+fn a_send_that_passed_preflight_cannot_publish_to_a_forgotten_tree() {
+    use std::process::Stdio;
+
+    let env = Env::new();
+    let root = env.create("oncall", "work/a");
+    let lead = env.member(&root, "lead");
+    let recipient = format!("{root}/{lead}");
+    let publish_gate = env.path("publish");
+    let publishing = env
+        .cmd(&["msg", "send", &recipient, "Late message"])
+        .env("BORGCHART_TEST_PUBLISH_PAUSE", &publish_gate)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    env.wait_for("send preflight", || {
+        publish_gate.with_extension("waiting").exists()
+    });
+    let remove_gate = env.path("remove");
+    let destroying = env
+        .cmd(&["destroy", &root])
+        .env("BORGCHART_TEST_DELETE_REMOVE_PAUSE", &remove_gate)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    env.wait_for("unregistration", || {
+        remove_gate.with_extension("waiting").exists()
+    });
+    assert!(!registered(&env).contains(&root));
+    assert!(
+        env.path(&format!("state/{root}/messages/store.json"))
+            .is_file()
+    );
+    fs::write(&publish_gate, b"").unwrap();
+    let sent = publishing.wait_with_output().unwrap();
+    fs::write(&remove_gate, b"").unwrap();
+    let destroyed = destroying.wait_with_output().unwrap();
+    assert!(!sent.status.success(), "{}", both(&sent));
+    assert!(destroyed.status.success(), "{}", both(&destroyed));
+    assert!(!env.path(&format!("state/{root}")).exists());
+}
+
+#[test]
 fn destroy_stops_and_forgets_a_tree_so_create_starts_it_fresh() {
     let env = tree_env();
     let root = env.create("oncall", "work/a");

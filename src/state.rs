@@ -410,6 +410,10 @@ impl BlockSnapshot {
 /// Open (creating if needed) a member's send-lock file without following
 /// symlinks or truncating, and check it is a regular file.
 pub fn open_lock(path: &Path) -> std::io::Result<fs::File> {
+    open_lock_file(path, true)
+}
+
+pub(crate) fn open_lock_file(path: &Path, create_parent: bool) -> std::io::Result<fs::File> {
     let nofollow = rustix::fs::OFlags::NOFOLLOW.bits() as i32;
     let file = match fs::OpenOptions::new()
         .read(true)
@@ -418,7 +422,7 @@ pub fn open_lock(path: &Path) -> std::io::Result<fs::File> {
     {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            if let Some(parent) = path.parent() {
+            if create_parent && let Some(parent) = path.parent() {
                 ensure_dir(parent)?;
             }
             fs::OpenOptions::new()
