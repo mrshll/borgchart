@@ -406,6 +406,72 @@ fn delete_keeps_work_when_its_remote_proof_disappears_before_removal() {
 }
 
 #[test]
+fn delete_reports_and_keeps_a_commit_made_during_remote_proof_refresh() {
+    use std::process::Stdio;
+
+    let env = copies_env(2);
+    let inst = env.create("oncall", "work/a");
+    let id = env.copy(&inst);
+    let target = format!("{inst}/{id}");
+    let leaf = env.worktree(&target);
+    env.ok(&["stop", &target]);
+
+    let gate = env.path("remove");
+    let commit = env.path("late-commit");
+    let real_git = common::command("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .unwrap();
+    assert!(real_git.status.success(), "{}", both(&real_git));
+    script(
+        &env.path("bin/git"),
+        r#"#!/bin/sh
+set -e
+# The release file exists only after routing changes and the new ref is in place.
+case "$*" in
+    *" rev-list --stdin")
+        if test -f "$REMOVE_GATE" && test ! -e "$LATE_COMMIT"; then
+            printf 'late work\n' > "$WORKTREE/draft.txt"
+            "$REAL_GIT" -C "$WORKTREE" add draft.txt
+            "$REAL_GIT" -C "$WORKTREE" -c user.name=Test -c user.email=test@example.com commit -qm draft
+            "$REAL_GIT" -C "$WORKTREE" rev-parse HEAD > "$LATE_COMMIT"
+        fi
+        ;;
+esac
+exec "$REAL_GIT" "$@"
+"#,
+    );
+    let deleting = env
+        .cmd(&["delete", &target])
+        .env("BORGCHART_TEST_DELETE_REMOVE_PAUSE", &gate)
+        .env("REMOVE_GATE", &gate)
+        .env("LATE_COMMIT", &commit)
+        .env("WORKTREE", &leaf)
+        .env("REAL_GIT", String::from_utf8_lossy(&real_git.stdout).trim())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    env.wait_for("deleted routing before removal", || {
+        gate.with_extension("waiting").exists()
+    });
+    git(
+        &env.path("work/a"),
+        &["update-ref", "refs/remotes/origin/side", "HEAD"],
+    );
+    fs::write(&gate, b"").unwrap();
+    let out = deleting.wait_with_output().unwrap();
+    let diagnostic = both(&out);
+    let commit = fs::read_to_string(commit).expect(&diagnostic);
+    assert!(!env.copies(&inst).contains(&id), "{diagnostic}");
+    env.ok(&["stop", &inst]);
+    assert!(!out.status.success(), "{diagnostic}");
+    assert!(diagnostic.contains(leaf.to_str().unwrap()), "{diagnostic}");
+    assert_eq!(git(&leaf, &["rev-parse", "HEAD"]), commit);
+    assert_eq!(git(&leaf, &["show", "HEAD:draft.txt"]), "late work\n");
+}
+
+#[test]
 fn delete_preserves_work_added_after_git_sampled_the_history() {
     use std::process::Stdio;
 

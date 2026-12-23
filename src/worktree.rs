@@ -368,7 +368,7 @@ impl Checked {
             unaccounted(&git, &self.dir, &inputs)?.map_or(Ok(()), Err)?;
             // Resample after refreshing, which may take time.
             if self.sample()? != inputs {
-                return Err("its Git history changed while refreshing the proof".into());
+                return Err("history or remote-tracking refs changed mid-refresh".into());
             }
             self.inputs = inputs;
         }
