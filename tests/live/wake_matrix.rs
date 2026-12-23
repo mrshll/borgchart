@@ -1241,7 +1241,7 @@ impl Run {
             if state == rules::State::Idle
                 && receipt.is_none_or(|receipt| {
                     text.lines()
-                        .any(|line| line.trim().trim_start_matches('●').trim() == receipt)
+                        .any(|line| line.strip_prefix("● ") == Some(receipt))
                 })
                 && composer::view(&snap.screen, Some(snap.geometry)).is_ok_and(|v| {
                     !v.busy && v.cursor == Some((0, 0)) && (v.dim_placeholder || v.lines == [""])
@@ -1385,25 +1385,35 @@ impl Run {
                 continue;
             }
             let space = format!("{editor}: one space with the cursor at the start");
-            match self.space_draft(&rules, editor, vim) {
-                Some(_) if vim => self.record(&space, "captured", "captured".into()),
-                Some(_) => {
-                    let receipt = format!("SPACE_{}", super::world::nonce());
-                    let out = self.send(&format!("Reply with only {receipt}. Use no tools."));
-                    let replied = out["delivery"] == "typed"
-                        && self.wait_for_idle_reply(&rules, Some(&receipt));
-                    self.record_checked(
-                        &space,
-                        "typed",
-                        show(&out),
-                        &[("received the exact reply", replied)],
-                    );
-                }
-                None => self.record(
-                    &space,
-                    if vim { "captured" } else { "typed" },
-                    "space draft setup failed".into(),
-                ),
+            if self.space_draft(&rules, editor, vim).is_none() {
+                self.record(&space, "typed", "space draft setup failed".into());
+                continue;
+            }
+            let receipt = format!("SPACE_{}", super::world::nonce());
+            let before = self.input_calls();
+            let out = self.send(&format!("Reply with only {receipt}. Use no tools."));
+            let input = self.input_calls();
+            let delta = input.strip_prefix(&before).unwrap();
+            std::fs::write(self.keep.join(format!("{editor}-space-input.txt")), delta).unwrap();
+            let calls: Vec<_> = delta.lines().collect();
+            let sent_once = matches!(calls.as_slice(), [paste, enter]
+                if paste.contains(" paste-buffer ") && enter.ends_with(" Enter"));
+            self.save(&format!("{editor}: immediately after space send"));
+            let replied = out["delivery"] == "typed"
+                && sent_once
+                && self.wait_for_idle_reply(&rules, Some(&receipt));
+            self.save(&format!("{editor}: after space reply"));
+            self.record_checked(
+                &space,
+                "typed",
+                show(&out),
+                &[
+                    ("one paste then one Enter", sent_once),
+                    ("received the exact reply", replied),
+                ],
+            );
+            if !replied {
+                break;
             }
         }
     }

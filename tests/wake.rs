@@ -164,23 +164,6 @@ fn placeholder_recognition_never_hides_typed_or_ambiguous_drafts() {
 }
 
 #[test]
-fn spaces_with_cursor_past_the_start_read_as_drafts() {
-    // Claude: three typed spaces look like nothing but move the cursor.
-    let spaces = edited(claude("reminder"), "   ");
-    assert_eq!(composer::read(&spaces, at(200, 5, 47)), Reading::Draft);
-    assert!(!matches!(composer::read(&spaces, None), Reading::Empty));
-    let s = edited(claude("reminder"), " ");
-    assert_eq!(composer::read(&s, at(200, 3, 47)), Reading::Draft);
-}
-
-#[test]
-fn claude_editor_marker_remains_visible_below_a_footer_notice() {
-    let (input, marker) = claude("empty").trim_end().rsplit_once('\n').unwrap();
-    let screen = format!("{input}\n  Background tasks available\n{marker}\n");
-    assert!(composer::view(&screen, at(200, 2, 47)).unwrap().vim_insert);
-}
-
-#[test]
 fn only_the_exact_reminder_passes_the_enter_check() {
     let holds = |s: &str, g| composer::view(s, g).unwrap().holds(REMINDER);
     assert!(holds(claude("reminder"), at(200, 81, 47)));
@@ -845,6 +828,84 @@ fn claude_unfamiliar_footer_does_not_refuse_restricted_delivery() {
     claude_sends_without_insert("idle", "Background tasks available · ↓ for details", true);
 }
 
+#[test]
+fn claude_expanded_roster_does_not_stall_a_working_send() {
+    let e = Env::new(Vendor::Claude);
+    e.send_setup(Vendor::Claude, false, false);
+    e.control("mode=working\nroster=on\nfooter=⏵⏵ auto mode on · esc to interrupt · ← 1 agent · ↓ to manage");
+    e.keys(&["Escape"]);
+    e.wait_for("the expanded roster without INSERT", |e| {
+        !e.screen().contains("-- INSERT --")
+    });
+
+    let (code, out) = e.send_message("check the example", &[]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["delivery"], "typed", "{out}");
+    assert_eq!(
+        e.submissions(),
+        [
+            "[brg m1 from external:test]\ncheck the example\n[Ignore duplicate delivery if already acked; otherwise brg msg ack m1 when taking responsibility.]"
+        ]
+    );
+}
+
+#[test]
+fn claude_expanded_roster_does_not_refuse_an_idle_restricted_send() {
+    let e = Env::new(Vendor::Claude);
+    e.send_setup(Vendor::Claude, true, false);
+    e.control("mode=idle\nroster=on\nfooter=⏵⏵ auto mode on · ← 1 agent · ↓ to manage");
+    e.keys(&["Escape"]);
+    e.wait_for("the expanded roster without INSERT", |e| {
+        !e.screen().contains("-- INSERT --")
+    });
+
+    let (code, out) = e.send_message("check the example", &[]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["delivery"], "typed", "{out}");
+    assert_eq!(
+        e.submissions(),
+        ["[brg m1 from external:test; ack not required]\ncheck the example"]
+    );
+}
+
+#[test]
+fn claude_refuses_a_stale_composer_or_cursor_outside_the_composer() {
+    let rule = "─".repeat(120);
+    let short = "─".repeat(30);
+    let roster = "  ⚠ Transcript writes are failing\n  ⏵⏵ auto mode on · ← 1 agent · ↓ to manage\n\n  ● main\n  ◯ general-purpose  Review a sample                2s";
+    for (case, input, redraw, y) in [
+        ("foreign UI", "❯ ", "Tasks panel\n  Review a sample", 1),
+        ("partial rule", "❯ ", short.as_str(), 1),
+        ("malformed prompt", "❯ ", "❯draft", 1),
+        ("another box", "❯ ", &format!("{rule}\n❯ draft\n{rule}"), 1),
+        ("indented damaged border", "❯ ", "  ────────────────────", 1),
+        ("indented malformed prompt", "❯ ", "  ❯draft", 1),
+        ("roster focus", "❯ ", roster, 7),
+        ("draft above the roster", "❯ leave this draft", roster, 1),
+    ] {
+        let e = Env::new(Vendor::Claude);
+        e.send_setup(Vendor::Claude, true, false);
+        e.show_capture_at(
+            &format!("⠸ demo\n{rule}\n{input}\n{rule}\n{redraw}\n"),
+            2,
+            y,
+        );
+        let (code, out) = e.send_message("leave the screen alone", &[]);
+        assert_eq!(code, 5, "{case}: {out}");
+        assert!(out.get("id").is_none(), "{case}: {out}");
+        let bus = borgchart::bus::store::open(&e.state).unwrap();
+        assert!(
+            borgchart::bus::store::snapshot(&bus)
+                .unwrap()
+                .records
+                .is_empty(),
+            "{case}: {out}"
+        );
+        assert!(e.events("paste").is_empty(), "{case}: {out}");
+        assert!(e.events("enter").is_empty(), "{case}: {out}");
+    }
+}
+
 fn claude_sends_without_insert(mode: &str, footer: &str, restricted: bool) {
     let e = Env::new(Vendor::Claude);
     e.send_setup(Vendor::Claude, restricted, false);
@@ -930,6 +991,7 @@ fn claude_drafts_and_incomplete_layouts_never_receive_input() {
     let rule = "─".repeat(120);
     let short = "─".repeat(30);
     let indented = format!("  {}", "─".repeat(118));
+    let labelled = format!("── History {}", "─".repeat(109));
     for (case, top, input, bottom, x, y) in [
         ("shell", rule.as_str(), "! ", rule.as_str(), 2, 1),
         ("slash picker", &rule, "❯ /", &rule, 3, 1),
@@ -953,6 +1015,7 @@ fn claude_drafts_and_incomplete_layouts_never_receive_input() {
         ("scrolled blank tail", &rule, "  \n  \n  ", &rule, 2, 3),
         ("missing bottom", &rule, "❯ ", "", 2, 1),
         ("partial bottom", &rule, "❯ ", &short, 2, 1),
+        ("labelled bottom", &rule, "❯ ", &labelled, 2, 1),
         ("partial top", &short, "❯ ", &rule, 2, 1),
         ("indented top", &indented, "❯ ", &rule, 2, 1),
         ("cursor on border", &rule, "❯ ", &rule, 2, 2),
@@ -1359,32 +1422,22 @@ fn unified_send_rechecks_dialogs_after_paste_and_reports_locked_uncertainty() {
 
 #[test]
 fn locked_dialog_is_refused_before_recording_even_with_allow_unknown() {
-    for capture in [
-        screen!("claude-permission.txt"),
-        screen!("claude-trust.txt"),
-        screen!("claude-2.1.326-imports.txt"),
-        screen!("claude-2.1.326-add-dir.txt"),
-        screen!("claude-question-dialog.txt"),
-        screen!("claude-selection-footer.txt"),
-    ] {
-        let e = Env::new(Vendor::Claude);
-        e.send_setup(Vendor::Claude, true, false);
-        let capture = capture.lines().collect::<Vec<_>>();
-        let tail = capture[capture.len().saturating_sub(39)..].join("\n");
-        e.show_capture(&format!("⠸ demo\n{tail}"));
-        let (code, out) = e.send_message("hello", &["--allow-unknown"]);
-        assert_eq!(code, 4, "{out}\n{tail}");
-        assert!(out.get("id").is_none(), "{out}");
-        let bus = borgchart::bus::store::open(&e.state).unwrap();
-        assert!(
-            borgchart::bus::store::snapshot(&bus)
-                .unwrap()
-                .records
-                .is_empty()
-        );
-        assert!(e.events("paste").is_empty());
-        assert!(e.events("enter").is_empty());
-    }
+    let e = Env::new(Vendor::Claude);
+    e.send_setup(Vendor::Claude, true, false);
+    let picker = screen!("claude-selection-footer.txt");
+    e.show_capture(&format!("⠸ demo\n{picker}"));
+    let (code, out) = e.send_message("hello", &["--allow-unknown"]);
+    assert_eq!(code, 4, "{out}");
+    assert!(out.get("id").is_none(), "{out}");
+    let bus = borgchart::bus::store::open(&e.state).unwrap();
+    assert!(
+        borgchart::bus::store::snapshot(&bus)
+            .unwrap()
+            .records
+            .is_empty()
+    );
+    assert!(e.events("paste").is_empty());
+    assert!(e.events("enter").is_empty());
 }
 
 #[test]

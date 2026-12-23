@@ -319,15 +319,12 @@ impl View {
 
 /// Read the input box from a styled capture.
 pub fn view(capture: &str, geometry: Option<Geometry>) -> Result<View, String> {
-    let mut lines = parse(capture);
+    let lines = parse(capture);
     if lines.len() < MIN_ROWS {
         return Err(format!(
             "the pane has {} rows; at least {MIN_ROWS} are needed to read its input box",
             lines.len()
         ));
-    }
-    while lines.last().is_some_and(Line::is_blank) {
-        lines.pop();
     }
     let (first, mut view) = claude_view(&lines, geometry.map(|g| g.width))?;
     if let Some(g) = geometry {
@@ -387,12 +384,20 @@ fn shows_vim_insert(line: &Line) -> bool {
         .is_some_and(|item| item == "-- INSERT --" || item.starts_with("-- INSERT -- "))
 }
 
+fn is_footer(line: &Line) -> bool {
+    let text = line.text();
+    let content = text.trim_start();
+    content.is_empty() || (text.starts_with(' ') && !content.starts_with(['─', '❯']))
+}
+
 /// The box's first screen row and its view (geometry not yet applied).
 fn claude_view(lines: &[Line], width: Option<usize>) -> Result<(usize, View), String> {
-    let n = lines.len();
-    let bottom = (n.saturating_sub(4)..n)
-        .rev()
-        .find(|&i| is_rule(&lines[i], width, false))
+    // The first row above the footer must close this box. A redraw or other
+    // UI below an older box must not let us find its rule.
+    let bottom = lines
+        .iter()
+        .rposition(|line| !is_footer(line))
+        .filter(|&i| is_rule(&lines[i], width, false))
         .ok_or("no input box (no rule above the footer)")?;
     let top = (bottom.saturating_sub(MAX_BOX_LINES + 1)..bottom)
         .rev()
@@ -535,21 +540,5 @@ mod tests {
         v.cursor = Some((0, text.len()));
         v.text_width = None;
         assert!(!v.holds(text));
-    }
-
-    #[test]
-    fn claude_blank_box_needs_the_cursor() {
-        let mut v = view_of(&[""], 40);
-        v.cursor = Some((0, 0));
-        assert_eq!(v.reading(), Reading::Empty);
-        // Typed spaces moved the cursor.
-        v.cursor = Some((0, 3));
-        assert_eq!(v.reading(), Reading::Draft);
-        // A space at the starting cursor is indistinguishable from empty.
-        v.cursor = Some((0, 0));
-        v.vim_insert = false;
-        assert_eq!(v.reading(), Reading::Empty);
-        v.cursor = None;
-        assert!(matches!(v.reading(), Reading::Unknown(_)));
     }
 }

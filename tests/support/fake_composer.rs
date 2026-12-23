@@ -13,6 +13,7 @@
 //! `after_enter=garbage` (an unreadable screen after Enter).
 //! `fold=on` folds Claude pastes over 3 lines or 800 characters.
 //! `footer=<text>` sets the Claude status line.
+//! `roster=on` adds Claude's expanded background-agent roster.
 //! `mode=capture` draws the `capture` file, with its pane title on the first line.
 //! `cursor=x,y` positions the cursor on a captured screen.
 
@@ -44,6 +45,7 @@ struct Fake {
     insert: bool,
     pasted: bool,
     footer: Option<String>,
+    roster: bool,
     capture_cursor: (usize, usize),
     buffer: String,
     enter_submits: bool,
@@ -114,6 +116,7 @@ impl Fake {
                 "after_enter" => self.after_enter = v.to_string(),
                 "fold" => self.fold = v == "on",
                 "footer" => self.footer = Some(v.to_string()),
+                "roster" => self.roster = v == "on",
                 "cursor" => {
                     let (x, y) = v.split_once(',').unwrap();
                     self.capture_cursor = (y.parse().unwrap(), x.parse().unwrap());
@@ -212,6 +215,9 @@ impl Fake {
                     });
                 }
                 lines.push(rule);
+                if self.roster {
+                    lines.push("  ⚠ Transcript writes are failing".into());
+                }
                 if self.buffer.starts_with("[Pasted text #") {
                     lines.push("  paste again to expand".into());
                 }
@@ -221,6 +227,16 @@ impl Fake {
                 }
                 footer.push_str(self.footer.as_deref().unwrap_or("⏵⏵ auto mode on"));
                 lines.push(footer);
+                if self.roster {
+                    lines.extend(
+                        [
+                            "",
+                            "  ● main",
+                            "  ◯ general-purpose  Review a sample                 2s",
+                        ]
+                        .map(String::from),
+                    );
+                }
             }
             (Vendor::Codex, mode) => {
                 title = if mode == Mode::Working {
@@ -335,6 +351,7 @@ fn main() {
         insert: true,
         pasted: false,
         footer: None,
+        roster: false,
         capture_cursor: (0, 0),
         buffer: String::new(),
         enter_submits: true,
