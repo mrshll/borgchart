@@ -12,8 +12,10 @@
 //! `on_paste=none|dialog|append:<text>` (a person typing during the paste),
 //! `after_enter=garbage` (an unreadable screen after Enter).
 //! `fold=on` folds Claude pastes over 3 lines or 800 characters.
-//! `shortcut=on|agents` shows Claude's auto or manual shortcut while empty.
+//! `footer=<text>` sets the Claude status line.
+//! `roster=on` adds Claude's expanded background-agent roster.
 //! `mode=capture` draws the `capture` file, with its pane title on the first line.
+//! `cursor=x,y` positions the cursor on a captured screen.
 
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -42,7 +44,9 @@ struct Fake {
     mode: Mode,
     insert: bool,
     pasted: bool,
-    shortcut: String,
+    footer: Option<String>,
+    roster: bool,
+    capture_cursor: (usize, usize),
     buffer: String,
     enter_submits: bool,
     on_paste: String,
@@ -111,7 +115,12 @@ impl Fake {
                 "on_paste" => self.on_paste = v.to_string(),
                 "after_enter" => self.after_enter = v.to_string(),
                 "fold" => self.fold = v == "on",
-                "shortcut" => self.shortcut = v.to_string(),
+                "footer" => self.footer = Some(v.to_string()),
+                "roster" => self.roster = v == "on",
+                "cursor" => {
+                    let (x, y) = v.split_once(',').unwrap();
+                    self.capture_cursor = (y.parse().unwrap(), x.parse().unwrap());
+                }
                 _ => {}
             }
         }
@@ -152,6 +161,7 @@ impl Fake {
                 let (pane_title, screen) = capture.split_once('\n').unwrap();
                 title = pane_title;
                 lines = screen.lines().map(String::from).collect();
+                cursor = self.capture_cursor;
             }
             (_, Mode::Garbage) => {
                 title = "fake";
@@ -205,6 +215,9 @@ impl Fake {
                     });
                 }
                 lines.push(rule);
+                if self.roster {
+                    lines.push("  ⚠ Transcript writes are failing".into());
+                }
                 if self.buffer.starts_with("[Pasted text #") {
                     lines.push("  paste again to expand".into());
                 }
@@ -212,19 +225,18 @@ impl Fake {
                 if self.insert {
                     footer.push_str("\x1b[38;5;246m-- INSERT --\x1b[39m ");
                 }
-                if self.shortcut == "agents" {
-                    footer.push_str("\x1b[38;5;248m⏸ manual mode on");
-                    if self.buffer.is_empty() {
-                        footer.push_str("\x1b[39m \x1b[38;5;248m· ? for shortcuts · ← for agents");
-                    }
-                    footer.push_str("\x1b[39m");
-                } else {
-                    footer.push_str("⏵⏵ auto mode on (shift+tab to cycle)");
-                    if self.shortcut == "on" && self.buffer.is_empty() {
-                        footer.push_str(" · \x1b[38;5;246m← 1 agent\x1b[39m");
-                    }
-                }
+                footer.push_str(self.footer.as_deref().unwrap_or("⏵⏵ auto mode on"));
                 lines.push(footer);
+                if self.roster {
+                    lines.extend(
+                        [
+                            "",
+                            "  ● main",
+                            "  ◯ general-purpose  Review a sample                 2s",
+                        ]
+                        .map(String::from),
+                    );
+                }
             }
             (Vendor::Codex, mode) => {
                 title = if mode == Mode::Working {
@@ -338,7 +350,9 @@ fn main() {
         mode: Mode::Idle,
         insert: true,
         pasted: false,
-        shortcut: String::new(),
+        footer: None,
+        roster: false,
+        capture_cursor: (0, 0),
         buffer: String::new(),
         enter_submits: true,
         on_paste: String::new(),

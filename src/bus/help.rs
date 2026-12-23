@@ -160,6 +160,8 @@ Claude typing uses at most 3 envelope lines and 800 bytes, plus a screen-row
 budget. Larger ordinary Claude messages get a one-line pointer to `msg read ID`;
 restricted Claude messages outside that budget refuse before committing. Drafts,
 dialogs, copy mode and unverified pasted text never get Enter or clearing.
+A complete Claude box with one blank line and the cursor at the first input
+cell is treated as empty, including if the line holds only spaces.
 
 Outcomes: committed (0); usage (2); unaddressable/restricted not running
 (3); restricted Claude dialog/copy mode (4); validation, fence, storage or

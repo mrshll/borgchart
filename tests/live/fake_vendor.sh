@@ -102,6 +102,11 @@ draw() { # draw <mode>: idle | working | trust | codex-trust | approval
       return ;;
   esac
   if [ "$vendor" = claude ]; then
+    local columns border
+    # A caller may still need $! to wait for its background command.
+    read -r _ columns <<<"$(stty size </dev/tty)"
+    printf -v border '%*s' "$columns" ''
+    border=${border// /─}
     case $1 in
       working) printf '\033]0;\342\227\220 fake\007' ;;
       *) printf '\033]0;\342\234\263 fake\007' ;;
@@ -109,8 +114,8 @@ draw() { # draw <mode>: idle | working | trust | codex-trust | approval
     printf "${colour}▝▜██████▀\033[0m  Fake Claude\r\n"
     printf '%s' "$lines" | while IFS= read -r l; do printf '%s\r\n' "$l"; done
     case $1 in
-      idle) printf '%s\r\n❯ %s\r\n%s\r\n  -- INSERT -- ⏵⏵ accept edits on\r\n' "$rule" "${buffer//$'\n'/$'\n  '}" "$rule" ;;
-      working) printf '✻ Working… (1s)\r\n%s\r\n❯ \r\n%s\r\n  esc to interrupt\r\n' "$rule" "$rule" ;;
+      idle) printf '%s\r\n❯ %s\r\n%s\r\n  -- INSERT -- ⏵⏵ accept edits on\r\n' "$border" "${buffer//$'\n'/$'\n  '}" "$border" ;;
+      working) printf '✻ Working… (1s)\r\n%s\r\n❯ \r\n%s\r\n  esc to interrupt\r\n' "$border" "$border" ;;
       approval)
         printf ' Bash command\r\n This command requires approval\r\n Do you want to proceed?\r\n'
         printf ' ❯ 1. Yes\r\n   2. No\r\n Esc to cancel · Tab to amend\r\n' ;;

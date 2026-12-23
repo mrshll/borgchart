@@ -469,7 +469,7 @@ fn pane_state(rules: &rules::RuleSet, snap: &Snapshot) -> rules::State {
 #[test]
 fn working_sample_keeps_a_short_turn_before_the_reply() {
     let rules = rules::load(Vendor::Claude).unwrap();
-    let working = include_str!("../fixtures/screens/claude-composer-working.ansi");
+    let working = include_str!("../fixtures/screens/claude-working-reduced-motion-80.txt");
     let idle = include_str!("../fixtures/screens/claude-idle-reduced-motion-80.txt");
     let samples = [idle, working, idle].into_iter().map(turn_snapshot);
     let (observed, _) = working_sample(&rules, samples).expect("the short turn was visible");
@@ -488,7 +488,7 @@ fn working_sample_rejects_a_reply_without_an_observed_turn() {
 #[test]
 fn working_sample_stops_at_a_dialog_or_copy_mode_before_a_turn() {
     let rules = rules::load(Vendor::Claude).unwrap();
-    let working = include_str!("../fixtures/screens/claude-composer-working.ansi");
+    let working = include_str!("../fixtures/screens/claude-working-reduced-motion-80.txt");
     let blocked = turn_snapshot(include_str!("../fixtures/screens/claude-permission.txt"));
     let mut copy_mode = turn_snapshot(working);
     copy_mode.in_mode = true;
@@ -1241,7 +1241,7 @@ impl Run {
             if state == rules::State::Idle
                 && receipt.is_none_or(|receipt| {
                     text.lines()
-                        .any(|line| line.trim().trim_start_matches('●').trim() == receipt)
+                        .any(|line| line.strip_prefix("● ") == Some(receipt))
                 })
                 && composer::view(&snap.screen, Some(snap.geometry)).is_ok_and(|v| {
                     !v.busy && v.cursor == Some((0, 0)) && (v.dim_placeholder || v.lines == [""])
@@ -1371,35 +1371,47 @@ impl Run {
                 continue;
             }
             let receipt = format!("RECEIVED_{}", super::world::nonce());
-            let input = self.input_calls();
             let out = self.send(&format!("Reply with only {receipt}. Use no tools."));
             let delivered = out["delivery"] == "typed";
             let replied = delivered && self.wait_for_idle_reply(&rules, Some(&receipt));
             self.save(&format!("{editor}: after send"));
-            let setup = (replied || (out["delivery"] == "stored" && self.input_calls() == input))
-                .then(|| self.space_draft(&rules, editor, vim));
             self.record_checked(
                 &case,
                 "typed",
                 show(&out),
                 &[("received the exact reply", replied)],
             );
-            let space = format!("{editor}: one space with the cursor at the start");
-            match setup {
-                None => {}
-                Some(Some(_)) if vim => self.record(&space, "captured", "captured".into()),
-                Some(Some(snap))
-                    if composer::read(&snap.screen, Some(snap.geometry)) != Reading::Empty =>
-                {
-                    self.verify_deferred(&space, "stored", snap);
-                }
-                Some(Some(_)) => self.record(&space, "stored", "space draft read as empty".into()),
-                Some(None) => self.record(
-                    &space,
-                    if vim { "captured" } else { "stored" },
-                    "space draft setup failed".into(),
-                ),
+            if !replied {
+                continue;
             }
+            let space = format!("{editor}: one space with the cursor at the start");
+            if self.space_draft(&rules, editor, vim).is_none() {
+                self.record(&space, "typed", "space draft setup failed".into());
+                continue;
+            }
+            let receipt = format!("SPACE_{}", super::world::nonce());
+            let before = self.input_calls();
+            let out = self.send(&format!("Reply with only {receipt}. Use no tools."));
+            let input = self.input_calls();
+            let delta = input.strip_prefix(&before).unwrap();
+            std::fs::write(self.keep.join(format!("{editor}-space-input.txt")), delta).unwrap();
+            let calls: Vec<_> = delta.lines().collect();
+            let sent_once = matches!(calls.as_slice(), [paste, enter]
+                if paste.contains(" paste-buffer ") && enter.ends_with(" Enter"));
+            self.save(&format!("{editor}: immediately after space send"));
+            let replied = out["delivery"] == "typed"
+                && sent_once
+                && self.wait_for_idle_reply(&rules, Some(&receipt));
+            self.save(&format!("{editor}: after space reply"));
+            self.record_checked(
+                &space,
+                "typed",
+                show(&out),
+                &[
+                    ("one paste then one Enter", sent_once),
+                    ("received the exact reply", replied),
+                ],
+            );
         }
     }
 }
@@ -1488,14 +1500,10 @@ pub fn qualify(vendor: Vendor, version: Option<String>, submit: bool) -> (Vec<[S
         show_reading(&run.reading()),
     );
 
-    // Whitespace-only drafts: never read as empty.
+    // Whitespace-only drafts with the cursor past the first input cell.
     run.start(200, 50);
     run.keys(&["-l", "   "]);
     run.draft_or_uncertain("spaces-only draft (insert)");
-    run.start(200, 50);
-    run.keys(&["-l", " "]);
-    run.keys(&["Escape"]);
-    run.draft_or_uncertain("one space, then vim normal mode");
 
     // The Enter check, with the reminder pasted by hand and never submitted.
     run.start(200, 50);

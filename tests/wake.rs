@@ -164,167 +164,6 @@ fn placeholder_recognition_never_hides_typed_or_ambiguous_drafts() {
 }
 
 #[test]
-fn whitespace_only_drafts_are_never_empty() {
-    // Claude: three typed spaces look like nothing but move the cursor.
-    let spaces = edited(claude("reminder"), "   ");
-    assert_eq!(composer::read(&spaces, at(200, 5, 47)), Reading::Draft);
-    assert!(!matches!(composer::read(&spaces, None), Reading::Empty));
-    let s = edited(claude("reminder"), " ");
-    assert_eq!(composer::read(&s, at(200, 3, 47)), Reading::Draft);
-}
-
-#[test]
-fn claude_plain_footer_shortcuts_only_prove_an_empty_box_at_the_start_cursor() {
-    let capture = claude("empty-normal");
-    let (box_screen, _) = capture.trim_end().rsplit_once('\n').unwrap();
-    for footer in [
-        "  ⏸ manual mode on · ? for shortcuts · ← 1 agent",
-        "  ⏸ manual mode on · ? for shortcuts",
-        "  ⏸ manual mode on · ← 1 agent",
-    ] {
-        let screen = format!("{box_screen}\n\x1b[38;5;248m{footer}\x1b[39m\n");
-        assert_eq!(composer::read(&screen, at(200, 2, 47)), Reading::Empty);
-        assert_eq!(composer::read(&screen, at(200, 3, 47)), Reading::Draft);
-        for geometry in [None, at(200, 1, 47), at(200, 2, 48)] {
-            assert!(matches!(
-                composer::read(&screen, geometry),
-                Reading::Unknown(_)
-            ));
-        }
-        for prompt in ["❯\u{a0}draft", "❯\u{a0}\n  "] {
-            let draft = screen.replace("❯\u{a0}", prompt);
-            assert_eq!(composer::read(&draft, at(200, 2, 47)), Reading::Draft);
-        }
-    }
-}
-
-#[test]
-fn claude_manual_agents_footer_distinguishes_empty_from_a_space_at_the_start() {
-    let (box_screen, _) = claude("empty-normal").trim_end().rsplit_once('\n').unwrap();
-    let at_start = at(200, 2, 47);
-    for (mode, hints) in [
-        (
-            "\x1b[38;5;248m⏸ manual mode on",
-            " · ? for shortcuts · ← for agents",
-        ),
-        (
-            "\x1b[38;5;248m⏸ manual mode on",
-            "\x1b[39m \x1b[38;5;248m· ? for shortcuts · ← for agents",
-        ),
-        (
-            "\x1b[38;5;246m⏸ manual mode on",
-            " · ? for shortcuts · ← for agents",
-        ),
-    ] {
-        let capture = format!("{box_screen}\n\x1b[39m  {mode}{hints}\x1b[39m\n");
-        assert_eq!(composer::read(&capture, at_start), Reading::Empty);
-        let space = format!("{box_screen}\n\x1b[39m  {mode}\x1b[39m\n");
-        assert_ne!(composer::read(&space, at_start), Reading::Empty);
-    }
-}
-
-#[test]
-fn claude_insert_mode_below_a_footer_notice_proves_the_box_is_empty() {
-    let notice = screen!("claude-idle.txt")
-        .lines()
-        .find(|line| line.starts_with("  ⚠ Transcript saving is off"))
-        .unwrap();
-    let (box_screen, insert_footer) = claude("empty").trim_end().rsplit_once('\n').unwrap();
-    let screen = format!("{box_screen}\n{notice}\n{insert_footer}\n");
-    assert_eq!(composer::read(&screen, at(200, 2, 47)), Reading::Empty);
-}
-
-#[test]
-fn claude_quote_status_line_or_malformed_shortcut_cannot_prove_emptiness() {
-    let capture = claude("empty-normal");
-    let (box_screen, _) = capture.trim_end().rsplit_once('\n').unwrap();
-    for footer in [
-        "",
-        "  ⏵⏵ auto mode on (shift+tab to cycle)",
-        "  ⏵⏵ auto mode on (shift+tab to cycle) · \x1b[38;5;246m← 1 agents",
-        "  ⏵⏵ auto mode on (shift+tab to cycle) ·\x1b[38;5;246m← 1 agent",
-        "  λ status · \x1b[38;5;248m← 1 agent",
-        "  › quoted text · \x1b[38;5;248m? for shortcuts",
-        "  ⏸ manual mode on · \x1b[38;5;248m? for shortcuts · unexpected text",
-        "  ⏸ manual mode on · ? for shortcuts · ← 1 agent",
-        "  ⏸ manual mode on · ? for shortcuts · ← for agents",
-        "  ⏸ manual mode on · ? for shortcuts · \x1b[38;5;248m← for agents",
-        "  \x1b[38;5;248m⏸ manual mode on · ← for agents",
-        "  \x1b[38;5;248m⏸ manual mode on · ← for agents · ? for shortcuts",
-        "  \x1b[38;5;248m⏵⏵ auto mode on (shift+tab to cycle) · ← for agents",
-        "  \x1b[38;5;248m⏵⏵ auto mode on (shift+tab to cycle) · ? for shortcuts · ← for agents",
-        "  unrelated status\n\x1b[38;5;248m  ⏸ manual mode on · ? for shortcuts",
-        "  ⏸ manual mode on\n  › quoted text: \"-- INSERT --\"",
-        "\x1b[38;5;248m  ← 1 agent",
-    ] {
-        let screen = format!("{box_screen}\n\x1b[39m{footer}\n");
-        assert!(
-            matches!(composer::read(&screen, at(200, 2, 47)), Reading::Unknown(_)),
-            "{footer:?}"
-        );
-    }
-}
-
-const CLAUDE_PR_BADGE: &str = concat!(
-    "\x1b[38;5;248mPR\x1b[39m ",
-    "\x1b[4m\x1b[38;5;248m\x1b]8;id=example;https://example.com/pull/73\x1b\\",
-    "#73\x1b[0m\x1b[38;5;248m\x1b]8;;\x1b\\",
-);
-
-const CLAUDE_TRANSCRIPT_WARNING: &str = concat!(
-    "  \x1b[38;5;220m⚠ Transcript writes are failing (read-only filesystem — EROFS)",
-    "\x1b[38;5;248m · recent messages may not be saved for resume\x1b[39m\n",
-);
-
-#[test]
-fn claude_agent_shortcut_proves_emptiness_with_a_pr_badge_and_transcript_warning() {
-    let (box_screen, _) = claude("empty-normal").trim_end().rsplit_once('\n').unwrap();
-    for notice in ["", CLAUDE_TRANSCRIPT_WARNING] {
-        let screen = format!(
-            "{box_screen}\n\x1b[39m{notice}  \x1b[38;5;248m⏸ manual mode on · {CLAUDE_PR_BADGE} · ← 1 agent\x1b[39m\n"
-        );
-        assert_eq!(
-            composer::read(&screen, at(200, 2, 47)),
-            Reading::Empty,
-            "{notice:?}"
-        );
-    }
-}
-
-#[test]
-fn claude_pr_badge_cannot_replace_the_styled_shortcut_or_validate_a_foreign_footer() {
-    let (box_screen, _) = claude("empty-normal").trim_end().rsplit_once('\n').unwrap();
-    let mode = format!("  \x1b[38;5;248m⏸ manual mode on · {CLAUDE_PR_BADGE}");
-    let shortcut = " · ← 1 agent\x1b[39m";
-    let unstyled_warning = concat!(
-        "  ⚠ Transcript writes are failing (read-only filesystem — EROFS)",
-        " · recent messages may not be saved for resume\n",
-    );
-    for footer in [
-        format!("{mode}\x1b[39m"),
-        format!("{CLAUDE_TRANSCRIPT_WARNING}{mode}\x1b[39m"),
-        format!("{mode}\x1b[39m{shortcut}"),
-        format!("{mode}\x1b[39m · ← 1 agen\x1b[38;5;248mt\x1b[39m"),
-        format!("{unstyled_warning}{mode}{shortcut}"),
-        format!("{}{}", mode.replace("#73", "#73a"), shortcut),
-        format!("{}{}", mode.replace("#73", "#0"), shortcut),
-        format!("{mode} · {CLAUDE_PR_BADGE}{shortcut}"),
-        format!("  \x1b[38;5;248mStatus from another panel\x1b[39m\n{mode}{shortcut}"),
-        format!("  \x1b[38;5;248m› \"⚠ Transcript writes are failing\"\x1b[39m\n{mode}{shortcut}"),
-        format!(
-            "{}{mode}{shortcut}",
-            CLAUDE_TRANSCRIPT_WARNING.replace("read-only filesystem — EROFS", "unknown error")
-        ),
-    ] {
-        let screen = format!("{box_screen}\n\x1b[39m{footer}\n");
-        assert!(
-            matches!(composer::read(&screen, at(200, 2, 47)), Reading::Unknown(_)),
-            "{footer:?}"
-        );
-    }
-}
-
-#[test]
 fn only_the_exact_reminder_passes_the_enter_check() {
     let holds = |s: &str, g| composer::view(s, g).unwrap().holds(REMINDER);
     assert!(holds(claude("reminder"), at(200, 81, 47)));
@@ -429,9 +268,10 @@ fn changed_reminders_fail_the_enter_check() {
     let v = composer::view(&s, g).unwrap();
     assert_eq!(v.lines.len(), 2, "{:?}", v.lines);
     assert!(!v.holds(REMINDER));
-    // The real wrapped fixture read in a wider pane: that break was typed.
+    // In the same box drawn at 200 columns this break must have been typed.
+    let wide = claude("reminder-wrapped").replace(&"─".repeat(60), &"─".repeat(200));
     assert!(
-        !composer::view(claude("reminder-wrapped"), at(200, 22, 47))
+        !composer::view(&wide, at(200, 22, 47))
             .unwrap()
             .holds(REMINDER)
     );
@@ -600,8 +440,12 @@ impl Env {
     }
 
     fn show_capture(&self, capture: &str) {
+        self.show_capture_at(capture, 0, 0);
+    }
+
+    fn show_capture_at(&self, capture: &str, x: usize, y: usize) {
         fs::write(self.dir.path().join("fake/capture"), capture).unwrap();
-        self.control("mode=capture");
+        self.control(&format!("mode=capture\ncursor={x},{y}"));
     }
 
     fn keys(&self, args: &[&str]) {
@@ -962,113 +806,243 @@ fn claude_queued_placeholder_stays_stored_without_a_blocked_alert_or_paste() {
 }
 
 #[test]
-fn claude_blank_box_without_insert_or_shortcut_stays_stored() {
-    let e = Env::new(Vendor::Claude);
-    e.send_setup(Vendor::Claude, false, false);
-    e.keys(&["Escape"]);
-    e.wait_for("normal mode", |e| !e.screen().contains("-- INSERT --"));
-    let (code, out) = e.send_message("task", &[]);
-    assert_eq!(code, 0, "{out}");
-    assert_eq!(out["delivery"], "stored", "{out}");
-    assert!(e.events("paste").is_empty());
-    assert!(e.events("enter").is_empty());
-    assert_eq!(e.status_row()["delivery"]["outcome"], "stored");
+fn claude_idle_background_shell_footer_does_not_stall_delivery() {
+    claude_sends_without_insert(
+        "idle",
+        "⏵⏵ auto mode on · 1 shell · ← 1 agent · ↓ to manage",
+        false,
+    );
 }
 
 #[test]
-fn claude_empty_shortcut_enables_typed_send_without_insert_marker() {
-    for (on_paste, want) in [("none", "typed"), ("append:changed", "uncertain")] {
-        let e = Env::new(Vendor::Claude);
-        e.send_setup(Vendor::Claude, false, false);
-        e.control(&format!("shortcut=on\non_paste={on_paste}"));
-        e.keys(&["Escape"]);
-        e.wait_for("the empty shortcut without INSERT", |e| {
-            let screen = e.screen();
-            screen.contains("← 1 agent") && !screen.contains("-- INSERT --")
-        });
+fn claude_working_agent_footer_does_not_stall_delivery() {
+    claude_sends_without_insert(
+        "working",
+        "⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt · ← 1 agent",
+        false,
+    );
+}
 
-        let (_, out) = e.send_message("hello", &[]);
-        assert_eq!(out["delivery"], want, "{out}");
-        assert_eq!(e.events("paste").len(), 1);
-        let submitted = e.submissions();
-        if want == "typed" {
-            assert_eq!(submitted.len(), 1);
-            assert!(submitted[0].contains("\nhello\n"), "{submitted:?}");
+#[test]
+fn claude_unfamiliar_footer_does_not_refuse_restricted_delivery() {
+    claude_sends_without_insert("idle", "Background tasks available · ↓ for details", true);
+}
+
+#[test]
+fn claude_expanded_roster_does_not_stall_a_working_send() {
+    let e = Env::new(Vendor::Claude);
+    e.send_setup(Vendor::Claude, false, false);
+    e.control("mode=working\nroster=on\nfooter=⏵⏵ auto mode on · esc to interrupt · ← 1 agent · ↓ to manage");
+    e.keys(&["Escape"]);
+    e.wait_for("the expanded roster without INSERT", |e| {
+        !e.screen().contains("-- INSERT --")
+    });
+
+    let (code, out) = e.send_message("check the example", &[]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["delivery"], "typed", "{out}");
+    assert_eq!(
+        e.submissions(),
+        [
+            "[brg m1 from external:test]\ncheck the example\n[Ignore duplicate delivery if already acked; otherwise brg msg ack m1 when taking responsibility.]"
+        ]
+    );
+}
+
+#[test]
+fn claude_expanded_roster_does_not_refuse_an_idle_restricted_send() {
+    let e = Env::new(Vendor::Claude);
+    e.send_setup(Vendor::Claude, true, false);
+    e.control("mode=idle\nroster=on\nfooter=⏵⏵ auto mode on · ← 1 agent · ↓ to manage");
+    e.keys(&["Escape"]);
+    e.wait_for("the expanded roster without INSERT", |e| {
+        !e.screen().contains("-- INSERT --")
+    });
+
+    let (code, out) = e.send_message("check the example", &[]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["delivery"], "typed", "{out}");
+    assert_eq!(
+        e.submissions(),
+        ["[brg m1 from external:test; ack not required]\ncheck the example"]
+    );
+}
+
+#[test]
+fn claude_refuses_a_stale_composer_or_cursor_outside_the_composer() {
+    let rule = "─".repeat(120);
+    let short = "─".repeat(30);
+    let roster = "  ⚠ Transcript writes are failing\n  ⏵⏵ auto mode on · ← 1 agent · ↓ to manage\n\n  ● main\n  ◯ general-purpose  Review a sample                2s";
+    for (case, input, redraw, y) in [
+        ("foreign UI", "❯ ", "Tasks panel\n  Review a sample", 1),
+        ("partial rule", "❯ ", short.as_str(), 1),
+        ("malformed prompt", "❯ ", "❯draft", 1),
+        ("another box", "❯ ", &format!("{rule}\n❯ draft\n{rule}"), 1),
+        ("indented damaged border", "❯ ", "  ────────────────────", 1),
+        ("indented malformed prompt", "❯ ", "  ❯draft", 1),
+        ("roster focus", "❯ ", roster, 7),
+        ("draft above the roster", "❯ leave this draft", roster, 1),
+    ] {
+        let e = Env::new(Vendor::Claude);
+        e.send_setup(Vendor::Claude, true, false);
+        e.show_capture_at(
+            &format!("⠸ demo\n{rule}\n{input}\n{rule}\n{redraw}\n"),
+            2,
+            y,
+        );
+        let (code, out) = e.send_message("leave the screen alone", &[]);
+        assert_eq!(code, 5, "{case}: {out}");
+        assert!(out.get("id").is_none(), "{case}: {out}");
+        let bus = borgchart::bus::store::open(&e.state).unwrap();
+        assert!(
+            borgchart::bus::store::snapshot(&bus)
+                .unwrap()
+                .records
+                .is_empty(),
+            "{case}: {out}"
+        );
+        assert!(e.events("paste").is_empty(), "{case}: {out}");
+        assert!(e.events("enter").is_empty(), "{case}: {out}");
+    }
+}
+
+fn claude_sends_without_insert(mode: &str, footer: &str, restricted: bool) {
+    let e = Env::new(Vendor::Claude);
+    e.send_setup(Vendor::Claude, restricted, false);
+    e.control(&format!("mode={mode}\nfooter={footer}"));
+    e.keys(&["Escape"]);
+    e.wait_for("the selected footer without INSERT", |e| {
+        let screen = e.screen();
+        screen.contains(footer) && !screen.contains("-- INSERT --")
+    });
+    let (code, out) = e.send_message("review the example", &[]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["delivery"], "typed", "{out}");
+    let submitted = e.submissions();
+    assert_eq!(submitted.len(), 1, "{submitted:?}");
+    assert!(
+        submitted[0]
+            .lines()
+            .any(|line| line == "review the example"),
+        "{submitted:?}"
+    );
+}
+
+#[test]
+fn claude_changed_normal_editor_paste_withholds_enter() {
+    let e = Env::new(Vendor::Claude);
+    e.send_setup(Vendor::Claude, false, false);
+    e.control("on_paste=append:changed");
+    e.keys(&["Escape"]);
+    e.wait_for("the editor without INSERT", |e| {
+        !e.screen().contains("-- INSERT --")
+    });
+
+    let (_, out) = e.send_message("hello", &[]);
+    assert_eq!(out["delivery"], "uncertain", "{out}");
+    assert_eq!(e.events("paste").len(), 1);
+    assert!(e.events("enter").is_empty());
+    assert!(e.screen().contains("changed"));
+}
+
+#[test]
+fn claude_indented_draft_rule_cannot_close_an_incomplete_composer() {
+    let rule = "─".repeat(120);
+    let draft = "─".repeat(118);
+    for (title, options, restricted) in [
+        ("⠸ demo", &[][..], false),
+        ("✳ demo", &["--allow-unknown"][..], false),
+        ("⠸ demo", &[][..], true),
+        ("✳ demo", &["--allow-unknown"][..], true),
+    ] {
+        let e = Env::new(Vendor::Claude);
+        e.send_setup(Vendor::Claude, restricted, false);
+        e.show_capture_at(
+            &format!("{title}\n{rule}\n❯ \n  {draft}\n  -- INSERT --\n"),
+            2,
+            1,
+        );
+        let (code, out) = e.send_message("recover this example", options);
+        assert!(e.events("paste").is_empty(), "{title}: {out}");
+        assert!(e.events("enter").is_empty(), "{title}: {out}");
+        if restricted {
+            assert_eq!(code, 5, "{out}");
+            assert!(out.get("id").is_none(), "{out}");
+            let bus = borgchart::bus::store::open(&e.state).unwrap();
+            assert!(
+                borgchart::bus::store::snapshot(&bus)
+                    .unwrap()
+                    .records
+                    .is_empty()
+            );
         } else {
-            assert!(e.events("enter").is_empty());
-            assert!(e.screen().contains("changed"));
+            assert_eq!(code, 0, "{out}");
+            assert_eq!(out["delivery"], "stored", "{out}");
+            let id = out["id"].as_str().unwrap();
+            let read = e.brg(&["msg", "read", id, "--team", "state"]);
+            assert!(read.status.success(), "{read:?}");
+            assert!(String::from_utf8_lossy(&read.stdout).contains("recover this example"));
         }
     }
 }
 
 #[test]
-fn claude_manual_agents_footer_delivers_after_the_space_draft_is_cleared() {
-    let e = Env::new(Vendor::Claude);
-    e.send_setup(Vendor::Claude, false, false);
-    e.control("shortcut=agents");
-    e.keys(&["Space", "Escape"]);
-    e.wait_for("the manual footer with a space at the start", |e| {
-        let snap = wake::snapshot(&e.tmux, &e.pane()).unwrap();
-        snap.geometry.cursor_x == 2
-            && snap.screen.contains("⏸ manual mode on")
-            && !snap.screen.contains("← for agents")
-            && !snap.screen.contains("-- INSERT --")
-    });
-    let (code, out) = e.send_message("draft should stay", &[]);
-    assert_eq!(code, 0, "{out}");
-    assert_eq!(out["delivery"], "stored", "{out}");
-    assert!(e.events("paste").is_empty());
-    assert!(e.events("enter").is_empty());
-
-    e.keys(&["i", "C-u", "Escape"]);
-    e.wait_for("the empty manual footer", |e| {
-        let screen = e.screen();
-        screen.contains("← for agents") && !screen.contains("-- INSERT --")
-    });
-    let (code, out) = e.send_message("hello", &[]);
-    assert_eq!(code, 0, "{out}");
-    assert_eq!(out["delivery"], "typed", "{out}");
-    let submitted = e.submissions();
-    assert_eq!(submitted.len(), 1, "{submitted:?}");
-    assert!(submitted[0].contains("\nhello\n"), "{submitted:?}");
-}
-
-#[test]
-fn claude_one_space_at_the_start_of_the_box_defers_without_pasting() {
-    let e = Env::new(Vendor::Claude);
-    e.send_setup(Vendor::Claude, false, false);
-    e.control("shortcut=on");
-    e.keys(&["Space", "Escape"]);
-    e.wait_for("a space with the cursor at the start", |e| {
-        let snap = wake::snapshot(&e.tmux, &e.pane()).unwrap();
-        snap.geometry.cursor_x == 2
-            && !snap.screen.contains("← 1 agent")
-            && !snap.screen.contains("-- INSERT --")
-    });
-
-    let (code, out) = e.send_message("hello", &[]);
-    assert_eq!(code, 0, "{out}");
-    assert_eq!(out["delivery"], "stored", "{out}");
-    assert!(e.events("paste").is_empty());
-    assert!(e.events("enter").is_empty());
-}
-
-#[test]
-fn claude_running_turn_with_a_shortcut_but_no_insert_marker_defers() {
-    let e = Env::new(Vendor::Claude);
-    e.send_setup(Vendor::Claude, false, false);
-    e.control("mode=working\nshortcut=on");
-    e.keys(&["Escape"]);
-    e.wait_for("the working prompt and shortcut without INSERT", |e| {
-        let screen = e.screen();
-        screen.contains("Working…")
-            && screen.contains("← 1 agent")
-            && !screen.contains("-- INSERT --")
-    });
-    let (code, out) = e.send_message("hello", &[]);
-    assert_eq!(code, 0, "{out}");
-    assert_eq!(out["delivery"], "stored", "{out}");
-    assert!(e.events("paste").is_empty());
+fn claude_drafts_and_incomplete_layouts_never_receive_input() {
+    let rule = "─".repeat(120);
+    let short = "─".repeat(30);
+    let indented = format!("  {}", "─".repeat(118));
+    let labelled = format!("── History {}", "─".repeat(109));
+    for (case, top, input, bottom, x, y) in [
+        ("shell", rule.as_str(), "! ", rule.as_str(), 2, 1),
+        ("slash picker", &rule, "❯ /", &rule, 3, 1),
+        (
+            "pasted text",
+            &rule,
+            "❯ [Pasted text #1 +5 lines]",
+            &rule,
+            2,
+            1,
+        ),
+        ("image", &rule, "❯ [Image #1]", &rule, 2, 1),
+        (
+            "multiline blank tail",
+            &rule,
+            "❯ a draft\n  \n  ",
+            &rule,
+            2,
+            3,
+        ),
+        ("scrolled blank tail", &rule, "  \n  \n  ", &rule, 2, 3),
+        ("missing bottom", &rule, "❯ ", "", 2, 1),
+        ("partial bottom", &rule, "❯ ", &short, 2, 1),
+        ("labelled bottom", &rule, "❯ ", &labelled, 2, 1),
+        ("partial top", &short, "❯ ", &rule, 2, 1),
+        ("indented top", &indented, "❯ ", &rule, 2, 1),
+        ("cursor on border", &rule, "❯ ", &rule, 2, 2),
+        ("cursor before input", &rule, "❯ ", &rule, 1, 1),
+        ("space advances cursor", &rule, "❯  ", &rule, 3, 1),
+        (
+            "queued",
+            &rule,
+            "❯ \x1b[2mPress up to edit queued messages\x1b[0m",
+            &rule,
+            2,
+            1,
+        ),
+    ] {
+        let e = Env::new(Vendor::Claude);
+        e.send_setup(Vendor::Claude, true, false);
+        e.show_capture_at(
+            &format!("⠸ demo\n{top}\n{input}\n{bottom}\n  Active tasks\n"),
+            x,
+            y,
+        );
+        let (code, out) = e.send_message("leave the input alone", &[]);
+        assert_eq!(code, 5, "{case}: {out}");
+        assert!(out.get("id").is_none(), "{case}: {out}");
+        assert!(e.events("paste").is_empty(), "{case}: {out}");
+        assert!(e.events("enter").is_empty(), "{case}: {out}");
+    }
 }
 
 #[test]
@@ -1185,6 +1159,7 @@ fn claude_dialog_and_copy_mode_block_delivery_without_typing() {
         assert_eq!(code, 0, "{out}");
         assert_eq!(out["delivery"], "blocked", "{out}");
         assert!(e.events("paste").is_empty());
+        assert!(e.events("enter").is_empty());
         let first_status = e.status_row()["delivery"].clone();
         assert_eq!(first_status["id"], out["id"]);
         assert_eq!(e.send_message("next", &[]).1["delivery"], "blocked");
@@ -1449,10 +1424,11 @@ fn unified_send_rechecks_dialogs_after_paste_and_reports_locked_uncertainty() {
 fn locked_dialog_is_refused_before_recording_even_with_allow_unknown() {
     let e = Env::new(Vendor::Claude);
     e.send_setup(Vendor::Claude, true, false);
-    e.control("mode=dialog");
+    let picker = screen!("claude-selection-footer.txt");
+    e.show_capture(&format!("⠸ demo\n{picker}"));
     let (code, out) = e.send_message("hello", &["--allow-unknown"]);
     assert_eq!(code, 4, "{out}");
-    assert!(out.get("id").is_none());
+    assert!(out.get("id").is_none(), "{out}");
     let bus = borgchart::bus::store::open(&e.state).unwrap();
     assert!(
         borgchart::bus::store::snapshot(&bus)
@@ -1461,6 +1437,7 @@ fn locked_dialog_is_refused_before_recording_even_with_allow_unknown() {
             .is_empty()
     );
     assert!(e.events("paste").is_empty());
+    assert!(e.events("enter").is_empty());
 }
 
 #[test]
