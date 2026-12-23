@@ -17,6 +17,8 @@ fn delete_destroy_and_cleanup_remove_read_only_state_without_touching_link_targe
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     let env = Env::new();
+    fs::create_dir(env.path("real-state")).unwrap();
+    symlink("real-state", env.path("state")).unwrap();
     let outside = env.path("outside");
     env.write("outside/keep", "outside state");
     fs::set_permissions(outside.join("keep"), fs::Permissions::from_mode(0o400)).unwrap();
@@ -494,7 +496,6 @@ fn deleting_the_owning_team_gives_manual_recovery_for_a_kept_worktree() {
     let clean = helper(&env, &inst);
     let kept = env.worktree(&format!("{inst}/{late}"));
     let removed = env.worktree(&format!("{inst}/{clean}"));
-    let admin = git(&kept, &["rev-parse", "--absolute-git-dir"]);
     env.ok(&["stop", &inst]);
 
     let gate = env.path("remove");
@@ -514,36 +515,82 @@ fn deleting_the_owning_team_gives_manual_recovery_for_a_kept_worktree() {
     assert!(!out.status.success());
     let text = both(&out);
     assert!(text.contains(&format!("deleted {inst}")), "{text}");
-    let options = "-c core.fsmonitor=false -c core.hooksPath=/dev/null";
-    for args in [
-        "status --short",
-        "log -g HEAD",
-        "for-each-ref refs/worktree/",
-    ] {
-        assert!(
-            text.contains(&format!(
-                "git {options} --git-dir='{}' --work-tree={} {args}",
-                admin.trim(),
-                kept.display()
-            )),
-            "{text}"
-        );
-    }
-    assert!(
-        text.contains(&format!(
-            "git -C '{}' {options} worktree remove {}",
-            env.path(repo).display(),
-            kept.display()
-        )),
-        "{text}"
-    );
     assert!(!removed.exists(), "{text}");
     assert!(!env.path(&format!("state/{inst}")).exists());
     env.ok(&["cleanup"]);
-    assert_eq!(
-        fs::read_to_string(kept.join("late.txt")).unwrap(),
-        "late work\n"
-    );
+    recover_late_work(&env, &env.path(repo), &kept, &text);
+}
+
+#[test]
+fn destroy_gives_manual_recovery_for_work_found_after_a_prior_inspection() {
+    use std::process::Stdio;
+
+    let env = worktrees_env();
+    let inst = env.create("oncall", "work/a");
+    let mut ids = [helper(&env, &inst), helper(&env, &inst)];
+    ids.sort();
+    let clean = env.worktree(&format!("{inst}/{}", ids[0]));
+    let late = env.worktree(&format!("{inst}/{}", ids[1]));
+
+    let gate = env.path("first-inspection");
+    let destroying = env
+        .cmd(&["destroy", &inst])
+        .env("BORGCHART_TEST_INSPECT_PAUSE", &gate)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    env.wait_for("first worktree inspection", || {
+        gate.with_extension("waiting").exists()
+    });
+    change(&late, "late.txt", "late work\n");
+    fs::write(&gate, b"").unwrap();
+    let out = destroying.wait_with_output().unwrap();
+    let text = both(&out);
+    assert!(out.status.success(), "{text}");
+    assert!(!clean.exists(), "{text}");
+    assert!(!env.path(&format!("state/{inst}")).exists());
+    recover_late_work(&env, &env.path("work/a"), &late, &text);
+}
+
+fn recover_late_work(env: &Env, repo: &std::path::Path, kept: &std::path::Path, diagnostic: &str) {
+    let late = git(kept, &["rev-parse", "HEAD"]);
+    let run = |script: &str| {
+        let out = common::command("sh")
+            .args(["-ec", script])
+            .env("HOME", env.path("home"))
+            .current_dir(env.path("work/b"))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{script}\n{}", both(&out));
+        stdout(&out)
+    };
+    let (_, recovery) = diagnostic
+        .split_once("inspect the worktree:\n")
+        .unwrap_or_else(|| panic!("{diagnostic}"));
+    let (inspect, remove) = recovery
+        .split_once("after saving its work, run:\n")
+        .unwrap();
+    assert!(run(inspect).contains(late.trim()), "{diagnostic}");
+    git(kept, &["branch", "saved-work", late.trim()]);
+    assert_eq!(git(repo, &["show", "saved-work:late.txt"]), "late work\n");
+    run(remove.lines().next().unwrap());
+    assert!(!kept.exists(), "{diagnostic}");
+}
+
+#[test]
+fn team_delete_cleans_up_and_reports_worktrees_when_secrets_removal_fails() {
+    let env = worktrees_env();
+    let inst = env.create("oncall", "work/a");
+    let member = helper(&env, &inst);
+    let leaf = env.worktree(&format!("{inst}/{member}"));
+    fs::create_dir_all(env.path(&format!("state/secrets/{inst}.json"))).unwrap();
+    env.ok(&["stop", &inst]);
+
+    let text = env.fails(&["delete", &inst]);
+    assert!(text.contains(&leaf.display().to_string()), "{text}");
+    assert!(!leaf.exists(), "{text}");
+    assert!(!env.path(&format!("state/{inst}")).exists());
 }
 
 fn rewritten_work_is_removed(scenario: &str) {

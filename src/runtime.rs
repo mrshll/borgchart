@@ -3352,7 +3352,7 @@ pub fn delete_member(mut inst: Instance, name: &str, force: bool) -> Result<Vec<
     store::mutation_pause("BORGCHART_TEST_DELETE_REMOVE_PAUSE").map_err(|e| e.message)?;
     let state_result = remove_member_state(&inst.state, &id);
     lines.insert(0, format!("deleted {}; its ID stays issued", inst.at(&id)));
-    finish_delete(worktrees, lines, state_result, |_| Some(&inst.id))
+    finish_delete(worktrees, lines, [state_result], |_| Some(&inst.id))
 }
 
 fn remove_member_state(state: &StateDir, id: &str) -> Result<(), String> {
@@ -3401,7 +3401,7 @@ fn worktrees_to_remove(
     for (address, dir, inspection) in checked {
         let why = match inspection {
             Ok(Ok(None)) => continue,
-            Ok(Ok(Some(check))) => match check.recheck() {
+            Ok(Ok(Some(mut check))) => match check.recheck() {
                 Ok(()) => {
                     if crate::cleanup::in_use(&dir, &held) {
                         lines.push(format!(
@@ -3441,14 +3441,16 @@ fn worktrees_to_remove(
 fn finish_delete<'a>(
     worktrees: Vec<crate::worktree::Checked>,
     mut lines: Vec<String>,
-    state_result: Result<(), String>,
+    cleanup_results: impl IntoIterator<Item = Result<(), String>>,
     cleanup_team: impl Fn(&Path) -> Option<&'a str>,
 ) -> Result<Vec<String>, String> {
-    let mut failed = state_result.is_err();
-    lines.extend(state_result.err());
-    for check in worktrees {
+    let before_errors = lines.len();
+    lines.extend(cleanup_results.into_iter().filter_map(Result::err));
+    let mut failed = lines.len() != before_errors;
+    for mut check in worktrees {
+        let result = check.remove();
         let dir = &check.dir;
-        lines.push(match check.remove() {
+        lines.push(match result {
             Ok(()) => format!("removed worktree {}", dir.display()),
             Err(e) => {
                 failed = true;
@@ -3602,9 +3604,11 @@ pub fn delete(mut inst: Instance, force: bool) -> Result<Vec<String>, String> {
     }
     lock.save(&registry)?;
     drop(bus_lock);
-    if parent.is_none() {
-        secrets::remove(&inst.id, &lock)?;
-    }
+    let secrets_result = if parent.is_none() {
+        secrets::remove(&inst.id, &lock).map(|_| ())
+    } else {
+        Ok(())
+    };
     drop(state_lock);
     #[cfg(feature = "test-support")]
     store::mutation_pause("BORGCHART_TEST_DELETE_REMOVE_PAUSE").map_err(|e| e.message)?;
@@ -3623,7 +3627,7 @@ pub fn delete(mut inst: Instance, force: bool) -> Result<Vec<String>, String> {
             )
         },
     );
-    finish_delete(worktrees, lines, state_result, |dir| {
+    finish_delete(worktrees, lines, [secrets_result, state_result], |dir| {
         parent.filter(|_| dir == own_worktree).map(|(id, _)| id)
     })
 }
@@ -3699,24 +3703,27 @@ pub fn reset(inst: Instance, warn: impl FnOnce(String)) -> Result<crate::cleanup
         }
     }
     let mut registry = lock.load()?;
+    // Refuse a damaged lock before removing folders. Git runs outside it.
+    drop(lifecycle::lock_bus(&root.state)?);
     let mut out = crate::cleanup::tree_folders(&tree, &registry);
     out.lines.splice(0..0, stopped);
+    let report = |e| format!("{}\n{e}", out.lines.join("\n"));
     // Publications anywhere in the tree wait here, then find it gone.
-    let bus_lock = lifecycle::lock_bus(&root.state)?;
+    let bus_lock = lifecycle::lock_bus(&root.state).map_err(report)?;
     for inst in &tree {
         registry.instances.remove(&inst.id);
     }
-    lock.save(&registry)?;
+    lock.save(&registry).map_err(report)?;
     drop(bus_lock);
-    secrets::remove(&root.id, &lock)?;
+    secrets::remove(&root.id, &lock).map_err(report)?;
     #[cfg(feature = "test-support")]
-    store::mutation_pause("BORGCHART_TEST_DELETE_REMOVE_PAUSE").map_err(|e| e.message)?;
+    store::mutation_pause("BORGCHART_TEST_DELETE_REMOVE_PAUSE").map_err(|e| report(e.message))?;
     crate::cleanup::remove_state_tree(&root.state.root).map_err(|e| {
-        format!(
+        report(format!(
             "{} is forgotten, but its state folder {} could not be removed ({e}); remove it with: brg cleanup",
             root.id,
             root.state.root.display()
-        )
+        ))
     })?;
     drop(state_locks);
     out.lines.push(format!(

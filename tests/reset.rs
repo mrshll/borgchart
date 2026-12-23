@@ -236,6 +236,54 @@ fn destroy_refuses_members_child_teams_and_trees_it_cannot_confirm_stopped() {
 }
 
 #[test]
+fn destroy_with_a_broken_message_lock_leaves_registered_worktrees_intact() {
+    use std::os::unix::fs::symlink;
+
+    let env = tree_env();
+    let root = env.create("oncall", "work/a");
+    let (_, folder) = started_copy(&env, &root);
+    env.ok(&["stop", "-r", &root]);
+    let lock = env.path(&format!("state/{root}/messages/lock"));
+    fs::remove_file(&lock).unwrap();
+    symlink("missing-lock", &lock).unwrap();
+
+    let refused = env.fails(&["destroy", &root]);
+    assert!(registered(&env).contains(&root), "{refused}");
+    assert!(folder.join("README").is_file(), "{refused}");
+}
+
+#[test]
+fn destroy_reports_worktrees_removed_before_a_later_message_lock_failure() {
+    use std::os::unix::fs::symlink;
+    use std::process::Stdio;
+
+    let env = tree_env();
+    let root = env.create("oncall", "work/a");
+    let (_, folder) = started_copy(&env, &root);
+    let lock = env.path(&format!("state/{root}/messages/lock"));
+    let gate = env.path("inspect");
+    let destroying = env
+        .cmd(&["destroy", &root])
+        .env("BORGCHART_TEST_INSPECT_PAUSE", &gate)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    env.wait_for("worktree inspection", || {
+        gate.with_extension("waiting").exists()
+    });
+    fs::remove_file(&lock).unwrap();
+    symlink("missing-lock", &lock).unwrap();
+    fs::write(&gate, b"").unwrap();
+    let out = destroying.wait_with_output().unwrap();
+    let text = both(&out);
+    assert!(!out.status.success(), "{text}");
+    assert!(registered(&env).contains(&root), "{text}");
+    assert!(!folder.exists(), "{text}");
+    assert!(text.contains(&folder.display().to_string()), "{text}");
+}
+
+#[test]
 fn destroy_removes_clean_worktrees_in_the_tree_and_keeps_the_root_checkout() {
     let env = tree_env();
     let lead = env.path("work/a");

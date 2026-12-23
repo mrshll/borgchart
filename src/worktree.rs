@@ -346,42 +346,55 @@ pub(crate) struct Checked {
 }
 
 impl Checked {
-    pub(crate) fn recheck(&self) -> Result<(), String> {
-        if !self
-            .dir
-            .symlink_metadata()
-            .map_err(|e| e.to_string())?
-            .is_dir()
-        {
+    fn sample(&self) -> Result<WorktreeInputs, String> {
+        let meta = self.dir.symlink_metadata().map_err(|e| e.to_string())?;
+        if !meta.is_dir() {
             return Err("it is not a directory".into());
         }
         let (repo, admin) = admin_dir(&self.root, &self.dir)?;
         if repo != self.repository || admin != self.admin {
             return Err("its Git registration changed".into());
         }
-        match worktree_inputs(&worktree_git(&admin, &self.dir), &self.dir)? {
-            Ok(inputs) if inputs == self.inputs => Ok(()),
-            Ok(_) => Err("its Git history changed during inspection".into()),
-            Err(why) => Err(why),
-        }
+        worktree_inputs(&worktree_git(&admin, &self.dir), &self.dir)?
     }
 
-    pub(crate) fn remove(&self) -> Result<(), String> {
+    pub(crate) fn recheck(&mut self) -> Result<(), String> {
+        let inputs = self.sample()?;
+        if inputs.tips != self.inputs.tips {
+            return Err("its Git history changed during inspection".into());
+        }
+        if inputs != self.inputs {
+            let git = worktree_git(&self.admin, &self.dir);
+            unaccounted(&git, &self.dir, &inputs)?.map_or(Ok(()), Err)?;
+            // Resample after refreshing, which may take time.
+            if self.sample()? != inputs {
+                return Err("its Git history changed while refreshing the proof".into());
+            }
+            self.inputs = inputs;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn remove(&mut self) -> Result<(), String> {
         self.recheck()?;
         remove_from(&self.repository, &self.dir)
     }
 
     pub(crate) fn manual_removal(&self) -> String {
-        use crate::state::shell_quote;
-        let dir = shell_quote(&self.dir.to_string_lossy());
-        let admin = shell_quote(&self.admin.to_string_lossy());
-        let repo = shell_quote(&self.repository.to_string_lossy());
-        let options = "-c core.fsmonitor=false -c core.hooksPath=/dev/null";
-        let git = format!("git {options} --git-dir={admin} --work-tree={dir}");
-        format!(
-            "inspect the worktree:\n  {git} status --short\n  {git} log -g HEAD\n  {git} for-each-ref refs/worktree/\nafter saving its work, run:\n  git -C {repo} {options} worktree remove {dir}"
-        )
+        manual_removal(&self.repository, &self.admin, &self.dir)
     }
+}
+
+pub(crate) fn manual_removal(repo: &Path, admin: &Path, dir: &Path) -> String {
+    use crate::state::shell_quote;
+    let dir = shell_quote(&dir.to_string_lossy());
+    let admin = shell_quote(&admin.to_string_lossy());
+    let repo = shell_quote(&repo.to_string_lossy());
+    let options = "-c core.fsmonitor=false -c core.hooksPath=/dev/null";
+    let git = format!("git {options} --git-dir={admin} --work-tree={dir}");
+    format!(
+        "inspect the worktree:\n  {git} status --short\n  {git} log -g HEAD\n  {git} for-each-ref refs/worktree/\nafter saving its work, run:\n  git -C {repo} {options} worktree remove {dir}"
+    )
 }
 
 /// Remove a newly added worktree during launch rollback.

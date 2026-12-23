@@ -324,6 +324,88 @@ fn messages_finish_during_worktree_inspection_and_late_work_blocks_delete() {
 }
 
 #[test]
+fn unrelated_remote_updates_at_either_gate_allow_delete() {
+    use std::process::Stdio;
+
+    let env = copies_env(2);
+    let inst = env.create("oncall", "work/a");
+    let repo = env.path("work/a");
+    let publisher = env.path("work/b");
+    git(
+        &publisher,
+        &["clone", "-q", env.path("work-a.git").to_str().unwrap(), "."],
+    );
+    git(&publisher, &["switch", "-qc", "side"]);
+    let mut failures = Vec::new();
+    for (step, pause) in [
+        ("inspect", "BORGCHART_TEST_INSPECT_PAUSE"),
+        ("remove", "BORGCHART_TEST_DELETE_REMOVE_PAUSE"),
+    ] {
+        let id = env.copy(&inst);
+        let target = format!("{inst}/{id}");
+        let leaf = env.worktree(&target);
+        env.ok(&["stop", &target]);
+        let gate = env.path(step);
+        let deleting = env
+            .cmd(&["delete", &target])
+            .env(pause, &gate)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        env.wait_for(step, || gate.with_extension("waiting").exists());
+        git(&publisher, &["commit", "--allow-empty", "-qm", step]);
+        git(&publisher, &["push", "-q", "origin", "side"]);
+        git(&repo, &["fetch", "-q", "origin"]);
+        fs::write(&gate, b"").unwrap();
+        let out = deleting.wait_with_output().unwrap();
+        if !out.status.success() || leaf.exists() || env.copies(&inst).contains(&id) {
+            failures.push(format!("{step}: {}", both(&out)));
+        }
+    }
+    env.ok(&["stop", &inst]);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn delete_keeps_work_when_its_remote_proof_disappears_before_removal() {
+    use std::process::Stdio;
+
+    let env = copies_env(2);
+    let inst = env.create("oncall", "work/a");
+    let id = env.copy(&inst);
+    let target = format!("{inst}/{id}");
+    let leaf = env.worktree(&target);
+    fs::write(leaf.join("draft.txt"), "work saved on a topic branch").unwrap();
+    git(&leaf, &["add", "draft.txt"]);
+    git(&leaf, &["commit", "-qm", "draft"]);
+    git(&leaf, &["push", "-q", "origin", "HEAD:refs/heads/topic"]);
+    env.ok(&["stop", &target]);
+
+    let gate = env.path("remove");
+    let deleting = env
+        .cmd(&["delete", &target])
+        .env("BORGCHART_TEST_DELETE_REMOVE_PAUSE", &gate)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    env.wait_for("deleted routing before removal", || {
+        gate.with_extension("waiting").exists()
+    });
+    git(&leaf, &["push", "-q", "origin", "--delete", "topic"]);
+    fs::write(&gate, b"").unwrap();
+    let out = deleting.wait_with_output().unwrap();
+    assert!(!out.status.success(), "{}", both(&out));
+    assert!(!env.copies(&inst).contains(&id));
+    assert_eq!(
+        fs::read_to_string(leaf.join("draft.txt")).unwrap(),
+        "work saved on a topic branch"
+    );
+    env.ok(&["stop", &inst]);
+}
+
+#[test]
 fn delete_preserves_work_added_after_git_sampled_the_history() {
     use std::process::Stdio;
 
