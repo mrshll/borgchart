@@ -255,6 +255,310 @@ fn delete_keeps_a_worktree_with_work_in_it() {
 }
 
 #[test]
+fn messages_finish_during_worktree_inspection_and_late_work_blocks_delete() {
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    let env = copies_env(2);
+    let inst = env.create("oncall", "work/a");
+    let leaf = env.copy(&inst);
+    let other = env.copy(&inst);
+    let target = format!("{inst}/{leaf}");
+    let recipient = format!("{inst}/{other}");
+    env.ok(&["stop", &target]);
+
+    let gate = env.path("inspect");
+    let mut deleting = env
+        .cmd(&["delete", &target])
+        .env("BORGCHART_TEST_INSPECT_PAUSE", &gate)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    env.wait_for("git inspection", || gate.with_extension("waiting").exists());
+    let mut messaging = env
+        .cmd(&["msg", "send", &recipient, "Unrelated task", "--json"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let finished = loop {
+        if messaging.try_wait().unwrap().is_some() {
+            break true;
+        }
+        if Instant::now() >= deadline {
+            break false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    if !finished {
+        fs::write(&gate, b"").unwrap();
+        deleting.wait_with_output().unwrap();
+        messaging.wait_with_output().unwrap();
+        panic!("unrelated send stalled during git inspection");
+    }
+    let sent = messaging.wait_with_output().unwrap();
+    assert!(sent.status.success(), "{}", both(&sent));
+    let sent: serde_json::Value = serde_json::from_slice(&sent.stdout).unwrap();
+    let id = sent["id"].as_str().unwrap();
+    let listed = env.ok(&["msg", "list", "--member", &other, "--team", &inst, "--json"]);
+    let inbox: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
+    assert_eq!(inbox["records"][0]["id"], id);
+    let acked = env.as_member(&other, 0, &["msg", "ack", id]);
+    assert!(acked.status.success(), "{}", both(&acked));
+    env.ok(&["msg", "send", &target, "Late task"]);
+
+    assert!(
+        deleting.try_wait().unwrap().is_none(),
+        "inspection gate already exited"
+    );
+    fs::write(&gate, b"").unwrap();
+    let refused = deleting.wait_with_output().unwrap();
+    assert!(!refused.status.success(), "{}", both(&refused));
+    assert!(env.worktree(&target).exists());
+    assert!(env.copies(&inst).contains(&leaf));
+    env.ok(&["delete", &target, "--force"]);
+    assert!(!env.worktree(&target).exists());
+    env.ok(&["stop", &inst]);
+}
+
+#[test]
+fn unrelated_remote_updates_at_either_gate_allow_delete() {
+    use std::process::Stdio;
+
+    let env = copies_env(2);
+    let inst = env.create("oncall", "work/a");
+    let repo = env.path("work/a");
+    let publisher = env.path("work/b");
+    git(
+        &publisher,
+        &["clone", "-q", env.path("work-a.git").to_str().unwrap(), "."],
+    );
+    git(&publisher, &["switch", "-qc", "side"]);
+    let mut failures = Vec::new();
+    for (step, pause) in [
+        ("inspect", "BORGCHART_TEST_INSPECT_PAUSE"),
+        ("remove", "BORGCHART_TEST_DELETE_REMOVE_PAUSE"),
+    ] {
+        let id = env.copy(&inst);
+        let target = format!("{inst}/{id}");
+        let leaf = env.worktree(&target);
+        env.ok(&["stop", &target]);
+        let gate = env.path(step);
+        let deleting = env
+            .cmd(&["delete", &target])
+            .env(pause, &gate)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        env.wait_for(step, || gate.with_extension("waiting").exists());
+        git(&publisher, &["commit", "--allow-empty", "-qm", step]);
+        git(&publisher, &["push", "-q", "origin", "side"]);
+        git(&repo, &["fetch", "-q", "origin"]);
+        fs::write(&gate, b"").unwrap();
+        let out = deleting.wait_with_output().unwrap();
+        if !out.status.success() || leaf.exists() || env.copies(&inst).contains(&id) {
+            failures.push(format!("{step}: {}", both(&out)));
+        }
+    }
+    env.ok(&["stop", &inst]);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn delete_keeps_work_when_its_remote_proof_disappears_before_removal() {
+    use std::process::Stdio;
+
+    let env = copies_env(2);
+    let inst = env.create("oncall", "work/a");
+    let id = env.copy(&inst);
+    let target = format!("{inst}/{id}");
+    let leaf = env.worktree(&target);
+    fs::write(leaf.join("draft.txt"), "work saved on a topic branch").unwrap();
+    git(&leaf, &["add", "draft.txt"]);
+    git(&leaf, &["commit", "-qm", "draft"]);
+    git(&leaf, &["push", "-q", "origin", "HEAD:refs/heads/topic"]);
+    env.ok(&["stop", &target]);
+
+    let gate = env.path("remove");
+    let deleting = env
+        .cmd(&["delete", &target])
+        .env("BORGCHART_TEST_DELETE_REMOVE_PAUSE", &gate)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    env.wait_for("deleted routing before removal", || {
+        gate.with_extension("waiting").exists()
+    });
+    git(&leaf, &["push", "-q", "origin", "--delete", "topic"]);
+    fs::write(&gate, b"").unwrap();
+    let out = deleting.wait_with_output().unwrap();
+    assert!(!out.status.success(), "{}", both(&out));
+    assert!(!env.copies(&inst).contains(&id));
+    assert_eq!(
+        fs::read_to_string(leaf.join("draft.txt")).unwrap(),
+        "work saved on a topic branch"
+    );
+    env.ok(&["stop", &inst]);
+}
+
+#[test]
+fn delete_reports_and_keeps_a_commit_made_during_remote_proof_refresh() {
+    use std::process::Stdio;
+
+    let env = copies_env(2);
+    let inst = env.create("oncall", "work/a");
+    let id = env.copy(&inst);
+    let target = format!("{inst}/{id}");
+    let leaf = env.worktree(&target);
+    env.ok(&["stop", &target]);
+
+    let gate = env.path("remove");
+    let commit = env.path("late-commit");
+    let real_git = common::command("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .unwrap();
+    assert!(real_git.status.success(), "{}", both(&real_git));
+    script(
+        &env.path("bin/git"),
+        r#"#!/bin/sh
+set -e
+# The release file exists only after routing changes and the new ref is in place.
+case "$*" in
+    *" rev-list --stdin")
+        if test -f "$REMOVE_GATE" && test ! -e "$LATE_COMMIT"; then
+            printf 'late work\n' > "$WORKTREE/draft.txt"
+            "$REAL_GIT" -C "$WORKTREE" add draft.txt
+            "$REAL_GIT" -C "$WORKTREE" -c user.name=Test -c user.email=test@example.com commit -qm draft
+            "$REAL_GIT" -C "$WORKTREE" rev-parse HEAD > "$LATE_COMMIT"
+        fi
+        ;;
+esac
+exec "$REAL_GIT" "$@"
+"#,
+    );
+    let deleting = env
+        .cmd(&["delete", &target])
+        .env("BORGCHART_TEST_DELETE_REMOVE_PAUSE", &gate)
+        .env("REMOVE_GATE", &gate)
+        .env("LATE_COMMIT", &commit)
+        .env("WORKTREE", &leaf)
+        .env("REAL_GIT", String::from_utf8_lossy(&real_git.stdout).trim())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    env.wait_for("deleted routing before removal", || {
+        gate.with_extension("waiting").exists()
+    });
+    git(
+        &env.path("work/a"),
+        &["update-ref", "refs/remotes/origin/side", "HEAD"],
+    );
+    fs::write(&gate, b"").unwrap();
+    let out = deleting.wait_with_output().unwrap();
+    let diagnostic = both(&out);
+    let commit = fs::read_to_string(commit).expect(&diagnostic);
+    assert!(!env.copies(&inst).contains(&id), "{diagnostic}");
+    env.ok(&["stop", &inst]);
+    assert!(!out.status.success(), "{diagnostic}");
+    assert!(diagnostic.contains(leaf.to_str().unwrap()), "{diagnostic}");
+    assert_eq!(git(&leaf, &["rev-parse", "HEAD"]), commit);
+    assert_eq!(git(&leaf, &["show", "HEAD:draft.txt"]), "late work\n");
+}
+
+#[test]
+fn delete_preserves_work_added_after_git_sampled_the_history() {
+    use std::process::Stdio;
+
+    let env = copies_env(2);
+    let inst = env.create("oncall", "work/a");
+    for (case, force) in [
+        ("commit", false),
+        ("reflog", false),
+        ("ref", true),
+        ("nested", false),
+        ("bare", false),
+    ] {
+        let id = env.copy(&inst);
+        let target = format!("{inst}/{id}");
+        let leaf = env.worktree(&target);
+        let base = git(&leaf, &["rev-parse", "HEAD"]);
+        env.ok(&["stop", &target]);
+        let gate = env.path(case);
+        let mut args = vec!["delete", &target];
+        if force {
+            args.push("--force");
+        }
+        let deleting = env
+            .cmd(&args)
+            .env("BORGCHART_TEST_INSPECT_PAUSE", &gate)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        env.wait_for("git inspection", || gate.with_extension("waiting").exists());
+        let mut commit = None;
+        if matches!(case, "nested" | "bare") {
+            // A nested repo can be ignored by git status and worktree remove.
+            let repo = env.path("work/a");
+            fs::write(repo.join(".git/info/exclude"), "nested/\n").unwrap();
+            let nested = leaf.join("nested");
+            fs::create_dir(&nested).unwrap();
+            if case == "bare" {
+                git(&nested, &["init", "-q", "--bare"]);
+            } else {
+                git(&nested, &["init", "-q"]);
+            }
+        } else {
+            let repo = if case == "ref" {
+                env.path("work/a")
+            } else {
+                leaf.clone()
+            };
+            fs::write(repo.join("local.txt"), "local work\n").unwrap();
+            git(&repo, &["add", "local.txt"]);
+            git(&repo, &["commit", "-qm", "local work"]);
+            let tip = git(&repo, &["rev-parse", "HEAD"]);
+            if case != "commit" {
+                git(&repo, &["reset", "--hard", base.trim()]);
+            }
+            if case == "ref" {
+                git(&leaf, &["update-ref", "refs/worktree/keep", tip.trim()]);
+            }
+            assert!(git(&leaf, &["status", "--porcelain"]).is_empty());
+            commit = Some(tip);
+        }
+        fs::write(&gate, b"").unwrap();
+        let out = deleting.wait_with_output().unwrap();
+        assert_eq!(out.status.success(), force, "{case}: {}", both(&out));
+        assert_eq!(env.copies(&inst).contains(&id), !force, "{case}");
+        assert!(leaf.exists(), "{case}");
+        match case {
+            "commit" => assert_eq!(git(&leaf, &["rev-parse", "HEAD"]), commit.unwrap()),
+            "reflog" => {
+                assert!(git(&leaf, &["reflog", "--format=%H"]).contains(commit.unwrap().trim()))
+            }
+            "ref" => assert_eq!(
+                git(&leaf, &["rev-parse", "refs/worktree/keep"]),
+                commit.unwrap()
+            ),
+            "nested" => assert!(leaf.join("nested/.git").is_dir()),
+            "bare" => assert!(leaf.join("nested/HEAD").is_file()),
+            _ => unreachable!(),
+        }
+        if !force {
+            env.ok(&["delete", &target, "--force"]);
+        }
+    }
+    env.ok(&["stop", &inst]);
+}
+
+#[test]
 fn concurrent_creates_cannot_take_the_same_last_slot() {
     let env = copies_env(2);
     let inst = env.create("oncall", "work/a");

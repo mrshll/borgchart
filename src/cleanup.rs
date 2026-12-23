@@ -34,6 +34,7 @@ use crate::state::{self, StateDir};
 pub struct Outcome {
     pub lines: Vec<String>,
     pub failed: bool,
+    manual_recovery: bool,
 }
 
 impl Outcome {
@@ -127,7 +128,10 @@ pub(crate) fn in_use(dir: &Path, held: &[PathBuf]) -> bool {
 /// every member's and child team's worktree, kept or deleted, by the same rules as
 /// cleanup. Folders that teams outside the tree work in stay protected.
 pub(crate) fn tree_folders(tree: &[Instance], registry: &registry::Registry) -> Outcome {
-    let mut out = Outcome::default();
+    let mut out = Outcome {
+        manual_recovery: true,
+        ..Outcome::default()
+    };
     let held = held(registry, |id| !tree.iter().any(|inst| inst.id == id));
     for inst in tree {
         let members = issued(inst, &inst.record.members, |_| true, &mut out);
@@ -229,8 +233,9 @@ fn issued<'a>(
 /// tree whose top folder is `root`, if
 /// it is there, clean, and nobody works in it; otherwise say why it stays.
 fn worktree(root: Option<&Path>, address: &str, held: &[PathBuf], what: &str, out: &mut Outcome) {
+    use crate::worktree::{admin_dir, manual_removal};
     let dir = crate::worktree::path(address);
-    if dir.symlink_metadata().is_err() {
+    if matches!(dir.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
         return;
     }
     let Some(root) = root else {
@@ -245,15 +250,24 @@ fn worktree(root: Option<&Path>, address: &str, held: &[PathBuf], what: &str, ou
             &format!("a team, kept member or child team works there ({what})"),
         );
     }
-    match crate::worktree::unsaved(root, &dir) {
-        Ok(None) => match crate::worktree::remove(root, &dir) {
+    match crate::worktree::inspect(root, &dir) {
+        Ok(Ok(None)) => {}
+        Ok(Ok(Some(mut check))) => match check.remove() {
             Ok(()) => out.removed(&dir, &format!("clean git worktree of {what}")),
-            Err(e) => out.error(format!("cannot remove git worktree {}: {e}", dir.display())),
+            Err(e) => out.error(format!(
+                "left git worktree {} ({e}); {}",
+                dir.display(),
+                check.manual_removal()
+            )),
         },
-        Ok(Some(why)) => out.kept(
-            &dir,
-            &format!("git worktree with {why} ({what}); left as it is"),
-        ),
+        Ok(Err(why)) => {
+            let reason = format!("git worktree with {why} ({what}); left as it is");
+            out.kept(&dir, &reason);
+            let registration = out.manual_recovery.then(|| admin_dir(root, &dir));
+            if let Some(Ok((repo, admin))) = registration {
+                out.lines.push(manual_removal(&repo, &admin, &dir));
+            }
+        }
         Err(e) => out.error(format!(
             "can't check git worktree {}, so it was left as it is ({what}): {e}",
             dir.display()
@@ -261,7 +275,26 @@ fn worktree(root: Option<&Path>, address: &str, held: &[PathBuf], what: &str, ou
     }
 }
 
-/// Why the git worktree at `dir` isn't clean, or `None` when it is:
+/// All worktree checks use the repository's administrative directory.
+pub(crate) fn worktree_git(
+    admin: &Path,
+    dir: &Path,
+) -> impl Fn(&Path, &[&str], &str) -> Result<String, String> + use<> {
+    let mut trusted = vec![
+        format!("--git-dir={}", admin.display()),
+        format!("--work-tree={}", dir.display()),
+    ];
+    trusted.extend(HARDENED.map(str::to_owned));
+    move |dir, args, input| git_input(dir, &trusted, args, input)
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct WorktreeInputs {
+    pub(crate) tips: String,
+    remotes: String,
+}
+
+/// Find the inputs to the content proof for a clean worktree. Reject:
 /// - no other repository or worktree inside it, even in ignored folders
 ///   (`git worktree remove` would delete it with the rest);
 /// - no modified, staged or untracked (non-ignored) files, and no file git
@@ -273,22 +306,19 @@ fn worktree(root: Option<&Path>, address: &str, held: &[PathBuf], what: &str, ou
 /// repository (from [`crate::worktree::admin_dir`]), never through `dir`'s
 /// `.git` file, which whoever works in `dir` can point at a repository whose
 /// configuration runs commands; and with no hooks or file-system monitor.
-pub(crate) fn clean_worktree(admin: &Path, dir: &Path) -> Result<Option<String>, String> {
+pub(crate) fn worktree_inputs(
+    git: &impl Fn(&Path, &[&str], &str) -> Result<String, String>,
+    dir: &Path,
+) -> Result<Result<WorktreeInputs, String>, String> {
+    let git = |dir: &Path, args: &[&str]| git(dir, args, "");
     if nested_git(dir).map_err(|e| format!("cannot read it: {e}"))? {
-        return Ok(Some("another repository or worktree inside it".into()));
+        return Ok(Err("another repository or worktree inside it".into()));
     }
-    let trusted: Vec<String> = [
-        "--git-dir".to_string(),
-        admin.display().to_string(),
-        "--work-tree".to_string(),
-        dir.display().to_string(),
-    ]
-    .into_iter()
-    .chain(HARDENED.iter().map(|s| s.to_string()))
-    .collect();
-    let git = |dir: &Path, args: &[&str]| git_with(dir, &trusted, args);
     let top = git(dir, &["rev-parse", "--show-toplevel"])?;
-    let same = |a: &Path, b: &Path| a.canonicalize().ok() == b.canonicalize().ok();
+    let same = |a: &Path, b: &Path| {
+        a.canonicalize()
+            .is_ok_and(|a| b.canonicalize().ok() == Some(a))
+    };
     if !same(Path::new(top.trim()), dir) {
         return Err(format!("git places its top at {}", top.trim()));
     }
@@ -302,31 +332,40 @@ pub(crate) fn clean_worktree(admin: &Path, dir: &Path) -> Result<Option<String>,
         ],
     )?;
     if !status.trim().is_empty() {
-        return Ok(Some("uncommitted or untracked changes".into()));
+        return Ok(Err("uncommitted or untracked changes".into()));
     }
     let tagged = git(dir, &["ls-files", "-v"])?;
     if tagged.lines().any(|line| !line.starts_with("H ")) {
-        return Ok(Some("files git is told to skip or assume unchanged".into()));
+        return Ok(Err("files git is told to skip or assume unchanged".into()));
     }
     let mut tips = git(dir, &["rev-parse", "HEAD"])?;
     tips.push_str(&git(dir, &["log", "-g", "--format=%H", "HEAD"])?);
-    tips.push_str(&git(
-        dir,
-        &["for-each-ref", "--format=%(objectname)", "refs/worktree/"],
-    )?);
-    let tips: std::collections::BTreeSet<&str> = tips.split_whitespace().collect();
-    let mut args = vec!["rev-list"];
-    args.extend(tips.iter().copied());
-    args.extend(["--not", "--remotes"]);
-    let unpushed = git(dir, &args)?;
+    let object_names = |prefix| git(dir, &["for-each-ref", "--format=%(objectname)", prefix]);
+    tips.push_str(&object_names("refs/worktree/")?);
+    let remotes = object_names("refs/remotes/")?;
+    Ok(Ok(WorktreeInputs { tips, remotes }))
+}
+
+pub(crate) fn unaccounted(
+    run: &impl Fn(&Path, &[&str], &str) -> Result<String, String>,
+    dir: &Path,
+    inputs: &WorktreeInputs,
+) -> Result<Option<String>, String> {
+    use std::fmt::Write;
+    let git = |dir: &Path, args: &[&str]| run(dir, args, "");
+    let tips: std::collections::BTreeSet<&str> = inputs.tips.split_whitespace().collect();
+    let mut remotes: std::collections::BTreeSet<&str> = inputs.remotes.split_whitespace().collect();
+    #[cfg(feature = "test-support")]
+    crate::bus::store::mutation_pause("BORGCHART_TEST_INSPECT_PAUSE").map_err(|e| e.message)?;
+    let mut revisions = inputs.tips.clone();
+    for remote in &remotes {
+        writeln!(revisions, "^{remote}").unwrap();
+    }
+    let rev_list = |revs: &str| run(dir, &["rev-list", "--stdin"], revs);
+    let unpushed = rev_list(&revisions)?;
     if unpushed.trim().is_empty() {
         return Ok(None);
     }
-    let remotes = git(
-        dir,
-        &["for-each-ref", "--format=%(objectname)", "refs/remotes/"],
-    )?;
-    let mut remotes: std::collections::BTreeSet<&str> = remotes.split_whitespace().collect();
     let mut comparison_note = "";
     if !remotes.is_empty() {
         // Even an unused configured driver makes a content check unsafe. Git
@@ -367,13 +406,13 @@ pub(crate) fn clean_worktree(admin: &Path, dir: &Path) -> Result<Option<String>,
                 {
                     // A proven tip accounts for its ancestors too, just like
                     // a pushed tip does (including multi-commit squashes).
-                    args.push(tip);
+                    writeln!(revisions, "^{tip}").unwrap();
                     break;
                 }
             }
         }
     }
-    let remaining = git(dir, &args)?;
+    let remaining = rev_list(&revisions)?;
     if remaining.trim().is_empty() {
         return Ok(None);
     }
@@ -387,17 +426,21 @@ pub(crate) fn clean_worktree(admin: &Path, dir: &Path) -> Result<Option<String>,
     )))
 }
 
-/// Whether a `.git` (file or folder) sits anywhere below `dir`'s top,
-/// never following a symlink.
+/// Whether another Git repository sits inside the worktree.
 fn nested_git(dir: &Path) -> std::io::Result<bool> {
     let mut stack = vec![dir.to_path_buf()];
     while let Some(next) = stack.pop() {
+        if next != dir && next.join("HEAD").is_file() && next.join("objects").is_dir() {
+            return Ok(true);
+        }
         for entry in std::fs::read_dir(&next)? {
             let entry = entry?;
-            if next != dir && entry.file_name() == ".git" {
+            let dot_git = entry.file_name() == ".git";
+            let directory = entry.file_type()?.is_dir();
+            if dot_git && (next != dir || directory) {
                 return Ok(true);
             }
-            if entry.file_type()?.is_dir() && !(next == dir && entry.file_name() == ".git") {
+            if directory && !dot_git {
                 stack.push(entry.path());
             }
         }
@@ -422,13 +465,18 @@ pub(crate) const HARDENED: [&str; 4] = [
 /// the caller's `GIT_*` settings, within [`GIT_LIMIT`]; its output, or why
 /// it failed.
 pub(crate) fn git_with(dir: &Path, pre: &[String], args: &[&str]) -> Result<String, String> {
+    git_input(dir, pre, args, "")
+}
+
+fn git_input(dir: &Path, pre: &[String], args: &[&str], input: &str) -> Result<String, String> {
     let mut command = std::process::Command::new("git");
     for (key, _) in std::env::vars_os() {
         if key.to_string_lossy().starts_with("GIT_") {
             command.env_remove(key);
         }
     }
-    run_git(&mut command, dir, pre, args)
+    let input = (!input.is_empty()).then_some(input.as_bytes());
+    run_git(&mut command, dir, pre, args, input)
 }
 
 /// Reach origin using the caller's credential configuration, without letting
@@ -451,7 +499,7 @@ pub(crate) fn git_network(dir: &Path, args: &[&str]) -> Result<String, String> {
     }
     command.env("GIT_TERMINAL_PROMPT", "0");
     let hardened = HARDENED.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    run_git(&mut command, dir, &hardened, args)
+    run_git(&mut command, dir, &hardened, args, None)
 }
 
 fn run_git(
@@ -459,6 +507,7 @@ fn run_git(
     dir: &Path,
     pre: &[String],
     args: &[&str],
+    input: Option<&[u8]>,
 ) -> Result<String, String> {
     // Untranslated messages: callers tell "not a git repository" from other
     // failures by git's English text.
@@ -474,7 +523,7 @@ fn run_git(
         stdout_bytes: 64 << 20,
         stderr_bytes: 64 << 10,
     };
-    let output = crate::bounded_process::run(command, None, limits).map_err(|e| match e {
+    let output = crate::bounded_process::run(command, input, limits).map_err(|e| match e {
         crate::bounded_process::Error::Deadline => {
             format!(
                 "git {what} did not finish within {} seconds",
@@ -492,18 +541,55 @@ fn run_git(
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+/// Remove a state entry from brg's state home without following links.
+pub(crate) fn remove_state_tree(path: &Path) -> std::io::Result<()> {
+    use rustix::fs::{AtFlags, Dir, Mode, OFlags, fchmod, fstat, open, openat, unlinkat};
+    use rustix::io::Errno;
+    use std::{os::fd::AsFd, path::Component};
+    const FLAGS: OFlags = OFlags::RDONLY
+        .union(OFlags::DIRECTORY)
+        .union(OFlags::NOFOLLOW)
+        .union(OFlags::CLOEXEC);
+    fn remove(parent: &impl AsFd, name: impl rustix::path::Arg + Copy) -> rustix::io::Result<()> {
+        let dir = match openat(parent, name, FLAGS, Mode::empty()) {
+            Ok(dir) => dir,
+            Err(Errno::NOTDIR | Errno::LOOP) => return unlinkat(parent, name, AtFlags::empty()),
+            Err(e) => return Err(e),
+        };
+        let mode = Mode::from_raw_mode(fstat(&dir)?.st_mode);
+        if !mode.contains(Mode::RWXU) {
+            fchmod(&dir, mode | Mode::RWXU)?;
+        }
+        for entry in Dir::read_from(&dir)? {
+            let entry = entry?;
+            if !matches!(entry.file_name().to_bytes(), b"." | b"..")
+                && let Err(e) = remove(&dir, entry.file_name())
+                && e != Errno::NOENT
+            {
+                return Err(e);
+            }
+        }
+        unlinkat(parent, name, AtFlags::REMOVEDIR)
+    }
+
+    let home = state::state_home();
+    let relative = path.strip_prefix(&home).map_err(std::io::Error::other)?;
+    let mut parent = open(&home, FLAGS.difference(OFlags::NOFOLLOW), Mode::empty())?;
+    let mut parts = relative.components().peekable();
+    while let Some(Component::Normal(name)) = parts.next() {
+        if parts.peek().is_none() {
+            return remove(&parent, name).map_err(Into::into);
+        }
+        parent = openat(parent, name, FLAGS, Mode::empty())?;
+    }
+    Err(std::io::Error::other("invalid state path"))
+}
+
 /// Remove a state folder brg owns, if it is there.
 fn remove_state(path: &Path, what: &str, out: &mut Outcome) {
-    let Ok(meta) = path.symlink_metadata() else {
-        return;
-    };
-    let removed = if meta.is_dir() {
-        std::fs::remove_dir_all(path)
-    } else {
-        std::fs::remove_file(path)
-    };
-    match removed {
+    match remove_state_tree(path) {
         Ok(()) => out.removed(path, what),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => out.error(format!("cannot remove {}: {e}", path.display())),
     }
 }

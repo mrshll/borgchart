@@ -3291,11 +3291,13 @@ pub fn delete_member(mut inst: Instance, name: &str, force: bool) -> Result<Vec<
             }
         ));
     }
+    let mut lines = Vec::new();
+    let worktrees = worktrees_to_remove(&[inst.at(&id)], &inst, &lock, force, &mut lines)?;
     // No bus means no publication lock to create; a stray lock would make
     // an otherwise empty messages folder look damaged on its next start.
     let no_bus = crate::bus::store::open(&inst.state)
         .is_err_and(|f| f.code == crate::bus::outcome::Code::NotConfigured);
-    let _bus_lock = if no_bus {
+    let bus_lock = if no_bus {
         None
     } else {
         lifecycle::lock_bus(&inst.state)?
@@ -3337,13 +3339,6 @@ pub fn delete_member(mut inst: Instance, name: &str, force: bool) -> Result<Vec<
             ));
         }
     }
-    let mut lines = Vec::new();
-    let worktrees = worktrees_to_remove(
-        &[(crate::worktree::root_folder(&inst.id)?, inst.at(&id))],
-        &crate::cleanup::other_tree_folders(&lock.load()?, &inst.id),
-        force,
-        &mut lines,
-    )?;
     let issued = inst.record.members.get_mut(&id).expect("resolved member");
     issued.deleted = true;
     issued.cwd = None;
@@ -3352,16 +3347,25 @@ pub fn delete_member(mut inst: Instance, name: &str, force: bool) -> Result<Vec<
     }
     // Save the tombstone first: even a partial cleanup cannot restore routing.
     lock.save_instance(&inst.state, &inst.record)?;
-    if let Some(mut meta) = state::read_meta(&inst.state)? {
-        meta.members.remove(&id);
+    drop(bus_lock);
+    #[cfg(feature = "test-support")]
+    store::mutation_pause("BORGCHART_TEST_DELETE_REMOVE_PAUSE").map_err(|e| e.message)?;
+    let state_result = remove_member_state(&inst.state, &id);
+    lines.insert(0, format!("deleted {}; its ID stays issued", inst.at(&id)));
+    finish_delete(worktrees, lines, [state_result], |_| Some(&inst.id))
+}
+
+fn remove_member_state(state: &StateDir, id: &str) -> Result<(), String> {
+    if let Some(mut meta) = state::read_meta(state)? {
+        meta.members.remove(id);
         write_private(
-            &inst.state.meta_file(),
+            &state.meta_file(),
             &serde_json::to_vec_pretty(&meta).map_err(|e| e.to_string())?,
         )
         .map_err(|e| format!("cannot write state: {e}"))?;
     }
-    for dir in [inst.state.member_dir(&id), inst.state.member_tmp(&id)] {
-        match std::fs::remove_dir_all(dir) {
+    for dir in [state.member_dir(id), state.member_tmp(id)] {
+        match crate::cleanup::remove_state_tree(&dir) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => {
@@ -3371,42 +3375,47 @@ pub fn delete_member(mut inst: Instance, name: &str, force: bool) -> Result<Vec<
             }
         }
     }
-    let _ = std::fs::remove_file(inst.state.exec_file(&id));
-    let _ = std::fs::remove_file(inst.state.lock_file(&id));
-    lines.insert(0, format!("deleted {}; its ID stays issued", inst.at(&id)));
-    remove_worktrees(worktrees, &mut lines);
-    Ok(lines)
+    let _ = std::fs::remove_file(state.exec_file(id));
+    let _ = std::fs::remove_file(state.lock_file(id));
+    Ok(())
 }
 
-/// Before a delete, the worktrees brg added for `targets` (each its tree's
-/// top folder, and the member's or child team's address) that it can
-/// remove afterwards. One with work in it (or that git can't check) refuses
-/// the delete, or with `force` stays where it is, which `lines` says.
+/// Before a delete, check which worktrees brg can remove afterwards.
 fn worktrees_to_remove(
-    targets: &[(PathBuf, String)],
-    held: &[PathBuf],
+    targets: &[String],
+    inst: &Instance,
+    lock: &registry::Lock,
     force: bool,
     lines: &mut Vec<String>,
-) -> Result<Vec<(PathBuf, PathBuf)>, String> {
-    let mut remove = Vec::new();
+) -> Result<Vec<crate::worktree::Checked>, String> {
+    let root = crate::worktree::root_folder(&inst.id)?;
+    let held = crate::cleanup::other_tree_folders(&lock.load()?, &inst.id);
+    let mut checked = Vec::new();
     let mut refused = Vec::new();
-    for (from, address) in targets {
+    for address in targets {
         let dir = crate::worktree::path(address);
-        let why = match crate::worktree::unsaved(from, &dir) {
-            Ok(None) => {
-                if dir.symlink_metadata().is_ok() {
-                    if crate::cleanup::in_use(&dir, held) {
+        let inspection = crate::worktree::inspect(&root, &dir);
+        checked.push((address, dir, inspection));
+    }
+    let mut remove = Vec::new();
+    for (address, dir, inspection) in checked {
+        let why = match inspection {
+            Ok(Ok(None)) => continue,
+            Ok(Ok(Some(mut check))) => match check.recheck() {
+                Ok(()) => {
+                    if crate::cleanup::in_use(&dir, &held) {
                         lines.push(format!(
                             "left worktree {}: another tree uses it",
                             dir.display()
                         ));
                     } else {
-                        remove.push((from.clone(), dir));
+                        remove.push(check);
                     }
+                    continue;
                 }
-                continue;
-            }
-            Ok(Some(why)) => why,
+                Err(e) => e,
+            },
+            Ok(Err(why)) => why,
             Err(e) => format!("a state git can't check ({e})"),
         };
         if force {
@@ -3428,16 +3437,35 @@ fn worktrees_to_remove(
     }
 }
 
-/// Remove worktrees [`worktrees_to_remove`] found clean, saying so in `lines`.
-fn remove_worktrees(worktrees: Vec<(PathBuf, PathBuf)>, lines: &mut Vec<String>) {
-    for (from, dir) in worktrees {
-        lines.push(match crate::worktree::remove(&from, &dir) {
+/// Report every result after routing has changed, including partial cleanup.
+fn finish_delete<'a>(
+    worktrees: Vec<crate::worktree::Checked>,
+    mut lines: Vec<String>,
+    cleanup_results: impl IntoIterator<Item = Result<(), String>>,
+    cleanup_team: impl Fn(&Path) -> Option<&'a str>,
+) -> Result<Vec<String>, String> {
+    let before_errors = lines.len();
+    lines.extend(cleanup_results.into_iter().filter_map(Result::err));
+    let mut failed = lines.len() != before_errors;
+    for mut check in worktrees {
+        let result = check.remove();
+        let dir = &check.dir;
+        lines.push(match result {
             Ok(()) => format!("removed worktree {}", dir.display()),
-            Err(e) => format!(
-                "worktree {} could not be removed ({e}); brg cleanup tries again",
-                dir.display()
-            ),
+            Err(e) => {
+                failed = true;
+                let next = cleanup_team(dir).map_or_else(
+                    || check.manual_removal(),
+                    |team| format!("save its work, then run: brg cleanup {team}"),
+                );
+                format!("left worktree {} ({e}); {next}", dir.display())
+            }
         });
+    }
+    if failed {
+        Err(lines.join("\n"))
+    } else {
+        Ok(lines)
     }
 }
 
@@ -3507,6 +3535,16 @@ pub fn delete(mut inst: Instance, force: bool) -> Result<Vec<String>, String> {
             inst.id
         ));
     }
+    let mut lines = Vec::new();
+    let mut targets: Vec<_> = inst
+        .record
+        .kept_members()
+        .map(|(id, _)| inst.at(id))
+        .collect();
+    if inst.id.contains('/') {
+        targets.push(inst.id.clone());
+    }
+    let worktrees = worktrees_to_remove(&targets, &inst, &lock, force, &mut lines)?;
     // Serialize the open-work check and tombstone with publications anywhere in the tree.
     let paths = StorePaths::new(&inst.state);
     let bus_lock = if paths.identity().exists() {
@@ -3550,27 +3588,12 @@ pub fn delete(mut inst: Instance, force: bool) -> Result<Vec<String>, String> {
             ));
         }
     }
-    let mut lines = Vec::new();
-    let root = crate::worktree::root_folder(&inst.id)?;
-    let mut targets: Vec<(PathBuf, String)> = inst
-        .record
-        .kept_members()
-        .map(|(id, _)| (root.clone(), inst.at(id)))
-        .collect();
-    if inst.id.contains('/') {
-        targets.push((root, inst.id.clone()));
-    }
-    let worktrees = worktrees_to_remove(
-        &targets,
-        &crate::cleanup::other_tree_folders(&lock.load()?, &inst.id),
-        force,
-        &mut lines,
-    )?;
     #[cfg(feature = "test-support")]
     store::mutation_pause("BORGCHART_TEST_DELETE_PAUSE").map_err(|e| e.message)?;
     let mut registry = lock.load()?;
     registry.instances.remove(&inst.id);
-    if let Some((parent_id, copy_id)) = inst.id.rsplit_once('/') {
+    let parent = inst.id.rsplit_once('/');
+    if let Some((parent_id, copy_id)) = parent {
         let parent_state = StateDir::new(parent_id);
         let mut parent = registry::read_instance(&parent_state)?;
         if let Some(copy) = parent.copies.get_mut(copy_id) {
@@ -3580,19 +3603,21 @@ pub fn delete(mut inst: Instance, force: bool) -> Result<Vec<String>, String> {
         lock.save_instance(&parent_state, &parent)?;
     }
     lock.save(&registry)?;
-    if !inst.id.contains('/') {
-        secrets::remove(&inst.id, &lock)?;
-    }
     drop(bus_lock);
+    let secrets_result = if parent.is_none() {
+        secrets::remove(&inst.id, &lock).map(|_| ())
+    } else {
+        Ok(())
+    };
     drop(state_lock);
     #[cfg(feature = "test-support")]
     store::mutation_pause("BORGCHART_TEST_DELETE_REMOVE_PAUSE").map_err(|e| e.message)?;
-    std::fs::remove_dir_all(&inst.state.root)
-        .map_err(|e| format!("cannot remove {}: {e}", inst.state.root.display()))?;
+    let state_result = crate::cleanup::remove_state_tree(&inst.state.root)
+        .map_err(|e| format!("cannot remove {}: {e}", inst.state.root.display()));
     let own_worktree = crate::worktree::path(&inst.id);
     lines.insert(
         0,
-        if worktrees.iter().any(|(_, dir)| dir == &own_worktree) {
+        if worktrees.iter().any(|check| check.dir == own_worktree) {
             format!("deleted {}", inst.id)
         } else {
             format!(
@@ -3602,8 +3627,9 @@ pub fn delete(mut inst: Instance, force: bool) -> Result<Vec<String>, String> {
             )
         },
     );
-    remove_worktrees(worktrees, &mut lines);
-    Ok(lines)
+    finish_delete(worktrees, lines, [secrets_result, state_result], |dir| {
+        parent.filter(|_| dir == own_worktree).map(|(id, _)| id)
+    })
 }
 
 /// `brg destroy <root>`: stop the whole tree, then forget it: every
@@ -3676,24 +3702,29 @@ pub fn reset(inst: Instance, warn: impl FnOnce(String)) -> Result<crate::cleanup
             ));
         }
     }
-    // Publications anywhere in the tree wait here, then find it gone.
-    let bus_lock = lifecycle::lock_bus(&root.state)?;
     let mut registry = lock.load()?;
+    // Refuse a damaged lock before removing folders. Git runs outside it.
+    drop(lifecycle::lock_bus(&root.state)?);
     let mut out = crate::cleanup::tree_folders(&tree, &registry);
     out.lines.splice(0..0, stopped);
+    let report = |e| format!("{}\n{e}", out.lines.join("\n"));
+    // Publications anywhere in the tree wait here, then find it gone.
+    let bus_lock = lifecycle::lock_bus(&root.state).map_err(report)?;
     for inst in &tree {
         registry.instances.remove(&inst.id);
     }
-    lock.save(&registry)?;
-    secrets::remove(&root.id, &lock)?;
-    std::fs::remove_dir_all(&root.state.root).map_err(|e| {
-        format!(
+    lock.save(&registry).map_err(report)?;
+    drop(bus_lock);
+    secrets::remove(&root.id, &lock).map_err(report)?;
+    #[cfg(feature = "test-support")]
+    store::mutation_pause("BORGCHART_TEST_DELETE_REMOVE_PAUSE").map_err(|e| report(e.message))?;
+    crate::cleanup::remove_state_tree(&root.state.root).map_err(|e| {
+        report(format!(
             "{} is forgotten, but its state folder {} could not be removed ({e}); remove it with: brg cleanup",
             root.id,
             root.state.root.display()
-        )
+        ))
     })?;
-    drop(bus_lock);
     drop(state_locks);
     out.lines.push(format!(
         "destroyed {}: its registrations, state, notes and messages are deleted; its working folder {} was left as it is",

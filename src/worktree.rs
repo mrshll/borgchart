@@ -14,7 +14,9 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::cleanup::{HARDENED, clean_worktree, git_network, git_with};
+use crate::cleanup::{
+    HARDENED, WorktreeInputs, git_network, git_with, unaccounted, worktree_git, worktree_inputs,
+};
 
 /// A selected clone and its fetched commit, used only during creation.
 pub struct Start {
@@ -308,26 +310,106 @@ pub fn admin_dir(root: &Path, dir: &Path) -> Result<(PathBuf, PathBuf), String> 
     found.ok_or_else(|| format!("git in {} has no record of this worktree", root.display()))
 }
 
-/// Why the worktree at `dir`, in the tree whose top folder is `root`, can't
-/// be removed without losing work, or `None` when it can (or isn't there).
-pub fn unsaved(root: &Path, dir: &Path) -> Result<Option<String>, String> {
-    if dir.symlink_metadata().is_err() {
-        return Ok(None);
+/// Check whether a registered worktree can be removed without losing work.
+pub(crate) fn inspect(root: &Path, dir: &Path) -> Result<Result<Option<Checked>, String>, String> {
+    match dir.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Ok(None)),
+        Err(e) => return Err(e.to_string()),
+        Ok(meta) if !meta.is_dir() => return Err("it is not a directory".into()),
+        Ok(_) => {}
     }
-    let (_, admin) = admin_dir(root, dir)?;
-    clean_worktree(&admin, dir)
+    let (repository, admin) = admin_dir(root, dir)?;
+    let git = worktree_git(&admin, dir);
+    let inputs = match worktree_inputs(&git, dir)? {
+        Ok(inputs) => inputs,
+        Err(why) => return Ok(Err(why)),
+    };
+    if let Some(why) = unaccounted(&git, dir, &inputs)? {
+        return Ok(Err(why));
+    }
+    Ok(Ok(Some(Checked {
+        dir: dir.to_owned(),
+        root: root.to_owned(),
+        repository,
+        admin,
+        inputs,
+    })))
 }
 
-/// Remove the worktree at `dir`, in the tree whose top folder is `root`, if
-/// it is there.
-pub fn remove(root: &Path, dir: &Path) -> Result<(), String> {
+/// A clean worktree and the inputs used to check its history.
+pub(crate) struct Checked {
+    pub dir: PathBuf,
+    root: PathBuf,
+    repository: PathBuf,
+    admin: PathBuf,
+    inputs: WorktreeInputs,
+}
+
+impl Checked {
+    fn sample(&self) -> Result<WorktreeInputs, String> {
+        let meta = self.dir.symlink_metadata().map_err(|e| e.to_string())?;
+        if !meta.is_dir() {
+            return Err("it is not a directory".into());
+        }
+        let (repo, admin) = admin_dir(&self.root, &self.dir)?;
+        if repo != self.repository || admin != self.admin {
+            return Err("its Git registration changed".into());
+        }
+        worktree_inputs(&worktree_git(&admin, &self.dir), &self.dir)?
+    }
+
+    pub(crate) fn recheck(&mut self) -> Result<(), String> {
+        let inputs = self.sample()?;
+        if inputs.tips != self.inputs.tips {
+            return Err("its Git history changed during inspection".into());
+        }
+        if inputs != self.inputs {
+            let git = worktree_git(&self.admin, &self.dir);
+            unaccounted(&git, &self.dir, &inputs)?.map_or(Ok(()), Err)?;
+            // Resample after refreshing, which may take time.
+            if self.sample()? != inputs {
+                return Err("history or remote-tracking refs changed mid-refresh".into());
+            }
+            self.inputs = inputs;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn remove(&mut self) -> Result<(), String> {
+        self.recheck()?;
+        remove_from(&self.repository, &self.dir)
+    }
+
+    pub(crate) fn manual_removal(&self) -> String {
+        manual_removal(&self.repository, &self.admin, &self.dir)
+    }
+}
+
+pub(crate) fn manual_removal(repo: &Path, admin: &Path, dir: &Path) -> String {
+    use crate::state::shell_quote;
+    let dir = shell_quote(&dir.to_string_lossy());
+    let admin = shell_quote(&admin.to_string_lossy());
+    let repo = shell_quote(&repo.to_string_lossy());
+    let options = "-c core.fsmonitor=false -c core.hooksPath=/dev/null";
+    let git = format!("git {options} --git-dir={admin} --work-tree={dir}");
+    format!(
+        "inspect the worktree:\n  {git} status --short\n  {git} log -g HEAD\n  {git} for-each-ref refs/worktree/\nafter saving its work, run:\n  git -C {repo} {options} worktree remove {dir}"
+    )
+}
+
+/// Remove a newly added worktree during launch rollback.
+pub(crate) fn remove(root: &Path, dir: &Path) -> Result<(), String> {
     if dir.symlink_metadata().is_err() {
         return Ok(());
     }
     let (repository, _) = admin_dir(root, dir)?;
+    remove_from(&repository, dir)
+}
+
+fn remove_from(repository: &Path, dir: &Path) -> Result<(), String> {
     let hardened: Vec<String> = HARDENED.iter().map(|s| s.to_string()).collect();
     git_with(
-        &repository,
+        repository,
         &hardened,
         &["worktree", "remove", &dir.to_string_lossy()],
     )

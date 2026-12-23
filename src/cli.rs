@@ -226,14 +226,14 @@ enum Command {
     /// the member running delete, and a worktree brg added that holds uncommitted or
     /// untracked changes or committed work not accounted for by remote-tracking
     /// refs, need --force; child team history stays in the tree store.
+    /// If the last worktree check fails after deletion, brg keeps it and exits 1.
     Delete {
         /// `<team>`, or `<team>/<member>`. A bare role is refused.
         #[arg(add = crate::complete::targets())]
         target: String,
         /// Delete even with unread messages, unreadable message storage, or
-        /// worktrees with work in them (those are left as they are; a clean
-        /// worktree brg added is always removed). Running members, unknown
-        /// liveness and members with kept children or child teams are always refused.
+        /// worktrees with work in them (those are left as they are). Running members,
+        /// unknown liveness and members with kept children or child teams are always refused.
         #[arg(long)]
         force: bool,
     },

@@ -385,7 +385,11 @@ fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
 
 /// The registry as it is now, read without the lock. Creates nothing.
 pub fn load() -> Result<Registry, String> {
-    Ok(read_json(&registry_file())?.unwrap_or(Registry {
+    load_at(&state::state_home())
+}
+
+pub(crate) fn load_at(home: &Path) -> Result<Registry, String> {
+    Ok(read_json(&home.join("registry.json"))?.unwrap_or(Registry {
         schema: SCHEMA,
         ..Registry::default()
     }))

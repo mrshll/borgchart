@@ -71,6 +71,50 @@ fn registered(env: &Env) -> Vec<String> {
 }
 
 #[test]
+fn a_send_that_passed_preflight_cannot_publish_to_a_forgotten_tree() {
+    use std::process::Stdio;
+
+    let env = Env::new();
+    let root = env.create("oncall", "work/a");
+    let lead = env.member(&root, "lead");
+    let recipient = format!("{root}/{lead}");
+    let publish_gate = env.path("publish");
+    let publishing = env
+        .cmd(&["msg", "send", &recipient, "Late message"])
+        .env("BORGCHART_TEST_PUBLISH_PAUSE", &publish_gate)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    env.wait_for("send preflight", || {
+        publish_gate.with_extension("waiting").exists()
+    });
+    let remove_gate = env.path("remove");
+    let destroying = env
+        .cmd(&["destroy", &root])
+        .env("BORGCHART_TEST_DELETE_REMOVE_PAUSE", &remove_gate)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    env.wait_for("unregistration", || {
+        remove_gate.with_extension("waiting").exists()
+    });
+    assert!(!registered(&env).contains(&root));
+    assert!(
+        env.path(&format!("state/{root}/messages/store.json"))
+            .is_file()
+    );
+    fs::write(&publish_gate, b"").unwrap();
+    let sent = publishing.wait_with_output().unwrap();
+    fs::write(&remove_gate, b"").unwrap();
+    let destroyed = destroying.wait_with_output().unwrap();
+    assert!(!sent.status.success(), "{}", both(&sent));
+    assert!(destroyed.status.success(), "{}", both(&destroyed));
+    assert!(!env.path(&format!("state/{root}")).exists());
+}
+
+#[test]
 fn destroy_stops_and_forgets_a_tree_so_create_starts_it_fresh() {
     let env = tree_env();
     let root = env.create("oncall", "work/a");
@@ -189,6 +233,54 @@ fn destroy_refuses_members_child_teams_and_trees_it_cannot_confirm_stopped() {
     fs::write(incarnation, original).unwrap();
     env.ok(&["stop", &root]);
     env.tmux(&["kill-session", "-t", "=sentinel"]);
+}
+
+#[test]
+fn destroy_with_a_broken_message_lock_leaves_registered_worktrees_intact() {
+    use std::os::unix::fs::symlink;
+
+    let env = tree_env();
+    let root = env.create("oncall", "work/a");
+    let (_, folder) = started_copy(&env, &root);
+    env.ok(&["stop", "-r", &root]);
+    let lock = env.path(&format!("state/{root}/messages/lock"));
+    fs::remove_file(&lock).unwrap();
+    symlink("missing-lock", &lock).unwrap();
+
+    let refused = env.fails(&["destroy", &root]);
+    assert!(registered(&env).contains(&root), "{refused}");
+    assert!(folder.join("README").is_file(), "{refused}");
+}
+
+#[test]
+fn destroy_reports_worktrees_removed_before_a_later_message_lock_failure() {
+    use std::os::unix::fs::symlink;
+    use std::process::Stdio;
+
+    let env = tree_env();
+    let root = env.create("oncall", "work/a");
+    let (_, folder) = started_copy(&env, &root);
+    let lock = env.path(&format!("state/{root}/messages/lock"));
+    let gate = env.path("inspect");
+    let destroying = env
+        .cmd(&["destroy", &root])
+        .env("BORGCHART_TEST_INSPECT_PAUSE", &gate)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    env.wait_for("worktree inspection", || {
+        gate.with_extension("waiting").exists()
+    });
+    fs::remove_file(&lock).unwrap();
+    symlink("missing-lock", &lock).unwrap();
+    fs::write(&gate, b"").unwrap();
+    let out = destroying.wait_with_output().unwrap();
+    let text = both(&out);
+    assert!(!out.status.success(), "{text}");
+    assert!(registered(&env).contains(&root), "{text}");
+    assert!(!folder.exists(), "{text}");
+    assert!(text.contains(&folder.display().to_string()), "{text}");
 }
 
 #[test]
