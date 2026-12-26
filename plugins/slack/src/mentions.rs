@@ -24,6 +24,8 @@ pub struct Request {
     pub channel: String,
     pub ts: String,
     pub thread: String,
+    #[serde(skip)]
+    pub unrecorded_post: bool,
     user: String,
     text: String,
     at: u64,
@@ -38,13 +40,32 @@ fn now() -> u64 {
 fn filename(channel: &str, ts: &str) -> String {
     format!("req-{channel}-{ts}.json")
 }
+pub fn post_channel(channel: &str) -> bool {
+    api::valid_channel(channel) && api::csv(&api::var("SLACK_POST_CHANNELS")).contains(channel)
+}
 pub fn resolve(api: &Api, target: &str) -> Result<Request> {
     if let Some((c, ts)) = target
         .split_once('-')
         .filter(|(c, ts)| api::valid_channel(c) && api::valid_ts(ts))
     {
-        let request: Request = State::from_env()?.read_json(&filename(c, ts));
-        if request.channel == c
+        let record = if std::env::var_os("BORGCHART_STATE_DIR").is_some() {
+            State::from_env()?.read_json_strict::<Request>(&filename(c, ts))
+        } else {
+            Ok(None)
+        };
+        if let Ok(None) = record
+            && post_channel(c)
+        {
+            return Ok(Request {
+                channel: c.into(),
+                ts: ts.into(),
+                thread: ts.into(),
+                unrecorded_post: true,
+                ..Request::default()
+            });
+        }
+        if let Ok(Some(request)) = record
+            && request.channel == c
             && request.ts == ts
             && api::valid_ts(&request.thread)
             && now().saturating_sub(request.at) <= RETENTION
@@ -104,6 +125,7 @@ fn accept(envelope: &Value, bot: &str, team: &str, users: &BTreeSet<String>) -> 
         channel: c.into(),
         ts: ts.into(),
         thread: thread.into(),
+        unrecorded_post: false,
         user: user.into(),
         text: clipped(&api::safe(text), 4000, usize::MAX),
         at: now(),

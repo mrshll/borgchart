@@ -157,8 +157,9 @@ unrestricted plugin target.
 
 Request IDs look like `C0000EXAMPLE-1700000000.000100`. `thread`, `reply` and
 `react` accept them: reads/replies use the recorded channel and root thread;
-reactions use the request message. Missing or expired IDs fail before a Slack
-call. Timestamp targets still use `SLACK_CHANNEL_ID`; `read` and `page` remain
+reactions use the request message. Expired records fail before a Slack call.
+For IDs without a record, see [Starting messages](#starting-messages).
+Timestamp targets still use `SLACK_CHANNEL_ID`; `read` and `page` remain
 channel-only. Grant a member actions from only one Slack entry.
 
 A request stores at most 4,000 characters with a visible truncation marker.
@@ -202,6 +203,31 @@ it does not filter mentions of another app's bot. Unset or any other value
 preserves ordinary watch behavior. Mention intake needs only `app_mention`,
 not a `message.channels` subscription.
 
+## Starting messages
+
+A second team can post as the same bot with only `SLACK_BOT_TOKEN` and
+`SLACK_POST_CHANNELS`. Posting needs no listener. Keep one Socket Mode
+listener per app. Invite the bot to each channel and grant it `chat:write`.
+
+```yaml
+plugins:
+  slack:
+    env:
+      SLACK_BOT_TOKEN:
+      SLACK_POST_CHANNELS: C0000NEWS,C0000TEST
+    actions:
+      post: brg-slack post <channel_id> <text>
+      reply: brg-slack reply <message_id> <text>
+      thread: brg-slack thread <message_id>
+      react: brg-slack react <message_id> <reaction>
+```
+
+Use the printed ID or any `<channel>-<ts>` in a listed channel. When there
+is no request record, `reply` and `thread` take the timestamp as the thread
+root and `react` targets that message. Other channels require a request record.
+Only `post` and replies to these unrecorded IDs allow `<@USER>` in the text,
+and only for IDs listed in `SLACK_MENTION_USERS`.
+
 ## Actions
 
 - `watch [--once]`: listen for channel message events and deliver ID notices;
@@ -209,7 +235,7 @@ not a `message.channels` subscription.
 - `read <ts>`: read a top-level post and the title, title link and text of its
   first four attachments. Attachment output adds at most 2,000 characters per
   post, including line prefixes and a `[truncated]` marker if either limit is exceeded.
-- `thread <ts-or-request-id>`: read up to 200 thread
+- `thread <ts-or-message-id>`: read up to 200 thread
   messages. Both commands start with an untrusted-data warning, frame each message
   with timestamp/author/edit metadata, prefix every text line with `| `,
   escape control characters except newline/tab, and redact both Slack tokens.
@@ -222,16 +248,19 @@ not a `message.channels` subscription.
   stays queued and is only retried at the next tool call, which may be the member's
   next wake; uncertain sends need inspection before
   retrying (see [bus delivery](../../docs/bus.md#attention)). Claude sends directly.
-- `react <ts-or-request-id> <reaction>`: use `eyes` or `done` to add eyes or a white check mark.
+- `react <ts-or-message-id> <reaction>`: use `eyes` or `done` to add eyes or a white check mark.
   An existing reaction succeeds.
-- `reply <ts-or-request-id> <text>`: post in the target thread, at most
+- `post <channel_id> <text>` sends up to 4,000 characters as a top-level
+  message and prints `<channel>-<ts>`. Check the channel before retrying
+  an uncertain post.
+- `reply <ts-or-message-id> <text>`: post in the target thread, at most
   1,500 characters.
 - `page <user_id> <text>`: post a top-level mention of an allowlisted user in
   `SLACK_CHANNEL_ID`, followed by at most 500 characters. Paging is disabled unless an allowlist is
   configured. After a failed request, check the channel before retrying; Slack
   may already have posted it.
 
-All writes refuse empty text, either Slack token, user mentions in the supplied text,
+All writes refuse empty text, either Slack token, user mentions except as allowed above,
 Slack `<!…>` controls (except `<!date^…>`), and plain `@here`, `@channel` or
 `@everyone`. Refusals and usage errors exit 2; failures exit 1, with one plain
 stderr line. Quote multiword text as one argument. No page audit log is kept.
@@ -241,13 +270,14 @@ stderr line. Quote multiword text as one argument. No page audit log is kept.
 | Environment | Meaning |
 | --- | --- |
 | `SLACK_BOT_TOKEN` | Required bot token. Register it with `brg secret add`. |
-| `SLACK_CHANNEL_ID` | Required for watch, read, page and timestamp-based actions; not needed for mentions or request IDs. |
+| `SLACK_CHANNEL_ID` | Required for watch, read, page and timestamp-based actions; not needed for mentions, post or channel-qualified IDs. |
 | `SLACK_APP_TOKEN` | Required for watch and mentions; app-level token with `connections:write`. |
 | `SLACK_MENTION_USERS` | Required for mentions: non-empty comma-separated human user IDs (`U…` or `W…`), with no empty entries. |
 | `SLACK_SKIP_MENTIONS` | Set exactly `true` on watch to skip posts and replies that mention its bot. |
 | `SLACK_WINDOW_HOURS` | Positive retention and reconnect catch-up bound, default 24 hours. Seen timestamps and pending items expire by their own timestamp. |
 | `SLACK_ALLOW_IDS` | Comma-separated user/bot IDs; empty or unset means every human. |
 | `SLACK_PAGE_IDS` | Comma-separated user IDs allowed for paging; empty/unset disables it. |
+| `SLACK_POST_CHANNELS` | Comma-separated channel IDs for posts and actions on unrecorded message IDs. Empty or unset disables both. |
 | `SLACK_API_BASE` | Local fake API test hook; leave unset for Slack. |
 
 brg supplies `BORGCHART_BIN`, `BORGCHART_STATE_DIR`, the resolved

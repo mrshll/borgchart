@@ -331,6 +331,8 @@ fn disconnect_refresh_opens_a_new_connection_even_in_once_mode() {
 fn request_actions_remain_in_the_recorded_channel_and_thread() {
     let mut h = Harness::new();
     h.env.remove("SLACK_CHANNEL_ID");
+    h.env
+        .insert("SLACK_POST_CHANNELS".into(), "C0000EXAMPLE".into());
     let root = post(0);
     let mut event = mention(1);
     event["payload"]["event"]["thread_ts"] = root["ts"].clone();
@@ -355,7 +357,7 @@ fn request_actions_remain_in_the_recorded_channel_and_thread() {
     let expired_id = id(&expired);
     for target in [
         expired_id.as_str(),
-        "C0000EXAMPLE-1700000000.000100",
+        "C0000OTHER-1700000000.000100",
         "../bad",
         ts(&root),
     ] {
@@ -368,7 +370,7 @@ fn request_actions_remain_in_the_recorded_channel_and_thread() {
             assert!(!out.status.success());
         }
     }
-    for text in ["<@U0000OTHER>", &"x".repeat(1501)] {
+    for text in ["<@U0000ALICE>", "<@U0000OTHER>", &"x".repeat(1501)] {
         assert_eq!(h.run(&["reply", &id(&event), text]).status.code(), Some(2));
     }
     assert_eq!(h.slack.lock().unwrap().calls.len(), before);

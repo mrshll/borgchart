@@ -28,14 +28,16 @@ enum Action {
     },
     /// Read a top-level post and up to four attachments
     Read { ts: String },
-    /// Read up to 200 thread messages by timestamp or request ID
+    /// Read up to 200 thread messages by timestamp, request ID or channel-ts
     Thread { ts: String },
     /// Send a timestamp and reason to your parent
     Promote { ts: String, reason: String },
-    /// Add eyes or done by timestamp or request ID
+    /// Add eyes or done by timestamp, request ID or channel-ts
     React { ts: String, reaction: String },
-    /// Reply in a thread by timestamp or request ID
+    /// Reply in a thread by timestamp, request ID or channel-ts
     Reply { thread_ts: String, text: String },
+    /// Post up to 4,000 characters to a channel listed in SLACK_POST_CHANNELS and print its message ID
+    Post { channel_id: String, text: String },
     /// Page an explicitly allowed user in the configured channel
     Page { user_id: String, text: String },
 }
@@ -95,6 +97,7 @@ fn run(action: Action) -> Result<()> {
         Action::Promote { ts, reason } => writes::promote(&ts, &reason),
         Action::React { ts, reaction } => writes::react(&api, &ts, &reaction),
         Action::Reply { thread_ts, text } => writes::reply(&api, &thread_ts, &text),
+        Action::Post { channel_id, text } => writes::post(&api, &channel_id, &text),
         Action::Page { user_id, text } => writes::page(&api, &user_id, &text),
     }
 }
