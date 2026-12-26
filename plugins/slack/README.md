@@ -263,8 +263,9 @@ and only for IDs listed in `SLACK_MENTION_USERS`.
 
 All writes refuse empty text, either Slack token, user mentions except as allowed above,
 Slack `<!…>` controls (except `<!date^…>`), and plain `@here`, `@channel` or
-`@everyone`. Refusals and usage errors exit 2; failures exit 1, with one plain
-stderr line. Quote multiword text as one argument. No page audit log is kept.
+`@everyone`. Local refusals and usage errors exit 2. Slack errors (including
+`not_in_channel`) and other failures exit 1. Errors print one plain stderr
+line. Quote multiword text as one argument. No page audit log is kept.
 
 ## Configuration
 

@@ -355,8 +355,10 @@ fn request_actions_remain_in_the_recorded_channel_and_thread() {
     let expired = mention(5);
     record(&h, &expired, 14 * 86400 + 1, "sent");
     let expired_id = id(&expired);
+    fs::write(h.dir.path().join("state/req-C0000EXAMPLE-1700000000.000100.json"), r#"["C0000EXAMPLE","1700000000.000100","1700000000.000100","U0000TEST","hello",4102444800,"sent"]"#).unwrap();
     for target in [
         expired_id.as_str(),
+        "C0000EXAMPLE-1700000000.000100",
         "C0000OTHER-1700000000.000100",
         "../bad",
         ts(&root),

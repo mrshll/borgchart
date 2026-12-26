@@ -48,14 +48,12 @@ pub fn resolve(api: &Api, target: &str) -> Result<Request> {
         .split_once('-')
         .filter(|(c, ts)| api::valid_channel(c) && api::valid_ts(ts))
     {
-        let record = if std::env::var_os("BORGCHART_STATE_DIR").is_some() {
-            State::from_env()?.read_json_strict::<Request>(&filename(c, ts))
-        } else {
-            Ok(None)
-        };
-        if let Ok(None) = record
-            && post_channel(c)
-        {
+        let name = filename(c, ts);
+        let missing = std::env::var_os("BORGCHART_STATE_DIR").is_none_or(|dir| {
+            fs::symlink_metadata(std::path::Path::new(&dir).join(&name))
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        });
+        if missing && post_channel(c) {
             return Ok(Request {
                 channel: c.into(),
                 ts: ts.into(),
@@ -64,8 +62,8 @@ pub fn resolve(api: &Api, target: &str) -> Result<Request> {
                 ..Request::default()
             });
         }
-        if let Ok(Some(request)) = record
-            && request.channel == c
+        let request: Request = State::from_env()?.read_json(&name);
+        if request.channel == c
             && request.ts == ts
             && api::valid_ts(&request.thread)
             && now().saturating_sub(request.at) <= RETENTION
