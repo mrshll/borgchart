@@ -24,6 +24,8 @@ pub struct Request {
     pub channel: String,
     pub ts: String,
     pub thread: String,
+    #[serde(skip)]
+    pub unrecorded_post: bool,
     user: String,
     text: String,
     at: u64,
@@ -38,12 +40,30 @@ fn now() -> u64 {
 fn filename(channel: &str, ts: &str) -> String {
     format!("req-{channel}-{ts}.json")
 }
+pub fn post_channel(channel: &str) -> bool {
+    let channels = api::var("SLACK_POST_CHANNELS");
+    api::valid_channel(channel) && (channels == "*" || api::csv(&channels).contains(channel))
+}
 pub fn resolve(api: &Api, target: &str) -> Result<Request> {
     if let Some((c, ts)) = target
         .split_once('-')
         .filter(|(c, ts)| api::valid_channel(c) && api::valid_ts(ts))
     {
-        let request: Request = State::from_env()?.read_json(&filename(c, ts));
+        let name = filename(c, ts);
+        let missing = std::env::var_os("BORGCHART_STATE_DIR").is_none_or(|dir| {
+            fs::symlink_metadata(std::path::Path::new(&dir).join(&name))
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        });
+        if missing && post_channel(c) {
+            return Ok(Request {
+                channel: c.into(),
+                ts: ts.into(),
+                thread: ts.into(),
+                unrecorded_post: true,
+                ..Request::default()
+            });
+        }
+        let request: Request = State::from_env()?.read_json(&name);
         if request.channel == c
             && request.ts == ts
             && api::valid_ts(&request.thread)
@@ -104,6 +124,7 @@ fn accept(envelope: &Value, bot: &str, team: &str, users: &BTreeSet<String>) -> 
         channel: c.into(),
         ts: ts.into(),
         thread: thread.into(),
+        unrecorded_post: false,
         user: user.into(),
         text: clipped(&api::safe(text), 4000, usize::MAX),
         at: now(),

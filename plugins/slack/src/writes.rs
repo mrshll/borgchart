@@ -1,4 +1,4 @@
-//! Guarded replies, parent promotions and explicitly allowlisted pages.
+//! Guarded posts, replies, parent promotions and explicitly allowlisted pages.
 use crate::{
     Error, Result,
     api::{self, Api},
@@ -12,7 +12,7 @@ use std::sync::LazyLock;
 static GROUP: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)@(?:here|channel|everyone)\b").unwrap());
 static USER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[UW][A-Z0-9]+$").unwrap());
-pub fn check_text(text: &str, limit: usize, token: &str) -> Result<()> {
+pub fn check_text(text: &str, limit: usize, token: &str, allow_mentions: bool) -> Result<()> {
     if text.trim().is_empty() {
         return Err(Error::usage("text is empty; provide a message"));
     }
@@ -34,16 +34,58 @@ pub fn check_text(text: &str, limit: usize, token: &str) -> Result<()> {
             .get(..5)
             .is_some_and(|s| s.eq_ignore_ascii_case("date^"))
     });
-    if controls || GROUP.is_match(text) || text.contains("<@") {
+    let users = api::csv(&api::var("SLACK_MENTION_USERS"));
+    let forbidden = text.split("<@").skip(1).any(|part| {
+        !allow_mentions
+            || !part
+                .split_once('>')
+                .is_some_and(|(id, _)| USER.is_match(id) && users.contains(id))
+    });
+    if controls || GROUP.is_match(text) || forbidden {
         return Err(Error::usage(
             "mentions are not allowed; remove them before posting",
         ));
     }
     Ok(())
 }
+pub fn post(api: &Api, channel: &str, text: &str) -> Result<()> {
+    if !mentions::post_channel(channel) {
+        return Err(Error::usage(
+            "choose a valid channel allowed by SLACK_POST_CHANNELS",
+        ));
+    }
+    let token = api::required("SLACK_BOT_TOKEN", "posting")?;
+    check_text(text, 4000, &token, true)?;
+    let uncertain =
+        || Error::failure("message may have been posted; check the channel before retrying");
+    let response = api
+        .call(
+            "chat.postMessage",
+            json!({"channel":channel,"text":text}),
+            true,
+        )
+        .map_err(|error| match error {
+            Error::SlackRefusal { ref code, .. } if code == "not_in_channel" => {
+                Error::failure("chat.postMessage: not_in_channel; invite the bot to the channel")
+            }
+            Error::SlackRefusal { .. } | Error::HttpRefusal(_) => error,
+            _ => uncertain(),
+        })?;
+    let ts = response["ts"]
+        .as_str()
+        .filter(|ts| api::valid_ts(ts))
+        .ok_or_else(uncertain)?;
+    println!("{channel}-{ts}");
+    Ok(())
+}
 pub fn reply(api: &Api, ts: &str, text: &str) -> Result<()> {
     let request = mentions::resolve(api, ts)?;
-    check_text(text, 1500, &api::var("SLACK_BOT_TOKEN"))?;
+    check_text(
+        text,
+        1500,
+        &api::var("SLACK_BOT_TOKEN"),
+        request.unrecorded_post,
+    )?;
     api.call(
         "chat.postMessage",
         json!({"channel":request.channel,"thread_ts":request.thread,"text":text}),
@@ -58,7 +100,7 @@ pub fn page(api: &Api, user: &str, text: &str) -> Result<()> {
             "paging requires an allowed user; set SLACK_PAGE_IDS and choose a listed ID",
         ));
     }
-    check_text(text, 500, &api::var("SLACK_BOT_TOKEN"))?;
+    check_text(text, 500, &api::var("SLACK_BOT_TOKEN"), false)?;
     let channel = api.channel()?;
     api.call(
         "chat.postMessage",
@@ -114,7 +156,7 @@ mod tests {
             "<@U0000ALICE|alias>",
             "fake-secret",
         ] {
-            assert!(check_text(text, 1500, "fake-secret").is_err());
+            assert!(check_text(text, 1500, "fake-secret", false).is_err());
         }
         for text in [
             "<!date^1700000000^{date_short}|today>",
@@ -122,14 +164,14 @@ mod tests {
             "@hereafter",
             "investigating",
         ] {
-            assert!(check_text(text, 1500, "fake-secret").is_ok());
+            assert!(check_text(text, 1500, "fake-secret", false).is_ok());
         }
     }
     #[test]
     fn write_limits_count_unicode_characters_instead_of_bytes() {
         for limit in [500, 1500] {
-            assert!(check_text(&"é".repeat(limit), limit, "").is_ok());
-            assert!(check_text(&"é".repeat(limit + 1), limit, "").is_err());
+            assert!(check_text(&"é".repeat(limit), limit, "", false).is_ok());
+            assert!(check_text(&"é".repeat(limit + 1), limit, "", false).is_err());
         }
     }
 }

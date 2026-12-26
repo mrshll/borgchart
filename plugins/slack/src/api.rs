@@ -199,9 +199,13 @@ impl Api {
                 continue;
             }
             if !(200..300).contains(&status) {
-                return Err(Error::failure(format!(
-                    "{method}: HTTP {status}; check Slack access and retry later"
-                )));
+                let message =
+                    format!("{method}: HTTP {status}; check Slack access and retry later");
+                return Err(if (400..500).contains(&status) && status != 408 {
+                    Error::HttpRefusal(message)
+                } else {
+                    Error::failure(message)
+                });
             }
             let text = response
                 .body_mut()
@@ -214,10 +218,22 @@ impl Api {
                 )));
             }
             if data["ok"] != true {
-                return Err(Error::failure(format!(
-                    "{method}: {}; check Slack access",
-                    safe(data["error"].as_str().unwrap_or("unknown error"))
-                )));
+                let code = data["error"].as_str().unwrap_or("unknown error");
+                if data["ok"] != false
+                    || matches!(
+                        code,
+                        "" | "unknown error" | "internal_error" | "fatal_error"
+                    )
+                {
+                    return Err(Error::failure(format!(
+                        "{method}: {}; check Slack access",
+                        safe(code)
+                    )));
+                }
+                return Err(Error::SlackRefusal {
+                    method: method.into(),
+                    code: safe(code),
+                });
             }
             return Ok(data);
         }

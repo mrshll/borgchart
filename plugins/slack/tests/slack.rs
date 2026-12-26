@@ -399,3 +399,122 @@ fn usage_errors_redact_secrets_and_stay_on_one_line() {
         assert!(help.contains(command));
     }
 }
+
+#[test]
+fn post_without_a_listener_returns_a_usable_thread_id() {
+    let mut h = Harness::new();
+    h.env
+        .retain(|k, _| matches!(k.as_str(), "SLACK_BOT_TOKEN" | "SLACK_API_BASE"));
+    h.env
+        .insert("SLACK_POST_CHANNELS".into(), "C0000TEST, C0000NEWS".into());
+    let text = "é".repeat(4000);
+    let output = success(h.run(&["post", "C0000NEWS", &text]));
+    let id = output.trim();
+    let ts = "1700000099.000100";
+    assert_eq!(id, format!("C0000NEWS-{ts}"));
+    h.env
+        .insert("SLACK_MENTION_USERS".into(), "U0000ALICE".into());
+    success(h.run(&["reply", id, "Thanks <@U0000ALICE>"]));
+    h.slack
+        .lock()
+        .unwrap()
+        .replies
+        .insert(ts.into(), vec![json!({"ts":ts,"text":"Update"})]);
+    assert!(success(h.run(&["thread", id])).contains("Update"));
+    success(h.run(&["react", id, "eyes"]));
+    let s = h.slack.lock().unwrap();
+    assert!(s.calls.iter().all(|c| c.1["channel"] == "C0000NEWS"));
+    assert_eq!(
+        s.writes[0],
+        (
+            "chat.postMessage".into(),
+            json!({"channel":"C0000NEWS","text":text})
+        )
+    );
+    assert_eq!(s.writes[1].1["thread_ts"], ts);
+    assert_eq!(s.writes[2].1["timestamp"], ts);
+}
+
+#[test]
+fn wildcard_allows_post_and_reply_only_with_valid_channel_ids() {
+    let mut h = Harness::new();
+    h.env.insert("SLACK_POST_CHANNELS".into(), "*".into());
+    assert_eq!(h.run(&["post", "invalid", "Update"]).status.code(), Some(2));
+    assert!(h.slack.lock().unwrap().calls.is_empty());
+    let id = success(h.run(&["post", "C0000NEWS", "Update"]));
+    success(h.run(&["reply", id.trim(), "Thanks"]));
+    let s = h.slack.lock().unwrap();
+    assert_eq!(s.writes[0].1["channel"], "C0000NEWS");
+    assert_eq!(s.writes[1].1["channel"], "C0000NEWS");
+    assert_eq!(s.writes[1].1["thread_ts"], "1700000099.000100");
+}
+
+#[test]
+fn post_refuses_unlisted_channels_and_unsafe_mentions_before_calling_slack() {
+    let mut h = Harness::new();
+    let id = "C0000NEWS-1700000099.000100";
+    for channels in ["", "C0000TEST"] {
+        h.env.insert("SLACK_POST_CHANNELS".into(), channels.into());
+        for args in [
+            vec!["post", "C0000NEWS", "Update"],
+            vec!["reply", id, "Update"],
+            vec!["react", id, "eyes"],
+            vec!["thread", id],
+        ] {
+            assert_eq!(h.run(&args).status.code(), Some(2));
+        }
+    }
+    h.env
+        .insert("SLACK_POST_CHANNELS".into(), "C0000NEWS".into());
+    for (action, target) in [("post", "C0000NEWS"), ("reply", id)] {
+        for text in [
+            "<@U0000ALICE> <@U0000OTHER>",
+            "<@U0000ALICE|alias>",
+            "@here",
+            "<!channel>",
+            TOKEN,
+            APP_TOKEN,
+            &"é".repeat(4001),
+        ] {
+            assert_eq!(h.run(&[action, target, text]).status.code(), Some(2));
+        }
+    }
+    assert!(h.slack.lock().unwrap().calls.is_empty());
+    success(h.run(&["post", "C0000NEWS", "Hello <@U0000ALICE>"]));
+}
+
+#[test]
+fn uncertain_post_warns_against_a_duplicate() {
+    let mut h = Harness::new();
+    h.env
+        .insert("SLACK_POST_CHANNELS".into(), "C0000NEWS".into());
+    h.slack
+        .lock()
+        .unwrap()
+        .errors
+        .insert("chat.postMessage".into(), "internal_error".into());
+    let output = h.run(&["post", "C0000NEWS", "Update"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("check the channel before retrying")
+    );
+}
+
+#[test]
+fn refused_post_tells_the_sender_to_invite_the_bot() {
+    let mut h = Harness::new();
+    h.env
+        .insert("SLACK_POST_CHANNELS".into(), "C0000NEWS".into());
+    h.slack
+        .lock()
+        .unwrap()
+        .errors
+        .insert("chat.postMessage".into(), "not_in_channel".into());
+    let output = h.run(&["post", "C0000NEWS", "Update"]);
+    assert_eq!(output.status.code(), Some(1));
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains("not_in_channel") && error.contains("invite"));
+    assert!(!error.contains("may have been posted"));
+}
