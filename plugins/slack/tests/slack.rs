@@ -487,3 +487,20 @@ fn uncertain_post_warns_against_a_duplicate() {
             .contains("check the channel before retrying")
     );
 }
+
+#[test]
+fn refused_post_tells_the_sender_to_invite_the_bot() {
+    let mut h = Harness::new();
+    h.env
+        .insert("SLACK_POST_CHANNELS".into(), "C0000NEWS".into());
+    h.slack
+        .lock()
+        .unwrap()
+        .errors
+        .insert("chat.postMessage".into(), "not_in_channel".into());
+    let output = h.run(&["post", "C0000NEWS", "Update"]);
+    assert_eq!(output.status.code(), Some(1));
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains("not_in_channel") && error.contains("invite"));
+    assert!(!error.contains("may have been posted"));
+}

@@ -251,7 +251,8 @@ and only for IDs listed in `SLACK_MENTION_USERS`.
 - `react <ts-or-message-id> <reaction>`: use `eyes` or `done` to add eyes or a white check mark.
   An existing reaction succeeds.
 - `post <channel_id> <text>` sends up to 4,000 characters as a top-level
-  message and prints `<channel>-<ts>`. Check the channel before retrying
+  message and prints `<channel>-<ts>`. Slack refusals show the error code.
+  For `not_in_channel`, invite the bot. Check the channel before retrying
   an uncertain post.
 - `reply <ts-or-message-id> <text>`: post in the target thread, at most
   1,500 characters.

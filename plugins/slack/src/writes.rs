@@ -64,7 +64,13 @@ pub fn post(api: &Api, channel: &str, text: &str) -> Result<()> {
             json!({"channel":channel,"text":text}),
             true,
         )
-        .map_err(|_| uncertain())?;
+        .map_err(|error| match error {
+            Error::SlackRefusal { ref code, .. } if code == "not_in_channel" => {
+                Error::failure("chat.postMessage: not_in_channel; invite the bot to the channel")
+            }
+            Error::SlackRefusal { .. } | Error::HttpRefusal(_) => error,
+            _ => uncertain(),
+        })?;
     let ts = response["ts"]
         .as_str()
         .filter(|ts| api::valid_ts(ts))

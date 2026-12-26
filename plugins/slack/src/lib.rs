@@ -9,6 +9,8 @@ use std::fmt;
 #[derive(Debug)]
 pub enum Error {
     Usage(String),
+    HttpRefusal(String),
+    SlackRefusal { method: String, code: String },
     Failure(String),
 }
 impl Error {
@@ -25,7 +27,10 @@ impl Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Usage(s) | Self::Failure(s) => f.write_str(s),
+            Self::Usage(s) | Self::HttpRefusal(s) | Self::Failure(s) => f.write_str(s),
+            Self::SlackRefusal { method, code } => {
+                write!(f, "{method}: {code}; check Slack access")
+            }
         }
     }
 }
