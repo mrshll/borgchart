@@ -41,7 +41,8 @@ fn filename(channel: &str, ts: &str) -> String {
     format!("req-{channel}-{ts}.json")
 }
 pub fn post_channel(channel: &str) -> bool {
-    api::valid_channel(channel) && api::csv(&api::var("SLACK_POST_CHANNELS")).contains(channel)
+    let channels = api::var("SLACK_POST_CHANNELS");
+    api::valid_channel(channel) && (channels == "*" || api::csv(&channels).contains(channel))
 }
 pub fn resolve(api: &Api, target: &str) -> Result<Request> {
     if let Some((c, ts)) = target

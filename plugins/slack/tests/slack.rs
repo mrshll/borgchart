@@ -436,6 +436,20 @@ fn post_without_a_listener_returns_a_usable_thread_id() {
 }
 
 #[test]
+fn wildcard_allows_post_and_reply_only_with_valid_channel_ids() {
+    let mut h = Harness::new();
+    h.env.insert("SLACK_POST_CHANNELS".into(), "*".into());
+    assert_eq!(h.run(&["post", "invalid", "Update"]).status.code(), Some(2));
+    assert!(h.slack.lock().unwrap().calls.is_empty());
+    let id = success(h.run(&["post", "C0000NEWS", "Update"]));
+    success(h.run(&["reply", id.trim(), "Thanks"]));
+    let s = h.slack.lock().unwrap();
+    assert_eq!(s.writes[0].1["channel"], "C0000NEWS");
+    assert_eq!(s.writes[1].1["channel"], "C0000NEWS");
+    assert_eq!(s.writes[1].1["thread_ts"], "1700000099.000100");
+}
+
+#[test]
 fn post_refuses_unlisted_channels_and_unsafe_mentions_before_calling_slack() {
     let mut h = Harness::new();
     let id = "C0000NEWS-1700000099.000100";

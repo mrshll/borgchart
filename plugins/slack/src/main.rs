@@ -36,7 +36,7 @@ enum Action {
     React { ts: String, reaction: String },
     /// Reply in a thread by timestamp, request ID or channel-ts
     Reply { thread_ts: String, text: String },
-    /// Post up to 4,000 characters to a channel listed in SLACK_POST_CHANNELS and print its message ID
+    /// Post up to 4,000 characters to a channel allowed by SLACK_POST_CHANNELS ("*" for all joined channels) and print its message ID
     Post { channel_id: String, text: String },
     /// Page an explicitly allowed user in the configured channel
     Page { user_id: String, text: String },

@@ -51,7 +51,7 @@ pub fn check_text(text: &str, limit: usize, token: &str, allow_mentions: bool) -
 pub fn post(api: &Api, channel: &str, text: &str) -> Result<()> {
     if !mentions::post_channel(channel) {
         return Err(Error::usage(
-            "choose a channel listed in SLACK_POST_CHANNELS",
+            "choose a valid channel allowed by SLACK_POST_CHANNELS",
         ));
     }
     let token = api::required("SLACK_BOT_TOKEN", "posting")?;

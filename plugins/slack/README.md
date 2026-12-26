@@ -209,12 +209,18 @@ A second team can post as the same bot with only `SLACK_BOT_TOKEN` and
 `SLACK_POST_CHANNELS`. Posting needs no listener. Keep one Socket Mode
 listener per app. Invite the bot to each channel and grant it `chat:write`.
 
+With `SLACK_POST_CHANNELS: "*"`, an invitation grants permission to post.
+Anyone who can invite the bot decides where it can post. Slack enforces
+membership, so the app must **not** have
+[`chat:write.public`](https://docs.slack.dev/reference/scopes/chat.write.public/),
+which allows posting in public channels without an invitation.
+
 ```yaml
 plugins:
   slack:
     env:
       SLACK_BOT_TOKEN:
-      SLACK_POST_CHANNELS: C0000NEWS,C0000TEST
+      SLACK_POST_CHANNELS: "*"
     actions:
       post: brg-slack post <channel_id> <text>
       reply: brg-slack reply <message_id> <text>
@@ -222,7 +228,7 @@ plugins:
       react: brg-slack react <message_id> <reaction>
 ```
 
-Use the printed ID or any `<channel>-<ts>` in a listed channel. When there
+Use the printed ID or any `<channel>-<ts>` in an allowed channel. When there
 is no request record, `reply` and `thread` take the timestamp as the thread
 root and `react` targets that message. Other channels require a request record.
 Only `post` and replies to these unrecorded IDs allow `<@USER>` in the text,
@@ -279,7 +285,7 @@ line. Quote multiword text as one argument. No page audit log is kept.
 | `SLACK_WINDOW_HOURS` | Positive retention and reconnect catch-up bound, default 24 hours. Seen timestamps and pending items expire by their own timestamp. |
 | `SLACK_ALLOW_IDS` | Comma-separated user/bot IDs; empty or unset means every human. |
 | `SLACK_PAGE_IDS` | Comma-separated user IDs allowed for paging; empty/unset disables it. |
-| `SLACK_POST_CHANNELS` | Comma-separated channel IDs for posts and actions on unrecorded message IDs. Empty or unset disables both. |
+| `SLACK_POST_CHANNELS` | Comma-separated channel IDs or `"*"` for every channel the bot has joined. Applies to posts and actions on unrecorded message IDs. Empty or unset disables both. |
 | `SLACK_API_BASE` | Local fake API test hook; leave unset for Slack. |
 
 brg supplies `BORGCHART_BIN`, `BORGCHART_STATE_DIR`, the resolved
