@@ -23,8 +23,9 @@ pub(crate) fn owner_guidance() -> Option<String> {
             });
     Some(if root {
         "\nReaching the owner
-  brg msg send external:owner \"<exact command or decision>\"
-  Once met, reply `done` to your message with --reply-to <id>.\n"
+  brg msg send external:owner -
+  Send one self-contained request on stdin.
+  Once met, reply with exactly `done` using --reply-to <id>.\n"
             .into()
     } else {
         format!("\nTo reach the owner, {ASK_PARENT}.\n")

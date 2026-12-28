@@ -178,9 +178,13 @@ read owner requests and `brg msg ack --team ROOT <id>` to acknowledge them.
 
 ### Resolving owner requests
 
-The root lead sends an owner request with
-`brg msg send external:owner "<exact command or decision>"`. Once met, reply
-to that message with `brg msg send external:owner done --reply-to <id>`.
+The root lead sends one request per message with `brg msg send external:owner -`
+(text on stdin). Give the owner everything needed to act without opening
+anything else: what the request is about, the full command or the options
+with a recommendation, and what happens next.
+
+Once met, reply to that message with `brg msg send external:owner done --reply-to <id>`.
+Use exactly `done` because `brg msg resolve` ignores replies like `done (reason)`.
 Inside a team, ask your parent if you need the root lead to reach the owner.
 
 From outside any team, the owner can acknowledge these resolutions in one pass.

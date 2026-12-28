@@ -1601,12 +1601,9 @@ fn only_top_level_root_help_explains_how_to_reach_the_owner() {
     ] {
         let out = roads.as_member(&tree, "lead-owl", args).output().unwrap();
         let help = stdout(&out);
+        assert!(help.contains("brg msg send external:owner -"), "{help}");
         assert!(
-            help.contains("brg msg send external:owner \"<exact command or decision>\""),
-            "{help}"
-        );
-        assert!(
-            help.contains("reply `done`") && help.contains("--reply-to <id>"),
+            help.contains("`done`") && help.contains("--reply-to <id>"),
             "{help}"
         );
         if args.len() == 1 {
@@ -1621,7 +1618,7 @@ fn only_top_level_root_help_explains_how_to_reach_the_owner() {
                 help.contains("ask your parent; only the root lead can reach the owner"),
                 "{help}"
             );
-            assert!(!help.contains("<exact command or decision>"), "{help}");
+            assert!(!help.contains("brg msg send external:owner -"), "{help}");
         }
     }
     for (team, member) in [(&tree, "crew-oak"), (&child, child_lead.as_str())] {
