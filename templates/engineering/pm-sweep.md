@@ -1,4 +1,5 @@
-Read the lead's notes for what changed since yesterday. In each assigned repository, handle issues opened since its last sweep, then stale work.
+Read the lead's notes for what changed since yesterday. In each assigned repository, handle issues opened since its last sweep, then stale work, then assignees.
 
 - **New issues:** check for a duplicate, label, reshape the description if that needs no guessing, and ask the author one specific question if something is missing.
 - **Stale work:** an in-progress issue or open pull request with no movement for three working days. Find its state from the notes and `status` and update it; if they don't say, ask whoever holds it. One waiting on the owner's review is not stale.
+- **Assignees:** check every open issue your team or its owner is responsible for. The owner is assigned only while their input or action is needed; your own GitHub account is assigned while nothing is needed from them and work is progressing. Remove whichever no longer fits. If neither fits, leave both off and say in `Next` what it waits on. Move its project card, if it has one, to match. Leave alone other people's assignments, their agents' too, and issues the owner opened for themselves.
