@@ -974,3 +974,81 @@ fn a_roles_args_come_from_the_team_and_members_work_in_its_folder() {
     );
     env.ok(&["stop", &inst]);
 }
+
+#[test]
+fn vendor_memory_rejects_non_booleans() {
+    let env = Env::new();
+    env.write(
+        "templates/oncall/template.yaml",
+        &format!("vendor_memory: true\n{TEAM}"),
+    );
+    env.ok(&["validate", "oncall"]);
+    for value in ["no", "null", "1", "'false'"] {
+        env.write(
+            "templates/oncall/template.yaml",
+            &format!("vendor_memory: {value}\n{TEAM}"),
+        );
+        env.fails(&["validate", "oncall"]);
+    }
+}
+
+#[test]
+fn vendor_memory_only_disables_claude_auto_memory_on_start_and_resume() {
+    let env = Env::new();
+    let key = "CLAUDE_CODE_DISABLE_AUTO_MEMORY";
+    let root = env.create("oncall", "work/a");
+    let lead = env.member(&root, "lead");
+    assert!(env.starts(&lead)[0]["env"].get(key).is_none());
+
+    env.write(
+        "templates/oncall/template.yaml",
+        &format!("vendor_memory: false\n{TEAM}"),
+    );
+    let address = format!("{root}/{lead}");
+    env.ok(&["stop", &address]);
+    env.ok(&["start", &address, "--resume"]);
+    env.wait_for("lead resumed", || env.starts(&lead).len() == 2);
+    assert_eq!(env.starts(&lead)[1]["env"][key], "1");
+    for role in ["scout", "helper"] {
+        env.ok(&["create", &format!("{root}/{role}")]);
+        let member = env.member(&root, role);
+        env.wait_for("member started", || !env.starts(&member).is_empty());
+        let starts = env.starts(&member);
+        if role == "scout" {
+            assert_eq!(starts[0]["env"][key], "1");
+        } else {
+            assert!(starts[0]["env"].get(key).is_none());
+        }
+    }
+}
+
+#[test]
+fn vendor_memory_cannot_be_reenabled_by_a_grandchild() {
+    let env = Env::new();
+    env.team("templates/dev");
+    env.team("templates/design");
+    env.write(
+        "templates/oncall/template.yaml",
+        &format!("vendor_memory: false\n{TEAM}  dev: {{template: dev, parent: lead}}\n"),
+    );
+    env.write(
+        "templates/dev/template.yaml",
+        &format!("{TEAM}  design: {{template: design, parent: lead}}\n"),
+    );
+    env.write(
+        "templates/design/template.yaml",
+        &format!("vendor_memory: true\n{TEAM}"),
+    );
+    let mut team = env.create("oncall", "work/a");
+    for role in ["dev", "design"] {
+        env.ok(&["create", &format!("{team}/{role}"), "--name", "oak"]);
+        team = format!("{team}/{role}-oak");
+        env.ok(&["up", &team]);
+        env.wait_for("lead idle", || env.state_of(&team, "lead") == "idle");
+    }
+    let lead = env.member(&team, "lead");
+    assert_eq!(
+        env.starts(&lead)[0]["env"]["CLAUDE_CODE_DISABLE_AUTO_MEMORY"],
+        "1"
+    );
+}

@@ -62,6 +62,11 @@ pub enum Posture {
 #[serde(deny_unknown_fields)]
 struct TeamFileRaw {
     default: Option<Vendor>,
+    #[serde(
+        default = "default_vendor_memory",
+        deserialize_with = "parse_vendor_memory"
+    )]
+    vendor_memory: bool,
     includes: Option<String>,
     bus: Option<BusRaw>,
     #[serde(default)]
@@ -184,6 +189,7 @@ pub struct Team {
     /// Canonical catalog include directory, captured during validation.
     pub catalog_includes: Option<PathBuf>,
     pub default_vendor: Vendor,
+    pub vendor_memory: bool,
     /// Optional alert settings; every team has a coordination bus.
     pub bus: Option<BusConfig>,
     pub roles: BTreeMap<String, Role>,
@@ -784,6 +790,7 @@ pub(crate) fn load_with(
         name: team_name(dir),
         file_sha256: crate::config_snapshot::sha256_hex(text.as_bytes()),
         default_vendor,
+        vendor_memory: raw.vendor_memory,
         catalog_includes,
         bus: raw.bus.map(|b| BusConfig {
             alert: b.alert.map(|a| AlertConfig {
@@ -812,6 +819,26 @@ fn resolve_asset(dir: &Path, path: &str) -> Result<PathBuf, String> {
         return Err("catalog shared folder must not be a symlink".into());
     }
     resolve_within(&shared, relative)
+}
+
+fn parse_vendor_memory<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Bool(value) => Ok(value),
+        _ => Err(serde::de::Error::custom("`vendor_memory` needs a boolean")),
+    }
+}
+
+fn default_vendor_memory() -> bool {
+    true
+}
+
+/// Read an ancestor template without resolving its roles or plugins.
+pub(crate) fn vendor_memory(dir: &Path) -> Result<bool, String> {
+    let path = dir.join(TEAM_FILE);
+    read_text(&path)
+        .and_then(|text| yaml::parse::<TeamFileRaw>(&text))
+        .map(|raw| raw.vendor_memory)
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn read_text(path: &Path) -> Result<String, String> {

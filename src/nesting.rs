@@ -204,3 +204,15 @@ pub fn validate_child(parent: &Instance, dir: &Path) -> Result<Validated, String
             .join("\n")
     })
 }
+
+/// A child cannot restore memory disabled anywhere above it.
+pub fn ancestors_allow_vendor_memory(mut id: &str) -> Result<bool, String> {
+    while let Some((parent, _)) = id.rsplit_once('/') {
+        let ancestor = address::instance(parent)?;
+        if !crate::team::vendor_memory(&ancestor.record.team_dir)? {
+            return Ok(false);
+        }
+        id = parent;
+    }
+    Ok(true)
+}
