@@ -598,6 +598,10 @@ fn start_members(
             member_cwd(inst, member, id).map_err(|e| format!("{e}; nothing was started"))?,
         );
     }
+    let disable_memory = member_ids
+        .iter()
+        .any(|id| resolved[id].vendor == Vendor::Claude)
+        && (!v.team.vendor_memory || !crate::nesting::ancestors_allow_vendor_memory(&inst.id)?);
     // With `--resume`, the session each member's latest start reported. A
     // member started on its own must have one; a full start starts fresh
     // whoever has none, and says so. A session belongs to the vendor that
@@ -1050,6 +1054,9 @@ fn start_members(
         state::ensure_dir(&tmp).map_err(|e| e.to_string())?;
         env.insert("TMPDIR".into(), tmp.display().to_string());
         if member.vendor == Vendor::Claude {
+            if disable_memory {
+                env.insert("CLAUDE_CODE_DISABLE_AUTO_MEMORY".into(), "1".into());
+            }
             env.insert(
                 "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION".into(),
                 "false".into(),

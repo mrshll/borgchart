@@ -27,6 +27,7 @@ Every borgchart file is YAML 1.2 parsed strictly:
 
 ```yaml
 default: claude                 # vendor for roles that don't name one: claude | codex
+vendor_memory: true             # allow Claude auto memory in this team and its descendants
 includes: includes              # optional; template-local or catalog:shared/includes
 
 plugins:
@@ -63,6 +64,8 @@ roles:
 **Names.** Role, plugin and action names match `[a-z][a-z0-9_-]{0,31}`. A role's member is `<role>-<suffix>` (`triager-x7k2`). A role cannot be named `<another role>-<suffix>`, where the suffix is four characters from `23456789abcdefghjkmnpqrstuvwxyz`: that would also name a member. Environment names match `[A-Z_][A-Z0-9_]*`. The template's name is its folder's name, lowercased, with anything outside `[a-z0-9_-]` turned into `-`.
 
 The role's identity is its key under `roles:`. `brg delete <team>/<member>` removes a stopped member; its ID stays issued and is never reused. A later `create <team>/<role>` gets a fresh ID.
+
+**`vendor_memory`.** Set this top-level boolean to `false` to stop Claude from loading or saving auto memory. Claude still reads `CLAUDE.md`. The default is `true`, which leaves Claude’s settings alone. A team inherits `false` from any ancestor, even when its own template sets `true`. Edits take effect on each member’s next start or resume. Codex is unaffected.
 
 **Messages.** Every team has a bus. `msg send TARGET TEXT` records work, then queues it for Codex or may type it for Claude; ordinary recipients explicitly ack; a Claude member uses one `msg wait`, and a Codex member gets new messages queued as its next turn. `status` shows ordinary unacked counts. `bus: {alert: {plugin: notify, action: alert}}` validates a plugin/action reference without invoking it; otherwise omit `bus`. Restricted recipients have immutable no-ack-required history, no inbox recovery and no new grants. See [the bus](bus.md).
 
