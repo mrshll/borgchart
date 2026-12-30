@@ -130,5 +130,6 @@ A 401 calls for checking or rotating the bot token.
 A different bot account needs its own plugin state directory.
 A 409 calls for stopping the other poller or removing its webhook.
 Polling retries back off from one to 60 seconds and wait longer if
-Telegram asks. If an action times out, inspect the chat before repeating
-it. The plugin makes one API write attempt per action.
+Telegram asks. The listener reports polling timeouts and connection
+failures separately. If an action times out, inspect the chat before
+repeating it. The plugin makes one API write attempt per action.

@@ -1,6 +1,6 @@
 //! Long polling, durable offsets and independent delivery retries.
 use crate::{
-    api::{Api, Failure, HTTP_GRACE},
+    api::{Api, Failure},
     deliver::Pending,
     request::{self, Bot, STATE_ERROR},
 };
@@ -140,17 +140,20 @@ impl Listener<'_> {
         let mut delivery_problem = None;
         let mut first_poll = true;
         loop {
-            let mut deliver = first_poll || Instant::now() >= deliver_at;
-            if Instant::now() >= poll_at {
+            let now = Instant::now();
+            let mut deliver = first_poll || now >= deliver_at;
+            if now >= poll_at {
                 let offset = cursor.as_ref().and_then(Cursor::offset);
                 let timeout = if once {
                     0
                 } else {
+                    // Leave a second for the reply before delivery. Continuous
+                    // polls always ask Telegram to wait.
                     deliver_at
-                        .saturating_duration_since(Instant::now())
+                        .saturating_duration_since(now)
                         .as_secs()
-                        .saturating_sub(HTTP_GRACE)
-                        .min(10)
+                        .saturating_sub(1)
+                        .clamp(1, 10)
                 };
                 let polled = self.poll(offset, timeout);
                 // Keep the polling error and include any delivery errors in health.
@@ -158,7 +161,7 @@ impl Listener<'_> {
                     self.pending.state_problem = true;
                 }
                 match polled.and_then(|updates| {
-                    let short_empty_poll = timeout == 0 && updates.is_empty();
+                    let short_empty_poll = timeout == 1 && updates.is_empty();
                     deliver |= self.journal(&bot, &mut cursor, offset, updates)?;
                     Ok(short_empty_poll)
                 }) {

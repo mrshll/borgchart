@@ -23,6 +23,8 @@ pub struct Reply {
     pub body: Value,
     pub location: Option<String>,
     pub delay: Duration,
+    pub body_delay: Duration,
+    pub truncate_body: bool,
     release: Option<mpsc::Receiver<()>>,
 }
 impl Reply {
@@ -32,6 +34,8 @@ impl Reply {
             body: json!({"ok": true, "result": result}),
             location: None,
             delay: Duration::ZERO,
+            body_delay: Duration::ZERO,
+            truncate_body: false,
             release: None,
         }
     }
@@ -41,6 +45,8 @@ impl Reply {
             body: json!({"ok": false, "error_code": status, "description": TOKEN}),
             location: None,
             delay: Duration::ZERO,
+            body_delay: Duration::ZERO,
+            truncate_body: false,
             release: None,
         }
     }
@@ -52,6 +58,7 @@ pub struct BotApi {
     pub updates: VecDeque<Reply>,
     pub writes: VecDeque<Reply>,
     pub calls: Vec<(String, Value, Instant)>,
+    pub hold_empty_polls: bool,
 }
 
 pub struct Fake {
@@ -222,24 +229,45 @@ fn handle(mut stream: TcpStream, api: &Mutex<BotApi>) -> std::io::Result<()> {
     }
     let mut bytes = vec![0; len];
     reader.read_exact(&mut bytes)?;
-    let params = serde_json::from_slice(&bytes).unwrap_or_default();
+    let params: Value = serde_json::from_slice(&bytes).unwrap_or_default();
     let response = {
         let mut api = api.lock().unwrap();
-        api.calls.push((method.clone(), params, Instant::now()));
-        match method.as_str() {
+        let now = Instant::now();
+        let response = match method.as_str() {
             "getMe" => api.auth.pop_front().unwrap_or_else(|| {
                 Reply::ok(json!({"id":BOT,"username":"ExampleHelperBot","is_bot":true}))
             }),
             "getUpdates" => api.updates.pop_front().unwrap_or_else(|| {
                 let mut reply = Reply::ok(json!([]));
-                reply.delay = Duration::from_millis(35);
+                reply.delay = if api.hold_empty_polls {
+                    let mut timeout = params["timeout"].as_u64().unwrap();
+                    let previous = api
+                        .calls
+                        .iter()
+                        .rev()
+                        .find(|(name, _, _)| name == "getUpdates");
+                    // Telegram can hold a repeated short poll for three seconds.
+                    if timeout < 3
+                        && previous.is_some_and(|(_, args, at)| {
+                            args["offset"] == params["offset"]
+                                && now.duration_since(*at) < Duration::from_secs(3)
+                        })
+                    {
+                        timeout = 3;
+                    }
+                    Duration::from_secs(timeout) + Duration::from_millis(300)
+                } else {
+                    Duration::from_millis(35)
+                };
                 reply
             }),
             _ => api
                 .writes
                 .pop_front()
                 .unwrap_or_else(|| Reply::ok(Value::Bool(true))),
-        }
+        };
+        api.calls.push((method, params, now));
+        response
     };
     if let Some(release) = response.release {
         let _ = release.recv();
@@ -255,7 +283,12 @@ fn handle(mut stream: TcpStream, api: &Mutex<BotApi>) -> std::io::Result<()> {
     if let Some(location) = response.location {
         write!(stream, "Location: {location}\r\n")?;
     }
-    write!(stream, "\r\n{body}")
+    write!(stream, "\r\n")?;
+    thread::sleep(response.body_delay);
+    if response.truncate_body {
+        return Ok(());
+    }
+    write!(stream, "{body}")
 }
 
 pub fn private(update: i64, message: i32, text: &str) -> Value {

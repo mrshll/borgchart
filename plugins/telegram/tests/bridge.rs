@@ -858,8 +858,85 @@ fn a_redirect_is_refused_and_a_timed_out_write_is_never_replayed() {
     timeout.delay = Duration::from_millis(3300);
     fake.api.lock().unwrap().writes.push_back(timeout);
     let output = failure(fake.run(&["post", &GROUP.to_string(), "Maybe sent"]));
+    assert!(output.contains("timed out"), "{output}");
     assert!(output.contains("Check the chat"));
     assert_eq!(fake.calls("sendMessage").len(), 2);
+}
+
+#[test]
+fn empty_long_polls_stay_healthy_when_telegram_extends_repeated_short_polls() {
+    let fake = Fake::new();
+    fake.enqueue(vec![]);
+    fake.api.lock().unwrap().hold_empty_polls = true;
+    let _listener = start(&fake);
+    until(24, || {
+        let health = fake.health();
+        assert_ne!(
+            health["ok"], false,
+            "healthy Bot API reported offline: {health}"
+        );
+        let polls = fake.calls("getUpdates");
+        health["ok"] == true
+            && polls
+                .last()
+                .is_some_and(|(_, at)| at.duration_since(polls[0].1) >= Duration::from_secs(15))
+    });
+    for (params, _) in fake.calls("getUpdates") {
+        assert!(
+            params["timeout"]
+                .as_u64()
+                .is_some_and(|timeout| timeout > 0)
+        );
+    }
+}
+
+#[test]
+fn timeout_waiting_for_telegram_headers_or_body_is_visible_without_the_token() {
+    for body in [false, true] {
+        let fake = Fake::new();
+        let mut reply = Reply::ok(json!({"id":BOT,"username":"ExampleHelperBot","is_bot":true}));
+        if body {
+            reply.body_delay = Duration::from_millis(3500);
+        } else {
+            reply.delay = Duration::from_millis(3500);
+        }
+        fake.api.lock().unwrap().auth.push_back(reply);
+        let output = failure(fake.run(&["listen", "--once"]));
+        assert!(output.contains("timed out"), "{output}");
+        let health = fake.health();
+        assert_eq!(health["ok"], false);
+        let detail = health["detail"].as_str().unwrap();
+        assert!(detail.contains("timed out"), "{detail}");
+        assert!(!detail.contains(TOKEN));
+    }
+}
+
+#[test]
+fn refused_connections_and_interrupted_bodies_point_to_connectivity_without_the_token() {
+    let fake = Fake::new();
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = closed.local_addr().unwrap();
+    drop(closed);
+    let refused = fake
+        .command(&["listen", "--once"])
+        .env("TELEGRAM_API_BASE", format!("http://{address}"))
+        .output()
+        .unwrap();
+
+    let mut reply = Reply::ok(json!({"id":BOT,"username":"ExampleHelperBot","is_bot":true}));
+    reply.truncate_body = true;
+    fake.api.lock().unwrap().auth.push_back(reply);
+    let interrupted = fake.run(&["listen", "--once"]);
+    for output in [refused, interrupted] {
+        let output = failure(output);
+        assert!(output.contains("connectivity"), "{output}");
+        assert!(!output.contains("timed out"), "{output}");
+    }
+    let health = fake.health();
+    assert_eq!(health["ok"], false);
+    let detail = health["detail"].as_str().unwrap();
+    assert!(detail.contains("connectivity"), "{detail}");
+    assert!(!detail.contains(TOKEN));
 }
 
 #[test]
