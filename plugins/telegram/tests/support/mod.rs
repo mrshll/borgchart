@@ -59,6 +59,7 @@ pub struct BotApi {
     pub writes: VecDeque<Reply>,
     pub calls: Vec<(String, Value, Instant)>,
     pub hold_empty_polls: bool,
+    pub first_extended_poll: Option<Instant>,
 }
 
 pub struct Fake {
@@ -254,6 +255,7 @@ fn handle(mut stream: TcpStream, api: &Mutex<BotApi>) -> std::io::Result<()> {
                         })
                     {
                         timeout = 3;
+                        api.first_extended_poll.get_or_insert(now);
                     }
                     Duration::from_secs(timeout) + Duration::from_millis(300)
                 } else {
