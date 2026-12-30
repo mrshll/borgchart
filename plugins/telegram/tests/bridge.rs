@@ -391,6 +391,38 @@ fn normal_listener_retries_journal_writes_with_the_last_safe_offset() {
 }
 
 #[test]
+fn normal_listener_recovers_delivery_after_its_state_directory_disappears() {
+    let fake = Fake::new();
+    let first = fake.hold_poll(Reply::ok(json!([])));
+    let next = fake.hold_poll(Reply::ok(json!([private(100, 41, "After state returns")])));
+    let mut listener = start(&fake);
+    until(3, || !fake.calls("getUpdates").is_empty());
+
+    let state = fake.dir.path().join("state");
+    let parked = fake.dir.path().join("parked-state");
+    fs::rename(&state, &parked).unwrap();
+    first.send(()).unwrap();
+    // Keep the path missing until the listener has finished processing the first poll.
+    until(5, || {
+        assert_eq!(
+            listener.0.try_wait().unwrap(),
+            None,
+            "listener stopped while state was missing"
+        );
+        fake.calls("getUpdates").len() >= 2
+    });
+    fs::rename(&parked, &state).unwrap();
+    next.send(()).unwrap();
+
+    until(5, || {
+        fake.health()["ok"] == true && fake.calls("setMessageReaction").len() == 1
+    });
+    let sends = fake.sends();
+    assert_eq!(sends.len(), 1);
+    assert!(sends[0][6].contains("| After state returns"));
+}
+
+#[test]
 fn damaged_request_is_visible_in_health_and_does_not_block_other_deliveries() {
     let fake = Fake::new();
     let record = format!("req-{}.json", request_id(USER, 41));
@@ -415,6 +447,15 @@ fn damaged_request_is_visible_in_health_and_does_not_block_other_deliveries() {
         fake.health()["ok"] == true && fake.calls("setMessageReaction").len() == 2
     });
     assert_eq!(fake.sends().len(), 2);
+}
+
+#[test]
+fn damaged_request_makes_a_one_shot_listener_exit_unsuccessfully() {
+    let fake = Fake::new();
+    let record = format!("req-{}.json", request_id(USER, 41));
+    fs::write(fake.path(&record), "{").unwrap();
+    let output = fake.run(&["listen", "--once"]);
+    assert_eq!(output.status.code(), Some(1));
 }
 
 #[test]
@@ -444,6 +485,32 @@ fn failed_sent_marker_does_not_replay_a_successful_bus_send() {
     });
     assert_eq!(fake.calls("setMessageReaction")[1].0["message_id"], 41);
     assert_eq!(fake.sends().len(), 2);
+}
+
+#[test]
+fn unsaved_delivery_outcome_makes_a_one_shot_listener_exit_unsuccessfully() {
+    let fake = Fake::new();
+    fake.enqueue(vec![private(
+        100,
+        41,
+        "Deliver with a blocked outcome write",
+    )]);
+    failure(
+        fake.with_blocked_write("cursor.json", &["listen", "--once"])
+            .output()
+            .unwrap(),
+    );
+    assert!(fake.sends().is_empty());
+
+    let record = format!("req-{}.json", request_id(USER, 41));
+    let output = fake
+        .with_blocked_write(&record, &["listen", "--once"])
+        .output()
+        .unwrap();
+    let sends = fake.sends();
+    assert_eq!(sends.len(), 1);
+    assert!(sends[0][6].contains("| Deliver with a blocked outcome write"));
+    assert_eq!(output.status.code(), Some(1));
 }
 
 #[test]
@@ -728,6 +795,49 @@ fn a_refused_connection_and_error_response_cannot_echo_the_token() {
     assert!(!fake.files().contains(TOKEN));
     assert!(!fake.files().contains("echoed-media"));
     assert!(fake.sends().is_empty());
+}
+
+#[test]
+fn one_shot_poll_errors_remain_visible_alongside_a_damaged_request() {
+    for (status, action) in [(401, "Check TELEGRAM_BOT_TOKEN"), (409, "other poller")] {
+        let fake = Fake::new();
+        fake.enqueue(vec![private(100, 42, "Deliver despite failed poll")]);
+        failure(
+            fake.with_blocked_write("cursor.json", &["listen", "--once"])
+                .output()
+                .unwrap(),
+        );
+        assert!(fake.sends().is_empty());
+
+        let record = format!("req-{}.json", request_id(USER, 41));
+        fs::write(fake.path(&record), format!("DAMAGED_PRIVATE_TEXT {TOKEN}")).unwrap();
+        fake.api
+            .lock()
+            .unwrap()
+            .updates
+            .push_back(Reply::error(status));
+
+        let output = fake.run(&["listen", "--once"]);
+        assert_eq!(output.status.code(), Some(1));
+        let output = failure(output);
+        assert!(
+            output.contains(&status.to_string()) && output.contains(action),
+            "{output}"
+        );
+        let health = fake.health();
+        assert_eq!(health["ok"], false);
+        let detail = health["detail"].as_str().unwrap();
+        assert!(
+            detail.contains(&status.to_string()) && detail.contains(action),
+            "{detail}"
+        );
+        assert!(detail.contains(&record));
+        assert!(!detail.contains(TOKEN));
+        assert!(!detail.contains("DAMAGED_PRIVATE_TEXT"));
+        let sends = fake.sends();
+        assert_eq!(sends.len(), 1);
+        assert!(sends[0][6].contains("| Deliver despite failed poll"));
+    }
 }
 
 #[test]

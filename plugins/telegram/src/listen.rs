@@ -153,8 +153,9 @@ impl Listener<'_> {
                         .min(10)
                 };
                 let polled = self.poll(offset, timeout);
-                if once && polled.is_err() {
-                    self.deliver(&bot, true)?;
+                // Keep the polling error and include any delivery errors in health.
+                if once && polled.is_err() && self.deliver(&bot, false).is_err() {
+                    self.pending.state_problem = true;
                 }
                 match polled.and_then(|updates| {
                     let short_empty_poll = timeout == 0 && updates.is_empty();

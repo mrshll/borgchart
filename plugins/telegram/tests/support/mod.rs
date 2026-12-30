@@ -8,7 +8,7 @@ use std::{
     os::unix::fs::PermissionsExt,
     path::PathBuf,
     process::{Child, Command, Output},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, mpsc},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -23,6 +23,7 @@ pub struct Reply {
     pub body: Value,
     pub location: Option<String>,
     pub delay: Duration,
+    release: Option<mpsc::Receiver<()>>,
 }
 impl Reply {
     pub fn ok(result: Value) -> Self {
@@ -31,6 +32,7 @@ impl Reply {
             body: json!({"ok": true, "result": result}),
             location: None,
             delay: Duration::ZERO,
+            release: None,
         }
     }
     pub fn error(status: u16) -> Self {
@@ -39,6 +41,7 @@ impl Reply {
             body: json!({"ok": false, "error_code": status, "description": TOKEN}),
             location: None,
             delay: Duration::ZERO,
+            release: None,
         }
     }
 }
@@ -144,6 +147,12 @@ impl Fake {
             .updates
             .push_back(Reply::ok(json!(updates)));
     }
+    pub fn hold_poll(&self, mut reply: Reply) -> mpsc::Sender<()> {
+        let (release, wait) = mpsc::channel();
+        reply.release = Some(wait);
+        self.api.lock().unwrap().updates.push_back(reply);
+        release
+    }
     pub fn sends(&self) -> Vec<Vec<String>> {
         fs::read_to_string(self.dir.path().join("sends"))
             .unwrap_or_default()
@@ -232,6 +241,9 @@ fn handle(mut stream: TcpStream, api: &Mutex<BotApi>) -> std::io::Result<()> {
                 .unwrap_or_else(|| Reply::ok(Value::Bool(true))),
         }
     };
+    if let Some(release) = response.release {
+        let _ = release.recv();
+    }
     thread::sleep(response.delay);
     let body = response.body.to_string();
     write!(
