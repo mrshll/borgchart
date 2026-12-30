@@ -1666,7 +1666,7 @@ fn post_hook_timeout_returns_promptly_without_retrying_uncertain_send() {
     let before = Instant::now();
     let output = post_send(&env);
     assert_eq!(hook_context(&output).lines().count(), 1);
-    assert!(before.elapsed() < Duration::from_secs(35));
+    assert!(before.elapsed() < Duration::from_secs(65));
     let queue = sender_state(&env).join(format!("tmp/{}/send-queue", env.m("beta")));
     let retained = walk(&queue);
     assert_eq!(retained.len(), 1);
@@ -1721,20 +1721,41 @@ fn post_hook_does_not_claim_files_through_a_queue_symlink() {
 }
 
 #[test]
-fn post_hook_commits_slow_successful_send_instead_of_abandoning_it() {
+fn post_hook_gives_each_slow_send_time_to_finish_past_the_batch_window() {
     let env = plugin_sender("codex", true);
-    assert!(promote(&env, "1700000000.000001").status.success());
+    let timestamps = ["1700000000.000001", "1700000000.000002"];
+    for ts in timestamps {
+        assert!(promote(&env, ts).status.success());
+    }
     replace_sender_brg(
         &env,
         &format!(
-            "#!/bin/sh\nsleep 3\nexec '{}' \"$@\"\n",
+            "#!/bin/sh\nsleep 32\nexec '{}' \"$@\"\n",
             env!("CARGO_BIN_EXE_brg")
         ),
     );
-    assert!(post_send(&env).status.success());
-    assert_eq!(parent_inbox(&env).len(), 1);
-    assert!(post_send(&env).status.success());
-    assert_eq!(parent_inbox(&env).len(), 1);
+    let output = post_send(&env);
+    let inbox = parent_inbox(&env);
+    assert_eq!(inbox.len(), 2, "slow deliveries stopped early: {output:?}");
+    for (record, ts) in inbox.iter().zip(timestamps) {
+        assert_eq!(
+            record["from"],
+            format!("{}/{}", env.instance().unwrap(), env.m("beta"))
+        );
+        assert!(record["body"].as_str().unwrap().contains(ts), "{record}");
+    }
+    assert!(
+        output.status.success() && output.stdout.is_empty() && output.stderr.is_empty(),
+        "{output:?}"
+    );
+    let queue = sender_state(&env).join(format!("tmp/{}/send-queue", env.m("beta")));
+    assert!(walk(&queue).is_empty(), "completed requests left in queue");
+    let output = post_send(&env);
+    assert!(
+        output.status.success() && output.stdout.is_empty() && output.stderr.is_empty(),
+        "{output:?}"
+    );
+    assert_eq!(parent_inbox(&env), inbox, "completed request was resent");
 }
 
 #[test]

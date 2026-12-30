@@ -289,7 +289,7 @@ fn post_send(state: &StateDir, member: &str, log: &mut Vec<String>) -> Result<()
         let mut command = Command::new(&meta.brg);
         command.args(["msg", "send", "--json", "--", target, text]);
         let limits = Limits {
-            deadline: deadline.min(Instant::now() + Duration::from_secs(30)),
+            deadline: Instant::now() + Duration::from_secs(60),
             stdout_bytes: 65536,
             stderr_bytes: 65536,
         };
