@@ -167,9 +167,10 @@ cell is treated as empty, including if the line holds only spaces.
 After uncertain delivery, brg schedules one check of the same start about a
 minute later. For ordinary Claude, it can submit an exact paste left before
 Enter, or clear it if acked and idle. The next send also checks for that paste
-unless the scheduled check found the box empty. Inspect any draft brg leaves
-with `brg attach TEAM/MEMBER`. A Codex timeout can trigger one inbox reminder for
-an idle member with an unacked record if the original session is still current.
+unless the scheduled check read the box and found the original paste gone.
+Inspect any draft brg leaves with `brg attach TEAM/MEMBER`. A Codex timeout can
+trigger one inbox reminder for an idle member with an unacked record if the
+original session is still current.
 The member's lead, if any, gets one notice if delivery is still unconfirmed or
 an acked paste may still block input.
 

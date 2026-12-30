@@ -226,8 +226,21 @@ impl View {
         self.submission_mismatch(text).is_none()
     }
 
+    /// Check the rendered text without using the cursor to authorize a key.
+    pub(crate) fn holds_submission_text(&self, text: &str) -> bool {
+        self.submission_text_mismatch(text).is_none()
+    }
+
     /// A content-free explanation when the exact composer check fails.
     pub(crate) fn submission_mismatch(&self, text: &str) -> Option<&'static str> {
+        self.submission_text_mismatch(text).or_else(|| {
+            let last = self.lines.len() - 1;
+            (self.cursor != Some((last, self.lines[last].chars().count())))
+                .then_some("cursor is not at the end of the text")
+        })
+    }
+
+    fn submission_text_mismatch(&self, text: &str) -> Option<&'static str> {
         if self.lines.is_empty() {
             return Some("input box is unreadable");
         }
@@ -235,7 +248,6 @@ impl View {
             return Some("pane width is unavailable");
         };
         let last = self.lines.len() - 1;
-        let wrong_cursor = self.cursor != Some((last, self.lines[last].chars().count()));
         let mut rest = text;
         for (i, line) in self.lines.iter().enumerate() {
             let Some(tail) = rest.strip_prefix(line) else {
@@ -243,11 +255,7 @@ impl View {
             };
             rest = tail;
             if i == last {
-                return if !rest.is_empty() {
-                    Some("text is incomplete")
-                } else {
-                    wrong_cursor.then_some("cursor is not at the end of the text")
-                };
+                return (!rest.is_empty()).then_some("text is incomplete");
             }
             if let Some(tail) = rest.strip_prefix('\n') {
                 rest = tail;

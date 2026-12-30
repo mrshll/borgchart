@@ -6312,12 +6312,13 @@ fn send_with_origin(
             })
     {
         let notify = matches!(origin, SendOrigin::Caller(_));
+        let mut check_scheduled = false;
         if delivery == "uncertain"
             && (notify || recovery_action.can_retry())
             && let Some(meta) = target_meta
         {
             match recovery::schedule(inst, &to, &record.id, inc, meta, recovery_action, notify) {
-                Ok(()) => reason.push_str(". Scheduled one delivery check in about a minute."),
+                Ok(()) => check_scheduled = true,
                 Err(error) => {
                     reason.push_str(&format!("; cannot schedule delivery follow-up: {error}"))
                 }
@@ -6350,6 +6351,9 @@ fn send_with_origin(
                 "outcome": delivery, "reason": reason, "at": utc_now(), "id": record.id, "incarnation": inc.incarnation
             })).expect("delivery serializes"))
         };
+        if check_scheduled {
+            reason.push_str(". Scheduled one delivery check in about a minute.");
+        }
         if let Err(error) = saved {
             reason.push_str(&format!("; cannot save delivery status: {error}"));
         }
@@ -6595,7 +6599,7 @@ fn paste_send(
                 if has_text && !view.dim_placeholder && !view.shows_queued_placeholder() {
                     *progress = PasteProgress::DraftSeen;
                 }
-                if !has_text && *progress == PasteProgress::AwaitingDraw {
+                if *progress == PasteProgress::AwaitingDraw {
                     Some("nothing has drawn yet")
                 } else {
                     view.submission_mismatch(text)

@@ -6,7 +6,7 @@ use crate::bus::store::{Bus, Located};
 use crate::composer::{self, Reading};
 use std::fs;
 use std::io;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, BorrowedFd};
 use std::sync::atomic::AtomicBool;
 
 #[derive(Deserialize, Serialize)]
@@ -82,8 +82,8 @@ impl Attempt {
         .then_some(meta)
     }
 
-    fn is_superseded(&self, member: &str, inc: &Incarnation) -> bool {
-        inc.member == member && inc.incarnation != self.incarnation
+    fn is_obsolete(&self, member: &str, inc: &Incarnation) -> bool {
+        inc.member == member && (inc.incarnation != self.incarnation || inc.ended_at.is_some())
     }
 
     fn matches_record(&self, bus: &Bus, member: &str, located: &Located) -> bool {
@@ -161,7 +161,7 @@ pub(super) fn schedule(
     if let Some(ms) = std::env::var_os("BORGCHART_TEST_DELIVERY_DELAY_MS") {
         child.env("BORGCHART_TEST_DELIVERY_DELAY_MS", ms);
     }
-    if let Err(error) = child.spawn() {
+    if let Err(error) = mark_inherited_descriptors().and_then(|()| child.spawn()) {
         // A later send can still check the draft, but no child will look.
         if attempt.action.can_retry() && matches!(attempt.action, Action::Claude { .. }) {
             attempt.checked = true;
@@ -174,8 +174,8 @@ pub(super) fn schedule(
     Ok(())
 }
 
-/// Linux exposes the open descriptors in procfs and macOS uses /dev/fd.
-fn close_inherited_descriptors() -> io::Result<()> {
+/// Release inherited locks and pipes at exec, before the worker starts.
+fn mark_inherited_descriptors() -> io::Result<()> {
     let path = if cfg!(target_os = "linux") {
         "/proc/self/fd"
     } else {
@@ -194,10 +194,14 @@ fn close_inherited_descriptors() -> io::Result<()> {
             && fd > 2
             && fd != dir_fd
         {
-            // SAFETY: This runs at child startup, before opening state or
-            // starting any threads. The enumerated descriptors above stdio
-            // are valid inherited handles, apart from the directory we own.
-            unsafe { rustix::io::close(fd) };
+            // SAFETY: These commands are single-threaded at the spawn site.
+            // Listing the open descriptors gives valid handles, and setting
+            // their flags neither closes them nor changes their ownership.
+            let fd = unsafe { BorrowedFd::borrow_raw(fd) };
+            let flags = rustix::io::fcntl_getfd(fd)?;
+            if !flags.contains(rustix::io::FdFlags::CLOEXEC) {
+                rustix::io::fcntl_setfd(fd, flags | rustix::io::FdFlags::CLOEXEC)?;
+            }
         }
     }
     Ok(())
@@ -211,9 +215,6 @@ enum Look {
 }
 
 pub(crate) fn recheck_delivery(team: &str, member: &str, id: &str) {
-    if close_inherited_descriptors().is_err() {
-        return;
-    }
     let Some(seq) = parse_record_id(id) else {
         return;
     };
@@ -250,7 +251,7 @@ pub(crate) fn recheck_delivery(team: &str, member: &str, id: &str) {
     let Ok(Some(inc)) = lifecycle::load_incarnation(&state, member) else {
         return;
     };
-    if attempt.is_superseded(member, &inc) {
+    if attempt.is_obsolete(member, &inc) {
         let _ = fs::remove_file(&path);
         return;
     }
@@ -336,7 +337,7 @@ pub(super) fn before_claude_send(bus: &Bus, member: &str, inc: &Incarnation, tmu
         let Some(mut attempt) = Attempt::read(&path) else {
             continue;
         };
-        if attempt.is_superseded(member, inc) {
+        if attempt.is_obsolete(member, inc) {
             let _ = fs::remove_file(&path);
             continue;
         }
@@ -406,24 +407,25 @@ fn recover_claude(
         let mut view = composer::view(&snap.screen, Some(snap.geometry)).ok()?;
         let busy = view.busy;
         view.busy = false; // Read the box contents separately from whether clearing is safe.
-        if (scheduled || (acked && attempt.checked)) && view.reading() == Reading::Empty {
-            // After the scheduled look saw an empty box, later sends must
-            // leave even an exact recall of this text alone.
+        let reading = view.reading();
+        let empty = reading == Reading::Empty;
+        let queued = view.shows_queued_placeholder();
+        let paste_gone = scheduled
+            && (empty
+                || queued
+                || (reading == Reading::Draft && !view.holds_submission_text(&text)));
+        if paste_gone || (acked && attempt.checked && empty) {
+            // A readable box without the exact paste ends its eligibility for
+            // recovery keys, even if the recipient recalls the text later.
             attempt.action = Action::Notice;
             let _ = attempt.save(path);
-            look = if acked {
-                Look::Resolved
-            } else {
-                Look::DraftGone
-            };
-            return None;
-        }
-        if scheduled && foreign_draft(&view, &text) {
-            look = if acked {
-                Look::Resolved
-            } else {
-                Look::DraftGone
-            };
+            if empty || queued || foreign_draft(&view, &text) {
+                look = if acked {
+                    Look::Resolved
+                } else {
+                    Look::DraftGone
+                };
+            }
             return None;
         }
         if progress == PasteProgress::KeyAttempted

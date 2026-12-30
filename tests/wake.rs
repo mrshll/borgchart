@@ -329,6 +329,8 @@ fn only_a_seen_empty_box_confirms_a_submission() {
 
 // ---- sends against the fake composer ----
 
+const QUEUED_INPUT_HINT: &str = "Press up to edit queued messages";
+
 struct Env {
     /// First, so its server stops before the test's directory goes.
     private: common::PrivateTmux,
@@ -449,6 +451,15 @@ impl Env {
     fn show_capture_at(&self, capture: &str, x: usize, y: usize) {
         fs::write(self.dir.path().join("fake/capture"), capture).unwrap();
         self.control(&format!("mode=capture\ncursor={x},{y}"));
+    }
+
+    fn show_input_hint(&self, hint: &str) {
+        let rule = "─".repeat(120);
+        self.show_capture_at(
+            &format!("⠸ demo\n{rule}\n❯ {hint}\n{rule}\n  -- INSERT --\n"),
+            2,
+            1,
+        );
     }
 
     fn keys(&self, args: &[&str]) {
@@ -624,6 +635,10 @@ impl Env {
         e
     }
 
+    fn first_recovery_marker(&self) -> std::path::PathBuf {
+        self.state.member_dir("m").join("delivery-recovery/m1")
+    }
+
     fn add_lead_inbox(&self) {
         let edit = |path: &std::path::Path, set: fn(&mut serde_json::Value)| {
             let mut value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
@@ -783,13 +798,14 @@ fn claude_recovers_after_a_brief_bus_write_during_the_scheduled_look() {
 }
 
 #[test]
-fn a_pending_follow_up_releases_the_senders_inherited_lock() {
+fn a_pending_follow_up_does_not_hold_the_senders_lock_at_exit() {
     let mut e = Env::recovery(Vendor::Claude);
     e.recovery_delay_ms = Some("3500");
     e.control("on_paste=hide");
     let path = e.dir.path().join("plugin.lock");
     let plugin_lock = fs::File::create(&path).unwrap();
     plugin_lock.lock().unwrap();
+    let next_plugin = fs::OpenOptions::new().write(true).open(&path).unwrap();
     let brg = env!("CARGO_BIN_EXE_brg");
     // The shell passes an extra descriptor to brg with stdio still available
     // for diagnostics. Ownership of the original lock moves into the sender.
@@ -811,21 +827,13 @@ fn a_pending_follow_up_releases_the_senders_inherited_lock() {
         .stdin(plugin_lock)
         .output()
         .unwrap();
+    next_plugin
+        .try_lock()
+        .expect("the follow-up kept the sender's lock after exit");
     assert!(out.status.success(), "{out:?}");
     let sent: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(sent["delivery"], "uncertain", "{sent}");
     assert!(e.events("enter").is_empty());
-    let next_plugin = fs::OpenOptions::new().write(true).open(&path).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(1);
-    loop {
-        match next_plugin.try_lock() {
-            Ok(()) => break,
-            Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            result => result.expect("the follow-up kept the sender's lock"),
-        }
-    }
 
     e.control("on_paste=none");
     e.wait_for("the pending follow-up to submit the draft", |e| {
@@ -1057,7 +1065,20 @@ fn altered_claude_draft_stays_intact_and_the_lead_gets_one_content_free_notice()
     e.control("on_paste=append: my own text");
     let (_, sent) = e.send_message("Fictional private task", &[]);
     assert_eq!(sent["delivery"], "uncertain", "{sent}");
+    assert!(
+        sent["reason"]
+            .as_str()
+            .unwrap()
+            .contains("Scheduled one delivery check"),
+        "{sent}"
+    );
     e.wait_for("the lead's notice", |e| e.lead_inbox().len() == 1);
+    let status = e.status_row();
+    let reason = status["delivery"]["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("Enter withheld") && !reason.contains("Scheduled"),
+        "{status}"
+    );
     assert_eq!(e.send_message("Next task", &[]).1["delivery"], "blocked");
     assert!(e.screen().contains("my own text"));
     assert!(e.events("enter").is_empty());
@@ -1110,25 +1131,37 @@ fn acked_claude_drafts_get_a_draft_notice_without_interrupting_a_turn() {
 }
 
 #[test]
-fn a_foreign_only_draft_does_not_alert_the_lead_about_an_acked_send() {
-    let e = Env::recovery(Vendor::Claude);
-    e.add_lead_inbox();
-    e.control("on_paste=hide");
-    assert_eq!(e.send_message("First task", &[]).1["delivery"], "uncertain");
-    e.ack_first();
-    e.keys(&["C-u"]);
-    e.wait_for("the recipient to clear the paste", |e| {
-        e.events("clear").len() == 1
-    });
-    e.control("on_paste=none");
-    e.keys(&["my own draft"]);
-    e.wait_for("the foreign draft", |e| e.screen().contains("my own draft"));
-    std::thread::sleep(Duration::from_millis(2300));
-    let inbox = e.lead_inbox();
-    assert!(inbox.is_empty(), "{inbox:?}");
-    assert!(e.events("enter").is_empty());
-    assert_eq!(e.events("clear").len(), 1);
-    assert!(e.screen().contains("my own draft"));
+fn an_unrelated_draft_or_queued_hint_does_not_trigger_an_acked_paste_notice() {
+    for draft in ["my own draft", QUEUED_INPUT_HINT] {
+        let e = Env::recovery(Vendor::Claude);
+        e.add_lead_inbox();
+        e.control("on_paste=hide");
+        assert_eq!(e.send_message("First task", &[]).1["delivery"], "uncertain");
+        assert_eq!(
+            e.send_message("Another inbox task", &[]).1["delivery"],
+            "stored"
+        );
+        e.ack_first();
+        e.keys(&["C-u"]);
+        e.wait_for("the recipient to clear the paste", |e| {
+            e.events("clear").len() == 1
+        });
+        e.control("on_paste=none");
+        if draft == QUEUED_INPUT_HINT {
+            e.show_input_hint(draft);
+        } else {
+            e.keys(&[draft]);
+        }
+        e.wait_for("the unrelated input", |e| e.screen().contains(draft));
+        e.wait_for("the follow-up outcome", |e| {
+            e.status_row()["delivery"].is_null() || !e.lead_inbox().is_empty()
+        });
+        let inbox = e.lead_inbox();
+        assert!(inbox.is_empty(), "{draft}: {inbox:?}");
+        assert!(e.events("enter").is_empty(), "{draft}");
+        assert_eq!(e.events("clear").len(), 1, "{draft}");
+        assert!(e.screen().contains(draft));
+    }
 }
 
 #[test]
@@ -1149,28 +1182,54 @@ fn a_recovery_enter_ignored_by_claude_is_never_repeated_by_the_next_send() {
 }
 
 #[test]
-fn an_empty_scheduled_look_leaves_manually_submitted_and_recalled_text_alone() {
-    let e = Env::recovery(Vendor::Claude);
-    e.add_lead_inbox();
-    e.control("on_paste=hide");
-    assert_eq!(e.send_message("First task", &[]).1["delivery"], "uncertain");
-    e.control("on_paste=none");
-    e.keys(&["Enter"]);
-    e.wait_for("the manual submission", |e| e.submissions().len() == 1);
-    e.wait_for("the unresolved notice", |e| e.lead_inbox().len() == 1);
-    let draft = &e.submissions()[0];
-    e.tmux
-        .run_with_stdin(&["load-buffer", "-"], draft.as_bytes())
-        .unwrap();
-    e.tmux
-        .ok(&["paste-buffer", "-p", "-d", "-t", "=brg-state:=m"])
-        .unwrap();
-    e.wait_for("the draft to be recalled", |e| e.events("paste").len() == 2);
-    assert_eq!(e.send_message("Next task", &[]).1["delivery"], "blocked");
-    assert_eq!(e.events("enter").len(), 1);
-    assert_eq!(e.submissions().len(), 1);
-    assert!(e.screen().contains("First task"));
-    assert_eq!(e.lead_inbox().len(), 1);
+fn a_scheduled_look_that_sees_the_paste_gone_leaves_an_exact_recall_alone() {
+    let holds = |e: &Env, text: &str| {
+        wake::snapshot(&e.tmux, &e.pane())
+            .and_then(|snap| composer::view(&snap.screen, Some(snap.geometry)).ok())
+            .is_some_and(|view| view.holds_submission(text))
+    };
+    for intervening in ["", "my own draft", "a", QUEUED_INPUT_HINT] {
+        let e = Env::recovery(Vendor::Claude);
+        e.add_lead_inbox();
+        e.control("on_paste=hide");
+        assert_eq!(e.send_message("First task", &[]).1["delivery"], "uncertain");
+        e.control("on_paste=none");
+        e.keys(&["Enter"]);
+        e.wait_for("the manual submission", |e| e.submissions().len() == 1);
+        if intervening == QUEUED_INPUT_HINT {
+            e.show_input_hint(intervening);
+        } else if !intervening.is_empty() {
+            e.keys(&[intervening]);
+            e.wait_for("the intervening text", |e| holds(e, intervening));
+        }
+        e.wait_for("the unresolved notice", |e| e.lead_inbox().len() == 1);
+        assert_eq!(e.events("enter").len(), 1, "{intervening:?}");
+        assert!(e.events("clear").is_empty(), "{intervening:?}");
+        if intervening == QUEUED_INPUT_HINT {
+            assert!(e.screen().contains(intervening));
+            e.control("mode=idle");
+        } else if !intervening.is_empty() {
+            assert!(holds(&e, intervening), "{intervening:?}");
+            e.keys(&["C-u"]);
+            e.wait_for("the intervening text to clear", |e| {
+                e.events("clear").len() == 1
+            });
+        }
+        let draft = &e.submissions()[0];
+        e.tmux
+            .run_with_stdin(&["load-buffer", "-"], draft.as_bytes())
+            .unwrap();
+        e.tmux
+            .ok(&["paste-buffer", "-p", "-d", "-t", "=brg-state:=m"])
+            .unwrap();
+        e.wait_for("the draft to be recalled", |e| holds(e, draft));
+        let (_, next) = e.send_message("Next task", &[]);
+        assert_eq!(next["delivery"], "blocked", "{intervening:?}: {next}");
+        assert_eq!(e.events("enter").len(), 1, "{intervening:?}");
+        assert_eq!(e.submissions().len(), 1, "{intervening:?}");
+        assert!(e.screen().contains("First task"));
+        assert_eq!(e.lead_inbox().len(), 1);
+    }
 }
 
 #[test]
@@ -1190,7 +1249,7 @@ fn an_unreadable_start_at_the_scheduled_look_preserves_later_recovery() {
 }
 
 #[test]
-fn claude_follow_up_never_keys_an_old_start_copy_mode_or_attempted_enter() {
+fn claude_follow_up_retires_an_old_start_and_never_keys_it_copy_mode_or_attempted_enter() {
     for situation in ["restart", "copy mode", "Enter sent"] {
         let e = Env::recovery(Vendor::Claude);
         e.add_lead_inbox();
@@ -1205,6 +1264,8 @@ fn claude_follow_up_never_keys_an_old_start_copy_mode_or_attempted_enter() {
         );
         match situation {
             "restart" => {
+                let marker = e.first_recovery_marker();
+                assert!(marker.is_file());
                 let path = e.state.current_incarnation("m");
                 let mut start: serde_json::Value =
                     serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -1213,7 +1274,9 @@ fn claude_follow_up_never_keys_an_old_start_copy_mode_or_attempted_enter() {
                     .unwrap();
                 e.control("on_paste=none");
                 // The new start has no delivery alert, even if the old pane survives.
-                std::thread::sleep(Duration::from_millis(2300));
+                e.wait_for("the old start's recovery marker to be removed", |_| {
+                    !marker.exists()
+                });
                 assert!(e.lead_inbox().is_empty());
             }
             "copy mode" => {
@@ -1232,6 +1295,23 @@ fn claude_follow_up_never_keys_an_old_start_copy_mode_or_attempted_enter() {
         );
         assert!(e.events("clear").is_empty(), "{situation}");
     }
+}
+
+#[test]
+fn claude_reports_a_pending_draw_while_the_dim_hint_is_still_visible() {
+    let e = Env::recovery(Vendor::Claude);
+    e.show_input_hint("\x1b[2mTry \"fix lint errors\"\x1b[0m");
+    let (_, out) = e.send_message("Example task", &[]);
+    assert_eq!(out["delivery"], "uncertain", "{out}");
+    assert!(
+        out["reason"]
+            .as_str()
+            .unwrap()
+            .contains("nothing has drawn yet"),
+        "{out}"
+    );
+    assert_eq!(e.events("paste").len(), 1);
+    assert!(e.events("enter").is_empty());
 }
 
 #[test]
@@ -2349,6 +2429,24 @@ fn idle_codex_queue_timeout_gets_one_wake_with_no_message_body() {
     assert!(e.events("paste").is_empty());
     assert!(e.events("enter").is_empty());
     assert!(e.events("key").is_empty());
+}
+
+#[test]
+fn a_stopped_codex_start_loses_its_recovery_marker_in_every_posture() {
+    for locked in [false, true] {
+        let e = Env::recovery(Vendor::Codex);
+        e.send_setup(Vendor::Codex, locked, false);
+        e.fake_codex("exec sleep 60");
+        e.record_session("01a1d300-f48d-7c70-a58a-d5fbea1edd20");
+        assert_eq!(e.send_message("First task", &[]).1["delivery"], "uncertain");
+        let marker = e.first_recovery_marker();
+        assert!(marker.is_file());
+        e.tmux.ok(&["kill-pane", "-t", "=brg-state:=m"]).unwrap();
+        assert!(borgchart::lifecycle::end_incarnation(&e.state, "m", "stopped").unwrap());
+        e.wait_for("the stopped start's recovery marker to be removed", |_| {
+            !marker.exists()
+        });
+    }
 }
 
 #[test]
