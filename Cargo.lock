@@ -230,6 +230,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "brg-telegram"
+version = "0.2.4"
+dependencies = [
+ "borgchart",
+ "clap",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "ureq",
+]
+
+[[package]]
 name = "brg-timer"
 version = "0.2.4"
 dependencies = [

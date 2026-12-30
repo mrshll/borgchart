@@ -4,21 +4,16 @@ use crate::{
     api::{self, Api},
     socket::{self, Event, Health},
 };
+use borgchart::plugin::requests::{clipped, expired, now};
 use borgchart::plugin::{self, State};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{
-    collections::BTreeSet,
-    fs,
-    sync::Mutex,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::{collections::BTreeSet, fs, sync::Mutex};
 
 mod deliver;
 use deliver::deliver;
 
-const RETENTION: u64 = 14 * 86400;
 #[derive(Default, Deserialize, Serialize)]
 pub struct Request {
     pub channel: String,
@@ -30,12 +25,6 @@ pub struct Request {
     text: String,
     at: u64,
     state: String,
-}
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
 }
 fn filename(channel: &str, ts: &str) -> String {
     format!("req-{channel}-{ts}.json")
@@ -67,7 +56,7 @@ pub fn resolve(api: &Api, target: &str) -> Result<Request> {
         if request.channel == c
             && request.ts == ts
             && api::valid_ts(&request.thread)
-            && now().saturating_sub(request.at) <= RETENTION
+            && !expired(now(), request.at)
         {
             return Ok(request);
         }
@@ -82,22 +71,6 @@ pub fn resolve(api: &Api, target: &str) -> Result<Request> {
         thread: target.into(),
         ..Request::default()
     })
-}
-fn clipped(text: &str, chars: usize, bytes: usize) -> String {
-    let mut cut = text.chars().take(chars).collect::<String>();
-    let mut count = cut.chars().count();
-    let mut framed_bytes = cut.len() + 3 * (cut.matches('\n').count() + 1);
-    if cut.len() < text.len() || framed_bytes > bytes {
-        while count + 12 > chars || framed_bytes + 15 > bytes {
-            let Some(c) = cut.pop() else {
-                break;
-            };
-            count -= 1;
-            framed_bytes -= c.len_utf8() + if c == '\n' { 3 } else { 0 };
-        }
-        cut.push_str("\n[truncated]");
-    }
-    cut
 }
 fn accept(envelope: &Value, bot: &str, team: &str, users: &BTreeSet<String>) -> Option<Request> {
     let e = &envelope["payload"]["event"];

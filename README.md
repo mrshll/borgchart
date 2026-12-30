@@ -80,6 +80,7 @@ cd borgchart
 cargo install --locked --path .
 cargo install --locked --path plugins/seat
 cargo install --locked --path plugins/slack
+cargo install --locked --path plugins/telegram
 cargo install --locked --path plugins/timer
 cargo install --locked --path plugins/github
 ```
@@ -94,4 +95,4 @@ echo 'BRG_COMPLETE=fish brg | source' > ~/.config/fish/completions/brg.fish
 
 Other shells are covered in [completion](docs/cli.md).
 
-Seating, [Slack](plugins/slack/README.md), [timer](plugins/timer/README.md) and [GitHub](plugins/github/README.md) are workspace plugins. The engineering team uses seating, timer and GitHub intake; intake stays off until you configure it.
+Seating, [Slack](plugins/slack/README.md), [Telegram](plugins/telegram/README.md), [timer](plugins/timer/README.md) and [GitHub](plugins/github/README.md) are workspace plugins. The engineering team uses seating, timer and GitHub intake; intake stays off until you configure it.

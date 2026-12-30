@@ -9,6 +9,8 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+pub mod requests;
+
 /// Send directly, or queue for brg's post-tool hook when configured by the shim.
 pub fn send(plugin: &str, target: &str, text: &str, from: Option<&str>) -> Result<String, String> {
     if let Some(root) = std::env::var_os("BORGCHART_SEND_QUEUE") {
@@ -141,16 +143,24 @@ impl State {
     pub fn lock(&self) -> io::Result<File> {
         self.lock_named("plugin.lock")
     }
+    pub fn try_lock(&self) -> io::Result<File> {
+        let file = self.open_lock("plugin.lock")?;
+        rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive)?;
+        Ok(file)
+    }
     pub fn lock_named(&self, name: &str) -> io::Result<File> {
-        let file = OpenOptions::new()
+        let file = self.open_lock(name)?;
+        rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive)?;
+        Ok(file)
+    }
+    fn open_lock(&self, name: &str) -> io::Result<File> {
+        OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
             .mode(0o600)
-            .open(self.root.join(name))?;
-        rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive)?;
-        Ok(file)
+            .open(self.root.join(name))
     }
     pub fn write_json(&self, name: &str, value: &impl Serialize) -> io::Result<()> {
         let path = self.root.join(name);
@@ -171,6 +181,11 @@ impl State {
         })();
         let _ = fs::remove_file(tmp);
         result
+    }
+    /// Persist the directory entry before acknowledging an externally queued item.
+    pub fn write_json_durable(&self, name: &str, value: &impl Serialize) -> io::Result<()> {
+        self.write_json(name, value)?;
+        crate::bus::fsx::sync_dir(&self.root)
     }
     pub fn health(&self, ok: bool, detail: &str) -> io::Result<()> {
         self.write_json(

@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 INSTALLER = Path(__file__).resolve().parents[2] / "docs/install.sh"
-BINARIES = ("brg", "brg-seat", "brg-slack", "brg-timer", "brg-github")
+BINARIES = ("brg", "brg-seat", "brg-slack", "brg-telegram", "brg-timer", "brg-github")
 
 
 def release(tmp_path: Path) -> tuple[dict[str, str], Path]:

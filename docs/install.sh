@@ -56,7 +56,12 @@ main() {
         exit 1
     fi
     tar -xzf "$download/$archive" -C "$download"
-    for name in brg brg-seat brg-slack brg-timer brg-github; do
+    binaries="brg brg-seat brg-slack brg-timer brg-github"
+    # The installer may run ahead of the latest published release.
+    if [ -e "$download/bin/brg-telegram" ]; then
+        binaries="$binaries brg-telegram"
+    fi
+    for name in $binaries; do
         [ -x "$download/bin/$name" ] || {
             echo "The release is missing $name; download a complete release." >&2; exit 1;
         }
@@ -69,7 +74,7 @@ main() {
     stage=$(mktemp -d "$prefix/brg/.install.XXXXXX")
     cp -R "$download/templates" "$stage/templates"
     cp "$download/LICENSE" "$stage/LICENSE"
-    for name in brg brg-seat brg-slack brg-timer brg-github; do
+    for name in $binaries; do
         cp "$download/bin/$name" "$stage/$name"
         chmod 755 "$stage/$name"
         mv -f "$stage/$name" "$prefix/brg/bin/$name"

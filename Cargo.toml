@@ -1,6 +1,6 @@
 [workspace]
-members = [".", "plugins/seat", "plugins/slack", "plugins/timer", "plugins/github"]
-default-members = [".", "plugins/seat", "plugins/slack", "plugins/timer", "plugins/github"]
+members = [".", "plugins/seat", "plugins/slack", "plugins/timer", "plugins/github", "plugins/telegram"]
+default-members = [".", "plugins/seat", "plugins/slack", "plugins/timer", "plugins/github", "plugins/telegram"]
 resolver = "3"
 
 # Member starts hash the executable, including its debug symbols.
