@@ -22,7 +22,7 @@ impl Fixture {
             r#"#!/bin/sh
 printf '%s\0' "$@" >> "$BORGCHART_STATE_DIR/sends"
 printf '\036\n' >> "$BORGCHART_STATE_DIR/sends"
-[ ! -f "$BORGCHART_STATE_DIR/delay" ] || /bin/sleep 40
+[ ! -f "$BORGCHART_STATE_DIR/delay" ] || /bin/sleep 75
 /bin/cat "$BORGCHART_STATE_DIR/outcome"
 exit "$(/bin/cat "$BORGCHART_STATE_DIR/code")"
 "#,

@@ -316,7 +316,8 @@ Listening health includes the count of ignored envelopes.
 Promotions send once and print brg's result, including its message ID, on success.
 On failure they exit 1 with brg's sanitized error; the member retries the action.
 The action retains its member identity and `--from` validates the parent route.
-The brg call is bounded to 30 seconds and kills its process group on timeout.
+The plugin gives each direct brg call 60 seconds and kills its process group
+on timeout.
 
 State files are created with mode 0600. One plugin state lock is held for the
 listener's run; cursor and health snapshots use a temporary file and rename.

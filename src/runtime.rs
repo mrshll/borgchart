@@ -6371,7 +6371,7 @@ fn queue_send(
         .args(["queue", "--thread", &id, "--message", envelope]);
     let limits = crate::bounded_process::Limits {
         // Restricted delivery can spend 5 s in each of two session waits.
-        // Leave room for overhead under the 30 s plugin send deadline.
+        // Leave room for overhead under the PostToolUse hook's 30 s per-send deadline.
         deadline: Instant::now() + delivery_wait(18),
         stdout_bytes: 64 * 1024,
         stderr_bytes: 64 * 1024,

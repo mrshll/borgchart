@@ -662,12 +662,15 @@ fn slow_startup_delivery_does_not_delay_the_first_socket_ack() {
     h.slack.lock().unwrap().connections = vec![vec![mention(1)]];
     let start = Instant::now();
     let mut listener = Listener(h.command(&["mentions", "--once"]).spawn().unwrap());
-    // Observe the ack independently of the bus's 30-second deadline, then
-    // release subsequent sends so only the first stalled send must time out.
+    // Observe the ack independently of the direct send's 60-second deadline.
+    // Keep the first send stalled and allow subsequent sends to finish.
     let deadline = start + Duration::from_secs(10);
-    while h.slack.lock().unwrap().acks.is_empty() && Instant::now() < deadline {
+    while (h.slack.lock().unwrap().acks.is_empty() || h.sends().is_empty())
+        && Instant::now() < deadline
+    {
         std::thread::sleep(Duration::from_millis(5));
     }
+    assert!(!h.sends().is_empty(), "startup send did not begin");
     fs::remove_file(h.dir.path().join("delay")).unwrap();
     assert!(listener.0.wait().unwrap().success());
     let slack = h.slack.lock().unwrap();
