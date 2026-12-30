@@ -6204,7 +6204,9 @@ fn send_with_origin(
             });
         }
         let tmux = tmux.with_socket(&pane.socket);
-        let waiting_for_paste = !locked && recovery::before_claude_send(&target_bus, &to, &tmux);
+        let inc = current.as_ref().expect("checked above");
+        let waiting_for_paste =
+            !locked && recovery::before_claude_send(&target_bus, &to, inc, &tmux);
         let (before, _) = send_snapshot(
             &tmux,
             &inst.state,
@@ -6265,11 +6267,11 @@ fn send_with_origin(
         }
         let mut progress = PasteProgress::AwaitingDraw;
         let result = paste_send(&tmux, &inst.state, &to, pane, locked, &text, &mut progress);
-        if progress != PasteProgress::EnterAttempted && record.ack_required {
+        if record.ack_required {
             recovery_action = recovery::Action::Claude {
                 pointer,
                 relay,
-                awaiting_draw: progress == PasteProgress::AwaitingDraw,
+                progress,
             };
         }
         result.map(|()| if pointer { "pointer" } else { "typed" })
@@ -6309,6 +6311,18 @@ fn send_with_origin(
                             })))
             })
     {
+        let notify = matches!(origin, SendOrigin::Caller(_));
+        if delivery == "uncertain"
+            && (notify || recovery_action.can_retry())
+            && let Some(meta) = target_meta
+        {
+            match recovery::schedule(inst, &to, &record.id, inc, meta, recovery_action, notify) {
+                Ok(()) => reason.push_str(". Scheduled one delivery check in about a minute."),
+                Err(error) => {
+                    reason.push_str(&format!("; cannot schedule delivery follow-up: {error}"))
+                }
+            }
+        }
         let path = inst.state.member_dir(&to).join("delivery.json");
         let saved = if matches!(delivery, "typed" | "queued") {
             std::fs::remove_file(&path).or_else(|e| {
@@ -6338,15 +6352,6 @@ fn send_with_origin(
         };
         if let Err(error) = saved {
             reason.push_str(&format!("; cannot save delivery status: {error}"));
-        }
-        let notify = matches!(origin, SendOrigin::Caller(_));
-        if delivery == "uncertain"
-            && (notify || !matches!(recovery_action, recovery::Action::Notice))
-            && let Some(meta) = target_meta
-            && let Err(error) =
-                recovery::schedule(inst, &to, &record.id, inc, meta, recovery_action, notify)
-        {
-            reason.push_str(&format!("; cannot schedule delivery follow-up: {error}"));
         }
     }
     match typed {
@@ -6539,11 +6544,11 @@ fn send_snapshot(
     Ok((snap, reading))
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq, Serialize)]
 enum PasteProgress {
     AwaitingDraw,
     DraftSeen,
-    EnterAttempted,
+    KeyAttempted,
 }
 
 fn paste_send(
@@ -6586,13 +6591,15 @@ fn paste_send(
             .map_err(|e| SendError::Uncertain(e.message().into()))?;
         let mismatch = match crate::composer::view(&after.screen, Some(after.geometry)) {
             Ok(view) => {
-                if !view.dim_placeholder
-                    && !view.shows_queued_placeholder()
-                    && view.lines.iter().any(|line| !line.trim().is_empty())
-                {
+                let has_text = view.lines.iter().any(|line| !line.trim().is_empty());
+                if has_text && !view.dim_placeholder && !view.shows_queued_placeholder() {
                     *progress = PasteProgress::DraftSeen;
                 }
-                view.submission_mismatch(text)
+                if !has_text && *progress == PasteProgress::AwaitingDraw {
+                    Some("nothing has drawn yet")
+                } else {
+                    view.submission_mismatch(text)
+                }
             }
             Err(_) => Some("input box is unreadable"),
         };
@@ -6606,7 +6613,7 @@ fn paste_send(
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    *progress = PasteProgress::EnterAttempted;
+    *progress = PasteProgress::KeyAttempted;
     submit_paste(tmux, state, member, pane, locked)
 }
 

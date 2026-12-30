@@ -6,6 +6,7 @@ use crate::bus::store::{Bus, Located};
 use crate::composer::{self, Reading};
 use std::fs;
 use std::io;
+use std::os::fd::AsRawFd;
 use std::sync::atomic::AtomicBool;
 
 #[derive(Deserialize, Serialize)]
@@ -14,12 +15,22 @@ pub(super) enum Action {
     Claude {
         pointer: bool,
         relay: String,
-        awaiting_draw: bool,
+        progress: PasteProgress,
     },
     Codex {
         thread: String,
     },
     Notice,
+}
+
+impl Action {
+    pub(super) fn can_retry(&self) -> bool {
+        match self {
+            Self::Claude { progress, .. } => *progress != PasteProgress::KeyAttempted,
+            Self::Codex { .. } => true,
+            Self::Notice => false,
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -53,6 +64,11 @@ impl Attempt {
 
     fn current(&self, state: &StateDir, member: &str) -> Option<(Incarnation, Meta)> {
         let inc = lifecycle::load_incarnation(state, member).ok()??;
+        let meta = self.current_meta(state, member, &inc)?;
+        Some((inc, meta))
+    }
+
+    fn current_meta(&self, state: &StateDir, member: &str, inc: &Incarnation) -> Option<Meta> {
         let meta = state::read_meta(state).ok()??;
         let entry = meta.members.get(member)?;
         (inc.member == member
@@ -63,7 +79,11 @@ impl Attempt {
             && entry.posture == self.posture
             && entry.interactive == self.interactive
             && (entry.posture != "locked" || state.gate_marker(member).exists()))
-        .then_some((inc, meta))
+        .then_some(meta)
+    }
+
+    fn is_superseded(&self, member: &str, inc: &Incarnation) -> bool {
+        inc.member == member && inc.incarnation != self.incarnation
     }
 
     fn matches_record(&self, bus: &Bus, member: &str, located: &Located) -> bool {
@@ -101,8 +121,7 @@ fn delay() -> Duration {
     Duration::from_secs(60)
 }
 
-/// Only IDs go to the child. The attempt is written while the send lock is
-/// held, and standard library file handles are closed on exec.
+/// Only IDs go to the child. The attempt is written while the send lock is held.
 pub(super) fn schedule(
     inst: &Instance,
     member: &str,
@@ -144,7 +163,7 @@ pub(super) fn schedule(
     }
     if let Err(error) = child.spawn() {
         // A later send can still check the draft, but no child will look.
-        if matches!(attempt.action, Action::Claude { .. }) {
+        if attempt.action.can_retry() && matches!(attempt.action, Action::Claude { .. }) {
             attempt.checked = true;
             let _ = attempt.save(&path);
         } else {
@@ -155,7 +174,46 @@ pub(super) fn schedule(
     Ok(())
 }
 
+/// Linux exposes the open descriptors in procfs and macOS uses /dev/fd.
+fn close_inherited_descriptors() -> io::Result<()> {
+    let path = if cfg!(target_os = "linux") {
+        "/proc/self/fd"
+    } else {
+        "/dev/fd"
+    };
+    let mut dir = rustix::fs::Dir::new(fs::File::open(path)?)?;
+    let dir_fd = dir.fd()?.as_raw_fd();
+    for entry in &mut dir {
+        let entry = entry?;
+        let fd = entry
+            .file_name()
+            .to_str()
+            .ok()
+            .and_then(|name| name.parse().ok());
+        if let Some(fd) = fd
+            && fd > 2
+            && fd != dir_fd
+        {
+            // SAFETY: This runs at child startup, before opening state or
+            // starting any threads. The enumerated descriptors above stdio
+            // are valid inherited handles, apart from the directory we own.
+            unsafe { rustix::io::close(fd) };
+        }
+    }
+    Ok(())
+}
+
+#[derive(PartialEq, Eq)]
+enum Look {
+    Resolved,
+    DraftGone,
+    Uncertain,
+}
+
 pub(crate) fn recheck_delivery(team: &str, member: &str, id: &str) {
+    if close_inherited_descriptors().is_err() {
+        return;
+    }
     let Some(seq) = parse_record_id(id) else {
         return;
     };
@@ -189,10 +247,16 @@ pub(crate) fn recheck_delivery(team: &str, member: &str, id: &str) {
     }) else {
         return;
     };
-    let Some((inc, _)) = attempt.current(&state, member) else {
-        let _ = fs::remove_file(&path);
+    let Ok(Some(inc)) = lifecycle::load_incarnation(&state, member) else {
         return;
     };
+    if attempt.is_superseded(member, &inc) {
+        let _ = fs::remove_file(&path);
+        return;
+    }
+    if attempt.current_meta(&state, member, &inc).is_none() {
+        return;
+    }
     let Ok(bus) = store::open(&state) else {
         return;
     };
@@ -201,23 +265,28 @@ pub(crate) fn recheck_delivery(team: &str, member: &str, id: &str) {
         return;
     }
     let tmux = tmux_for(&state).with_socket(&attempt.pane.socket);
-    let resolved = match &attempt.action {
-        Action::Claude { .. } => recover_claude(&bus, member, seq, &tmux, &path, &mut attempt),
-        Action::Codex { thread } => wake_codex(&bus, member, seq, &tmux, &attempt, thread),
-        Action::Notice => attempt.acknowledged(&bus, member, seq) == Some(true),
+    let look = match &attempt.action {
+        Action::Claude { .. } => {
+            recover_claude(&bus, member, seq, &tmux, &path, &mut attempt, true)
+        }
+        Action::Codex { thread } if wake_codex(&bus, member, seq, &tmux, &attempt, thread) => {
+            Look::Resolved
+        }
+        _ => Look::DraftGone,
     };
-    if resolved {
+    if look == Look::Resolved {
         resolve(&state, member, id, &attempt, &path);
         return;
     }
-    if !matches!(attempt.action, Action::Claude { .. }) {
+    if !matches!(attempt.action, Action::Claude { .. }) || !attempt.action.can_retry() {
         let _ = fs::remove_file(&path);
     }
     drop(lock);
     if attempt.notify
         && attempt.current(&state, member).is_some()
         && lifecycle::liveness(&state, member, &inc.incarnation) == Liveness::Alive
-        && attempt.acknowledged(&bus, member, seq).is_some()
+        && let Some(acked) = attempt.acknowledged(&bus, member, seq)
+        && (!acked || look == Look::Uncertain)
         && let Some(parent) = bus.parent(member)
         && let Ok((parent_bus, lead)) = bus.member(&parent)
     {
@@ -227,9 +296,15 @@ pub(crate) fn recheck_delivery(team: &str, member: &str, id: &str) {
             state: parent_bus.state,
         };
         let address = inst.at(member);
-        let notice = format!(
-            "Delivery of {id} to {address} is still unconfirmed. Check brg status or inspect the pane with brg attach {address}."
-        );
+        let notice = if acked {
+            format!(
+                "{id} to {address} was acked, but its text may still be in the input box and block later messages. Inspect the pane with brg attach {address}."
+            )
+        } else {
+            format!(
+                "Delivery of {id} to {address} is still unconfirmed. Check brg status or inspect the pane with brg attach {address}."
+            )
+        };
         let _ = send_with_origin(
             &lead_inst,
             &lead,
@@ -244,7 +319,7 @@ pub(crate) fn recheck_delivery(team: &str, member: &str, id: &str) {
 
 /// Try the outstanding guarded paste before a new Claude send. An empty
 /// screen can still be stale until the scheduled observation has happened.
-pub(super) fn before_claude_send(bus: &Bus, member: &str, tmux: &Tmux) -> bool {
+pub(super) fn before_claude_send(bus: &Bus, member: &str, inc: &Incarnation, tmux: &Tmux) -> bool {
     let Ok(entries) = fs::read_dir(directory(&bus.state, member)) else {
         return false;
     };
@@ -261,15 +336,24 @@ pub(super) fn before_claude_send(bus: &Bus, member: &str, tmux: &Tmux) -> bool {
         let Some(mut attempt) = Attempt::read(&path) else {
             continue;
         };
-        let Action::Claude { awaiting_draw, .. } = attempt.action else {
-            continue;
-        };
-        if attempt.current(&bus.state, member).is_none() {
+        if attempt.is_superseded(member, inc) {
+            let _ = fs::remove_file(&path);
             continue;
         }
-        if recover_claude(bus, member, seq, tmux, &path, &mut attempt) {
+        let Action::Claude { progress, .. } = attempt.action else {
+            continue;
+        };
+        if progress == PasteProgress::KeyAttempted
+            || attempt.current_meta(&bus.state, member, inc).is_none()
+        {
+            continue;
+        }
+        if recover_claude(bus, member, seq, tmux, &path, &mut attempt, false) == Look::Resolved {
             resolve(&bus.state, member, id, &attempt, &path);
-        } else if awaiting_draw && !attempt.checked && !attempt.remaining().is_zero() {
+        } else if progress == PasteProgress::AwaitingDraw
+            && !attempt.checked
+            && !attempt.remaining().is_zero()
+        {
             waiting = true;
         }
     }
@@ -283,18 +367,25 @@ fn recover_claude(
     tmux: &Tmux,
     path: &Path,
     attempt: &mut Attempt,
-) -> bool {
-    let Action::Claude { pointer, relay, .. } = &attempt.action else {
-        return false;
+    scheduled: bool,
+) -> Look {
+    let Action::Claude {
+        pointer,
+        relay,
+        progress,
+    } = &attempt.action
+    else {
+        return Look::Uncertain;
     };
-    let (pointer, relay) = (*pointer, relay.clone());
+    let (pointer, relay, progress) = (*pointer, relay.clone(), *progress);
     if attempt.vendor != "claude" || attempt.interactive || attempt.posture == "locked" {
-        return false;
+        return Look::Uncertain;
     }
     let state = &bus.state;
     // Bound tmux calls while reading the ack under the shared store lock.
     let cancelled = AtomicBool::new(false);
     let read = StatusRead::background(&cancelled);
+    let mut look = Look::Uncertain;
     let result = store::with_delivery_record(&bus.paths, seq, |located| {
         if !attempt.matches_record(bus, member, &located)
             || attempt.current(state, member).is_none()
@@ -312,30 +403,72 @@ fn recover_claude(
         );
         let (snap, activity) =
             send_snapshot(tmux, state, member, &attempt.pane, false, false, &read).ok()?;
-        let view = composer::view(&snap.screen, Some(snap.geometry)).ok()?;
-        if acked && attempt.checked && view.reading() == Reading::Empty {
-            // The recipient already took responsibility and there is no draft.
-            return Some(None);
+        let mut view = composer::view(&snap.screen, Some(snap.geometry)).ok()?;
+        let busy = view.busy;
+        view.busy = false; // Read the box contents separately from whether clearing is safe.
+        if (scheduled || (acked && attempt.checked)) && view.reading() == Reading::Empty {
+            // After the scheduled look saw an empty box, later sends must
+            // leave even an exact recall of this text alone.
+            attempt.action = Action::Notice;
+            let _ = attempt.save(path);
+            look = if acked {
+                Look::Resolved
+            } else {
+                Look::DraftGone
+            };
+            return None;
         }
-        if !view.holds_submission(&text) || (acked && (activity != State::Idle || view.busy)) {
+        if scheduled && foreign_draft(&view, &text) {
+            look = if acked {
+                Look::Resolved
+            } else {
+                Look::DraftGone
+            };
+            return None;
+        }
+        if progress == PasteProgress::KeyAttempted
+            || !view.holds_submission(&text)
+            || (acked && (activity != State::Idle || busy))
+        {
             return None;
         }
         attempt.current(state, member)?;
         // Claim before the key, including tmux failures with an uncertain outcome.
-        attempt.action = Action::Notice;
+        attempt.action = Action::Claude {
+            pointer,
+            relay,
+            progress: PasteProgress::KeyAttempted,
+        };
         attempt.save(path).ok()?;
         let key = if acked { "C-c" } else { "Enter" };
         tmux.status_ok(&["send-keys", "-t", &attempt.pane.pane_id, key], &read)?;
-        Some(Some(acked))
+        Some(acked)
     });
-    match result.ok().flatten().flatten() {
-        Some(None) => true,
-        Some(Some(false)) => {
-            confirm_submission(tmux, state, member, &attempt.pane, false, &read).is_ok()
-        }
-        Some(Some(true)) => confirm_clear(tmux, state, member, &attempt.pane, &read),
-        None => false,
+    let confirmed = match result.ok().flatten().flatten() {
+        Some(false) => confirm_submission(tmux, state, member, &attempt.pane, false, &read).is_ok(),
+        Some(true) => confirm_clear(tmux, state, member, &attempt.pane, &read),
+        None => return look,
+    };
+    if confirmed {
+        Look::Resolved
+    } else {
+        Look::Uncertain
     }
+}
+
+fn foreign_draft(view: &composer::View, text: &str) -> bool {
+    // A readable, unrelated single line can be the person's own draft.
+    // Wrapped, folded or edited delivery text is evidence to keep the notice.
+    let [line] = view.lines.as_slice() else {
+        return false;
+    };
+    !line.trim().is_empty()
+        && view.holds_submission(line)
+        && !line.contains("[brg")
+        && !line.contains("[Pasted text #")
+        && text
+            .lines()
+            .all(|part| !part.contains(line) && !line.contains(part))
 }
 
 fn confirm_clear(

@@ -577,7 +577,13 @@ impl Env {
     }
 
     fn brg_cmd(&self, args: &[&str]) -> std::process::Command {
-        let mut cmd = common::command(env!("CARGO_BIN_EXE_brg"));
+        let mut cmd = self.command(env!("CARGO_BIN_EXE_brg"));
+        cmd.args(args);
+        cmd
+    }
+
+    fn command(&self, program: &str) -> std::process::Command {
+        let mut cmd = common::command(program);
         cmd.env_clear()
             .env(
                 "PATH",
@@ -591,8 +597,7 @@ impl Env {
             .env("HOME", self.dir.path())
             .env("QUEUE_SENDER_MARKER", "sender-only")
             .env("BORGCHART_STATE_HOME", self.dir.path())
-            .env("BORGCHART_CONFIG", self.dir.path().join("unused.yaml"))
-            .args(args);
+            .env("BORGCHART_CONFIG", self.dir.path().join("unused.yaml"));
         self.private.brg_env(&mut cmd, &self.socket);
         if let Some(delay) = self.recovery_delay_ms {
             cmd.env("BORGCHART_TEST_DELIVERY_DELAY_MS", delay);
@@ -760,50 +765,72 @@ fn claude_late_draw_submits_once_after_the_sender_exits() {
 }
 
 #[test]
-fn restarting_an_alarm_plugin_does_not_kill_its_delivery_follow_up() {
-    use std::os::unix::process::CommandExt;
-    use std::process::Stdio;
-
+fn claude_recovers_after_a_brief_bus_write_during_the_scheduled_look() {
     let e = Env::recovery(Vendor::Claude);
     e.control("on_paste=hide");
-    // Model the plugin supervisor's group cleanup after the first instance
-    // exits. A process merely backgrounded in that group would be killed.
-    let sender = e
-        .brg_cmd(&[
+    assert_eq!(e.send_message("First task", &[]).1["delivery"], "uncertain");
+    let bus = borgchart::bus::store::open(&e.state).unwrap();
+    let lock = fs::File::open(bus.paths.bus_lock()).unwrap();
+    lock.lock().unwrap();
+    e.control("on_paste=none");
+    std::thread::sleep(Duration::from_millis(2300));
+    assert!(e.events("enter").is_empty());
+    drop(lock);
+    e.wait_for("the draft to be submitted after the writer exits", |e| {
+        e.submissions().len() == 1
+    });
+    assert_eq!(e.events("enter").len(), 1);
+}
+
+#[test]
+fn a_pending_follow_up_releases_the_senders_inherited_lock() {
+    let mut e = Env::recovery(Vendor::Claude);
+    e.recovery_delay_ms = Some("3500");
+    e.control("on_paste=hide");
+    let path = e.dir.path().join("plugin.lock");
+    let plugin_lock = fs::File::create(&path).unwrap();
+    plugin_lock.lock().unwrap();
+    let brg = env!("CARGO_BIN_EXE_brg");
+    // The shell passes an extra descriptor to brg with stdio still available
+    // for diagnostics. Ownership of the original lock moves into the sender.
+    let out = e
+        .command("sh")
+        .args([
+            "-c",
+            "exec 9<&0; exec </dev/null; exec \"$@\"",
+            "sh",
+            brg,
             "msg",
             "send",
             "state/m",
-            "Check the example service",
+            "First task",
             "--external",
-            "alarm",
+            "test",
             "--json",
         ])
-        .env("BORGCHART_TEAM", "state")
-        .process_group(0)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let group = rustix::process::Pid::from_raw(sender.id() as i32).unwrap();
-    let sent = sender.wait_with_output().unwrap();
-    let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
-    let outcome: serde_json::Value = serde_json::from_slice(&sent.stdout).unwrap();
-    assert!(sent.status.success(), "{sent:?}");
-    assert_eq!(outcome["delivery"], "uncertain", "{outcome}");
-
-    let restarted_plugin = e
-        .brg_cmd(&["msg", "list", "--member", "m", "--json"])
-        .env("BORGCHART_TEAM", "state")
+        .stdin(plugin_lock)
         .output()
         .unwrap();
-    assert!(restarted_plugin.status.success(), "{restarted_plugin:?}");
+    assert!(out.status.success(), "{out:?}");
+    let sent: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(sent["delivery"], "uncertain", "{sent}");
     assert!(e.events("enter").is_empty());
+    let next_plugin = fs::OpenOptions::new().write(true).open(&path).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        match next_plugin.try_lock() {
+            Ok(()) => break,
+            Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            result => result.expect("the follow-up kept the sender's lock"),
+        }
+    }
+
     e.control("on_paste=none");
-    e.wait_for("the departed plugin's alarm to be submitted", |e| {
+    e.wait_for("the pending follow-up to submit the draft", |e| {
         e.submissions().len() == 1
     });
-    assert!(e.submissions()[0].contains("from external:alarm"));
-    assert_eq!(e.events("enter").len(), 1);
 }
 
 fn composer_team() -> team_env::Env {
@@ -887,7 +914,7 @@ exec sleep 60
 }
 
 #[test]
-fn approved_codex_member_send_recovers_after_the_sender_exits() {
+fn recovery_keeps_the_original_member_sender_label() {
     let e = composer_team();
     let team = e.create("oncall", "work/a");
     let target = format!("{team}/{}", e.member(&team, "lead"));
@@ -897,8 +924,7 @@ fn approved_codex_member_send_recovers_after_the_sender_exits() {
         &fs::read(e.path(&format!("state/{team}/members/{sender}/incarnation.json"))).unwrap(),
     )
     .unwrap();
-    // The host-side invocation models the approved escalation required by
-    // the Codex launch prompt. Both member starts belong to this test's team.
+    // Run the CLI with the helper's recorded member identity.
     let out = e
         .cmd(&["msg", "send", &target, "Check the example", "--json"])
         .env("BORGCHART_TEAM", &team)
@@ -915,7 +941,7 @@ fn approved_codex_member_send_recovers_after_the_sender_exits() {
     assert_eq!(sent["delivery"], "uncertain", "{sent}");
     assert!(composer_team_log(&e, "enter").is_empty());
     e.write("home/composer/control", "on_paste=none");
-    e.wait_for("the approved member's send to be submitted", || {
+    e.wait_for("the member's send to be submitted", || {
         composer_team_log(&e, "submit").len() == 1
     });
     assert!(
@@ -1045,6 +1071,122 @@ fn altered_claude_draft_stays_intact_and_the_lead_gets_one_content_free_notice()
         "{notice}"
     );
     assert!(!notice.contains("Fictional private task") && !notice.contains("my own text"));
+}
+
+#[test]
+fn acked_claude_drafts_get_a_draft_notice_without_interrupting_a_turn() {
+    let mut failures = Vec::new();
+    for altered in [false, true] {
+        let e = Env::recovery(Vendor::Claude);
+        e.add_lead_inbox();
+        e.control(if altered {
+            "on_paste=append: typed text"
+        } else {
+            "on_paste=hide"
+        });
+        assert_eq!(
+            e.send_message("Fictional private task", &[]).1["delivery"],
+            "uncertain"
+        );
+        e.ack_first();
+        if !altered {
+            e.control("mode=working\non_paste=none");
+        }
+        e.wait_for("a notice about the remaining draft", |e| {
+            e.lead_inbox().len() == 1
+        });
+        let inbox = e.lead_inbox();
+        let notice = inbox[0]["body"].as_str().unwrap();
+        if !notice.contains("was acked") || !notice.contains("may still be") {
+            failures.push((altered, notice.to_owned()));
+        }
+        assert!(!notice.contains("Fictional private task") && !notice.contains("typed text"));
+        assert!(e.events("enter").is_empty());
+        assert!(e.events("clear").is_empty());
+        assert!(e.events("key").is_empty());
+        assert!(e.screen().contains("Fictional private task"));
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+#[test]
+fn a_foreign_only_draft_does_not_alert_the_lead_about_an_acked_send() {
+    let e = Env::recovery(Vendor::Claude);
+    e.add_lead_inbox();
+    e.control("on_paste=hide");
+    assert_eq!(e.send_message("First task", &[]).1["delivery"], "uncertain");
+    e.ack_first();
+    e.keys(&["C-u"]);
+    e.wait_for("the recipient to clear the paste", |e| {
+        e.events("clear").len() == 1
+    });
+    e.control("on_paste=none");
+    e.keys(&["my own draft"]);
+    e.wait_for("the foreign draft", |e| e.screen().contains("my own draft"));
+    std::thread::sleep(Duration::from_millis(2300));
+    let inbox = e.lead_inbox();
+    assert!(inbox.is_empty(), "{inbox:?}");
+    assert!(e.events("enter").is_empty());
+    assert_eq!(e.events("clear").len(), 1);
+    assert!(e.screen().contains("my own draft"));
+}
+
+#[test]
+fn a_recovery_enter_ignored_by_claude_is_never_repeated_by_the_next_send() {
+    let e = Env::recovery(Vendor::Claude);
+    e.add_lead_inbox();
+    e.control("on_paste=hide");
+    assert_eq!(e.send_message("First task", &[]).1["delivery"], "uncertain");
+    e.control("on_paste=none\nenter=ignore");
+    e.wait_for("the lead's notice after Enter was ignored", |e| {
+        e.lead_inbox().len() == 1
+    });
+    assert_eq!(e.events("enter").len(), 1);
+    assert!(e.submissions().is_empty());
+    assert_eq!(e.send_message("Next task", &[]).1["delivery"], "blocked");
+    assert_eq!(e.events("enter").len(), 1);
+    assert!(e.submissions().is_empty());
+}
+
+#[test]
+fn an_empty_scheduled_look_leaves_manually_submitted_and_recalled_text_alone() {
+    let e = Env::recovery(Vendor::Claude);
+    e.add_lead_inbox();
+    e.control("on_paste=hide");
+    assert_eq!(e.send_message("First task", &[]).1["delivery"], "uncertain");
+    e.control("on_paste=none");
+    e.keys(&["Enter"]);
+    e.wait_for("the manual submission", |e| e.submissions().len() == 1);
+    e.wait_for("the unresolved notice", |e| e.lead_inbox().len() == 1);
+    let draft = &e.submissions()[0];
+    e.tmux
+        .run_with_stdin(&["load-buffer", "-"], draft.as_bytes())
+        .unwrap();
+    e.tmux
+        .ok(&["paste-buffer", "-p", "-d", "-t", "=brg-state:=m"])
+        .unwrap();
+    e.wait_for("the draft to be recalled", |e| e.events("paste").len() == 2);
+    assert_eq!(e.send_message("Next task", &[]).1["delivery"], "blocked");
+    assert_eq!(e.events("enter").len(), 1);
+    assert_eq!(e.submissions().len(), 1);
+    assert!(e.screen().contains("First task"));
+    assert_eq!(e.lead_inbox().len(), 1);
+}
+
+#[test]
+fn an_unreadable_start_at_the_scheduled_look_preserves_later_recovery() {
+    let e = Env::recovery(Vendor::Claude);
+    e.control("on_paste=hide");
+    assert_eq!(e.send_message("First task", &[]).1["delivery"], "uncertain");
+    let path = e.state.current_incarnation("m");
+    let start = fs::read(&path).unwrap();
+    borgchart::state::write_private(&path, b"unreadable").unwrap();
+    e.control("on_paste=none");
+    std::thread::sleep(Duration::from_millis(2300));
+    assert!(e.events("enter").is_empty());
+    borgchart::state::write_private(&path, &start).unwrap();
+    assert_eq!(e.send_message("Next task", &[]).1["delivery"], "typed");
+    assert_eq!(e.submissions().len(), 2);
 }
 
 #[test]

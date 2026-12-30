@@ -165,10 +165,13 @@ A complete Claude box with one blank line and the cursor at the first input
 cell is treated as empty, including if the line holds only spaces.
 
 After uncertain delivery, brg schedules one check of the same start about a
-minute later. For ordinary Claude, it can submit an exact paste left before Enter, or
-clear it if acked and idle. The next send also checks for that paste. A Codex
-timeout can trigger one inbox reminder for an idle member with an unacked
-record. A delivery still unconfirmed is reported to the member's lead, if any.
+minute later. For ordinary Claude, it can submit an exact paste left before
+Enter, or clear it if acked and idle. The next send also checks for that paste
+unless the scheduled check found the box empty. Inspect any draft brg leaves
+with `brg attach TEAM/MEMBER`. A Codex timeout can trigger one inbox reminder for
+an idle member with an unacked record if the original session is still current.
+The member's lead, if any, gets one notice if delivery is still unconfirmed or
+an acked paste may still block input.
 
 Outcomes: committed (0); usage (2); unaddressable/restricted not running
 (3); restricted Claude dialog/copy mode (4); validation, fence, storage or

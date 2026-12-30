@@ -588,7 +588,8 @@ pub(crate) fn with_delivery_record<T>(
     seq: u64,
     use_record: impl FnOnce(Located) -> T,
 ) -> Result<Option<T>, Failure> {
-    let ReadLock::Held(_lock) = read_lock_until(paths, Some(Instant::now()), || true)? else {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let ReadLock::Held(_lock) = read_lock_until(paths, Some(deadline), || true)? else {
         return Err(Failure::new(
             Code::Timeout,
             "messages are unavailable or busy",
