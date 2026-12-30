@@ -159,10 +159,16 @@ TEXT of - reads stdin. Body limit: {} bytes; repeat --reply-to for up to 32
 existing record IDs. Controls other than newline/tab and leading / or ! refuse.
 Claude typing uses at most 3 envelope lines and 800 bytes, plus a screen-row
 budget. Larger ordinary Claude messages get a one-line pointer to `msg read ID`;
-restricted Claude messages outside that budget refuse before committing. Drafts,
-dialogs, copy mode and unverified pasted text never get Enter or clearing.
+restricted Claude messages outside that budget refuse before committing. Dialogs,
+copy mode, foreign drafts and unverified pasted text are left alone.
 A complete Claude box with one blank line and the cursor at the first input
 cell is treated as empty, including if the line holds only spaces.
+
+After uncertain delivery, brg schedules one check of the same start about a
+minute later. For ordinary Claude, it can submit an exact paste left before Enter, or
+clear it if acked and idle. The next send also checks for that paste. A Codex
+timeout can trigger one inbox reminder for an idle member with an unacked
+record. A delivery still unconfirmed is reported to the member's lead, if any.
 
 Outcomes: committed (0); usage (2); unaddressable/restricted not running
 (3); restricted Claude dialog/copy mode (4); validation, fence, storage or

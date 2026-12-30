@@ -5,6 +5,7 @@
 #![cfg(feature = "test-support")]
 
 mod common;
+mod team_env;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -335,6 +336,7 @@ struct Env {
     socket: String,
     tmux: Tmux,
     state: StateDir,
+    recovery_delay_ms: Option<&'static str>,
 }
 
 impl Env {
@@ -388,6 +390,7 @@ impl Env {
             dir,
             socket,
             tmux,
+            recovery_delay_ms: None,
         };
         e.wait_for("the fake to draw", |e| {
             e.log().iter().any(|l| l["event"] == "ready")
@@ -573,7 +576,7 @@ impl Env {
         }
     }
 
-    fn brg(&self, args: &[&str]) -> std::process::Output {
+    fn brg_cmd(&self, args: &[&str]) -> std::process::Command {
         let mut cmd = common::command(env!("CARGO_BIN_EXE_brg"));
         cmd.env_clear()
             .env(
@@ -591,6 +594,14 @@ impl Env {
             .env("BORGCHART_CONFIG", self.dir.path().join("unused.yaml"))
             .args(args);
         self.private.brg_env(&mut cmd, &self.socket);
+        if let Some(delay) = self.recovery_delay_ms {
+            cmd.env("BORGCHART_TEST_DELIVERY_DELAY_MS", delay);
+        }
+        cmd
+    }
+
+    fn brg(&self, args: &[&str]) -> std::process::Output {
+        let mut cmd = self.brg_cmd(args);
         cmd.output().unwrap()
     }
 
@@ -599,6 +610,51 @@ impl Env {
         assert!(out.status.success(), "{out:?}");
         let rows: Vec<serde_json::Value> = serde_json::from_slice(&out.stdout).unwrap();
         rows.into_iter().find(|r| r["member"] == "m").unwrap()
+    }
+
+    fn recovery(vendor: Vendor) -> Self {
+        let mut e = Self::new(vendor);
+        e.recovery_delay_ms = Some("2000");
+        e.send_setup(vendor, false, false);
+        e
+    }
+
+    fn add_lead_inbox(&self) {
+        let edit = |path: &std::path::Path, set: fn(&mut serde_json::Value)| {
+            let mut value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+            set(&mut value);
+            borgchart::state::write_private(path, &serde_json::to_vec(&value).unwrap()).unwrap();
+        };
+        edit(&self.state.instance_file(), |value| {
+            value["members"]["lead"] = serde_json::json!({"role": "worker"});
+        });
+        edit(&self.state.meta_file(), |value| {
+            value["members"]["lead"] = serde_json::json!({
+                "role": "worker", "vendor": "claude", "posture": "vendor",
+                "interactive": true, "started": false, "parent": null, "vendor_version": null
+            });
+            value["members"]["m"]["parent"] = serde_json::json!("lead");
+        });
+    }
+
+    fn lead_inbox(&self) -> Vec<serde_json::Value> {
+        let out = self.brg(&[
+            "msg", "list", "--team", "state", "--member", "lead", "--full", "--json",
+        ]);
+        assert!(out.status.success(), "{out:?}");
+        let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        value["records"].as_array().unwrap().clone()
+    }
+
+    fn ack_first(&self) {
+        let out = self
+            .brg_cmd(&["msg", "ack", "m1"])
+            .env("BORGCHART_TEAM", "state")
+            .env("BORGCHART_MEMBER", "m")
+            .env("BORGCHART_INCARNATION", "m-1")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
     }
 
     fn send_message(&self, text: &str, extra: &[&str]) -> (i32, serde_json::Value) {
@@ -660,6 +716,380 @@ fn claude_wrapped_typed_send_is_submitted_without_uncertainty() {
     let submissions = e.submissions();
     assert_eq!(submissions.len(), 1);
     assert!(submissions[0].contains(&text));
+}
+
+#[test]
+fn claude_late_draw_submits_once_after_the_sender_exits() {
+    let body = "16:01Z: your 48-hour price look is due now, as planned.";
+    let mut missed = Vec::new();
+    for width in ["60", "80", "120"] {
+        let mut e = Env::new(Vendor::Claude);
+        e.recovery_delay_ms = Some("1500");
+        e.tmux
+            .ok(&["resize-window", "-t", "=brg-state:=m", "-x", width])
+            .unwrap();
+        e.send_setup(Vendor::Claude, false, false);
+        e.control("on_paste=hide");
+        let (_, out) = e.send_message(body, &[]);
+        assert_eq!(out["delivery"], "uncertain", "{width}: {out}");
+        assert!(e.events("enter").is_empty(), "{width}");
+        assert_eq!(e.events("paste").len(), 1, "{width}");
+        e.control("on_paste=none");
+        let paste = e.events("paste")[0]["text"].as_str().unwrap().to_owned();
+        let snap = wake::snapshot(&e.tmux, &e.pane()).unwrap();
+        let view = composer::view(&snap.screen, Some(snap.geometry)).unwrap();
+        assert!(
+            view.holds_submission(&paste) || e.submissions() == [paste.as_str()],
+            "{width}: {view:?}"
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while e.submissions().is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if e.submissions().is_empty() {
+            missed.push(width);
+            continue;
+        }
+        assert_eq!(e.submissions(), [paste.as_str()], "{width}");
+        assert_eq!(e.events("enter").len(), 1, "{width}");
+    }
+    assert!(
+        missed.is_empty(),
+        "an exact late draft remained unsent at widths {missed:?}"
+    );
+}
+
+#[test]
+fn restarting_an_alarm_plugin_does_not_kill_its_delivery_follow_up() {
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
+
+    let e = Env::recovery(Vendor::Claude);
+    e.control("on_paste=hide");
+    // Model the plugin supervisor's group cleanup after the first instance
+    // exits. A process merely backgrounded in that group would be killed.
+    let sender = e
+        .brg_cmd(&[
+            "msg",
+            "send",
+            "state/m",
+            "Check the example service",
+            "--external",
+            "alarm",
+            "--json",
+        ])
+        .env("BORGCHART_TEAM", "state")
+        .process_group(0)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let group = rustix::process::Pid::from_raw(sender.id() as i32).unwrap();
+    let sent = sender.wait_with_output().unwrap();
+    let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+    let outcome: serde_json::Value = serde_json::from_slice(&sent.stdout).unwrap();
+    assert!(sent.status.success(), "{sent:?}");
+    assert_eq!(outcome["delivery"], "uncertain", "{outcome}");
+
+    let restarted_plugin = e
+        .brg_cmd(&["msg", "list", "--member", "m", "--json"])
+        .env("BORGCHART_TEAM", "state")
+        .output()
+        .unwrap();
+    assert!(restarted_plugin.status.success(), "{restarted_plugin:?}");
+    assert!(e.events("enter").is_empty());
+    e.control("on_paste=none");
+    e.wait_for("the departed plugin's alarm to be submitted", |e| {
+        e.submissions().len() == 1
+    });
+    assert!(e.submissions()[0].contains("from external:alarm"));
+    assert_eq!(e.events("enter").len(), 1);
+}
+
+fn composer_team() -> team_env::Env {
+    let e = team_env::Env::new();
+    fs::create_dir_all(e.path("work/a/lead")).unwrap();
+    fs::remove_file(e.path("bin/claude")).unwrap();
+    common::write_executable(
+        &e.path("bin/claude"),
+        &format!(
+            "#!/bin/sh\ncase \"${{1-}}\" in\n--version) echo '0.0.0 (Claude Code)'; exit;;\n--help) exit;;\nesac\nFAKE_COMPOSER_DIR=\"$HOME/composer\" exec '{}' claude\n",
+            env!("CARGO_BIN_EXE_fake-composer")
+        ),
+    );
+    e.write("home/composer/control", "on_paste=hide");
+    e
+}
+
+fn composer_team_log(e: &team_env::Env, event: &str) -> Vec<serde_json::Value> {
+    fs::read_to_string(e.path("home/composer/log.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|line| line["event"] == event)
+        .collect()
+}
+
+#[test]
+fn a_real_plugin_restart_leaves_its_alarm_follow_up_running() {
+    let e = composer_team();
+    common::write_executable(
+        &e.path("bin/example-alarm"),
+        r#"#!/bin/sh
+if [ "$1" = first ]; then
+    while [ ! -f "$HOME/send-alarm" ]; do sleep 0.05; done
+    BORGCHART_TEST_DELIVERY_DELAY_MS=3500 "$BORGCHART_BIN" msg send "$(cat "$HOME/send-alarm")" 'Inspect the example service' --external alarm --json > "$HOME/sent.tmp"
+    mv "$HOME/sent.tmp" "$HOME/sent"
+else
+    printf '%s' "$$" > "$HOME/restarted"
+fi
+exec sleep 60
+"#,
+    );
+    let template = format!(
+        "{}\nplugins:\n  alarm: {{process: [example-alarm, first]}}\n",
+        team_env::TEAM
+    );
+    e.write("templates/oncall/template.yaml", &template);
+    let team = e.create("oncall", "work/a");
+    e.write(
+        "home/send-alarm.tmp",
+        &format!("{team}/{}", e.member(&team, "lead")),
+    );
+    fs::rename(e.path("home/send-alarm.tmp"), e.path("home/send-alarm")).unwrap();
+    e.wait_for("the first plugin's uncertain send", || {
+        e.path("home/sent").exists()
+    });
+    let sent: serde_json::Value =
+        serde_json::from_slice(&fs::read(e.path("home/sent")).unwrap()).unwrap();
+    assert_eq!(sent["delivery"], "uncertain", "{sent}");
+    assert!(composer_team_log(&e, "enter").is_empty());
+
+    e.write(
+        "templates/oncall/template.yaml",
+        &template.replace(", first]", ", second]"),
+    );
+    e.ok(&["up", &team]);
+    e.wait_for("the replacement plugin to start", || {
+        e.path("home/restarted").exists()
+    });
+    e.write("home/composer/control", "on_paste=none");
+    e.wait_for("the original plugin's alarm submission", || {
+        composer_team_log(&e, "submit").len() == 1
+    });
+    assert!(
+        composer_team_log(&e, "submit")[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("from external:alarm")
+    );
+    assert_eq!(composer_team_log(&e, "enter").len(), 1);
+}
+
+#[test]
+fn approved_codex_member_send_recovers_after_the_sender_exits() {
+    let e = composer_team();
+    let team = e.create("oncall", "work/a");
+    let target = format!("{team}/{}", e.member(&team, "lead"));
+    e.ok(&["create", &format!("{team}/helper")]);
+    let sender = e.member(&team, "helper");
+    let start: serde_json::Value = serde_json::from_slice(
+        &fs::read(e.path(&format!("state/{team}/members/{sender}/incarnation.json"))).unwrap(),
+    )
+    .unwrap();
+    // The host-side invocation models the approved escalation required by
+    // the Codex launch prompt. Both member starts belong to this test's team.
+    let out = e
+        .cmd(&["msg", "send", &target, "Check the example", "--json"])
+        .env("BORGCHART_TEAM", &team)
+        .env("BORGCHART_MEMBER", &sender)
+        .env(
+            "BORGCHART_INCARNATION",
+            start["incarnation"].as_str().unwrap(),
+        )
+        .env("BORGCHART_TEST_DELIVERY_DELAY_MS", "2000")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", team_env::both(&out));
+    let sent: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(sent["delivery"], "uncertain", "{sent}");
+    assert!(composer_team_log(&e, "enter").is_empty());
+    e.write("home/composer/control", "on_paste=none");
+    e.wait_for("the approved member's send to be submitted", || {
+        composer_team_log(&e, "submit").len() == 1
+    });
+    assert!(
+        composer_team_log(&e, "submit")[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("from {team}/{sender}]"))
+    );
+}
+
+#[test]
+fn losing_the_follow_up_does_not_block_an_empty_claude_box_past_the_delay() {
+    let e = Env::recovery(Vendor::Claude);
+    e.control("on_paste=hide");
+    let out = e
+        .brg_cmd(&[
+            "msg",
+            "send",
+            "state/m",
+            "First task",
+            "--external",
+            "test",
+            "--json",
+        ])
+        .env("BORGCHART_TEST_LOSE_DELIVERY_CHILD", "1")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let sent: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(sent["delivery"], "uncertain", "{sent}");
+    // While the old paste might still be hidden, a new paste must wait.
+    assert_eq!(
+        e.send_message("Wait for the old paste", &[]).1["delivery"],
+        "stored"
+    );
+    assert_eq!(e.events("paste").len(), 1);
+    e.keys(&["C-u"]);
+    e.wait_for("the user to clear the old paste", |e| {
+        e.events("clear").len() == 1
+    });
+    e.control("on_paste=none");
+    std::thread::sleep(Duration::from_millis(2200));
+    assert_eq!(e.send_message("Next task", &[]).1["delivery"], "typed");
+    assert_eq!(e.submissions().len(), 1);
+    assert!(e.submissions()[0].contains("Next task"));
+}
+
+#[test]
+fn a_new_claude_send_checks_the_old_pointer_and_submits_each_message_once() {
+    let e = Env::recovery(Vendor::Claude);
+    e.control("on_paste=hide");
+    let (_, first) = e.send_message(&"example ".repeat(150), &[]);
+    assert_eq!(first["delivery"], "uncertain", "{first}");
+    e.control("on_paste=none");
+    let (_, second) = e.send_message("Next task", &[]);
+    assert_eq!(second["delivery"], "typed", "{second}");
+    let submissions = e.submissions();
+    assert_eq!(submissions.len(), 2, "{submissions:?}");
+    assert!(submissions[0].contains("msg read m1"));
+    assert!(submissions[1].contains("Next task"));
+    std::thread::sleep(Duration::from_millis(2200));
+    assert_eq!(e.events("enter").len(), 2);
+}
+
+#[test]
+fn claude_clears_an_exact_acked_multiline_draft_without_enter() {
+    let e = Env::recovery(Vendor::Claude);
+    e.control("on_paste=hide");
+    assert_eq!(
+        e.send_message("Already picked up from the inbox", &[]).1["delivery"],
+        "uncertain"
+    );
+    e.ack_first();
+    e.control("on_paste=none");
+    e.wait_for("the acked paste to clear", |e| e.events("clear").len() == 1);
+    assert!(e.events("enter").is_empty());
+    assert_eq!(e.send_message("Next task", &[]).1["delivery"], "typed");
+    assert_eq!(e.submissions().len(), 1);
+    assert!(e.submissions()[0].contains("Next task"));
+}
+
+#[test]
+fn claude_recovers_the_new_attempt_even_when_status_keeps_an_older_block() {
+    let e = Env::recovery(Vendor::Claude);
+    e.keys(&["draft"]);
+    e.wait_for("the foreign draft", |e| e.screen().contains("draft"));
+    assert_eq!(
+        e.send_message("Message held in the inbox", &[]).1["delivery"],
+        "blocked"
+    );
+    e.keys(&["C-u"]);
+    e.wait_for("the foreign draft to clear", |e| {
+        e.events("clear").len() == 1
+    });
+    e.control("on_paste=hide");
+    assert_eq!(
+        e.send_message("Message with a delayed draw", &[]).1["delivery"],
+        "uncertain"
+    );
+    assert_eq!(e.status_row()["delivery"]["id"], "m1");
+    e.control("on_paste=none");
+    e.wait_for("the actual uncertain paste to be submitted", |e| {
+        e.submissions().len() == 1
+    });
+    assert!(e.submissions()[0].contains("Message with a delayed draw"));
+    assert_eq!(e.status_row()["delivery"]["id"], "m1");
+}
+
+#[test]
+fn altered_claude_draft_stays_intact_and_the_lead_gets_one_content_free_notice() {
+    let e = Env::recovery(Vendor::Claude);
+    e.add_lead_inbox();
+    e.control("on_paste=append: my own text");
+    let (_, sent) = e.send_message("Fictional private task", &[]);
+    assert_eq!(sent["delivery"], "uncertain", "{sent}");
+    e.wait_for("the lead's notice", |e| e.lead_inbox().len() == 1);
+    assert_eq!(e.send_message("Next task", &[]).1["delivery"], "blocked");
+    assert!(e.screen().contains("my own text"));
+    assert!(e.events("enter").is_empty());
+    assert!(e.events("clear").is_empty());
+    let inbox = e.lead_inbox();
+    assert_eq!(inbox.len(), 1);
+    assert_eq!(inbox[0]["from"], "external:delivery");
+    let notice = inbox[0]["body"].as_str().unwrap();
+    assert!(
+        notice.contains("m1") && notice.contains("state/m"),
+        "{notice}"
+    );
+    assert!(!notice.contains("Fictional private task") && !notice.contains("my own text"));
+}
+
+#[test]
+fn claude_follow_up_never_keys_an_old_start_copy_mode_or_attempted_enter() {
+    for situation in ["restart", "copy mode", "Enter sent"] {
+        let e = Env::recovery(Vendor::Claude);
+        e.add_lead_inbox();
+        e.control(if situation == "Enter sent" {
+            "enter=ignore"
+        } else {
+            "on_paste=hide"
+        });
+        assert_eq!(
+            e.send_message("Example task", &[]).1["delivery"],
+            "uncertain"
+        );
+        match situation {
+            "restart" => {
+                let path = e.state.current_incarnation("m");
+                let mut start: serde_json::Value =
+                    serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+                start["incarnation"] = serde_json::json!("m-2");
+                borgchart::state::write_private(&path, &serde_json::to_vec(&start).unwrap())
+                    .unwrap();
+                e.control("on_paste=none");
+                // The new start has no delivery alert, even if the old pane survives.
+                std::thread::sleep(Duration::from_millis(2300));
+                assert!(e.lead_inbox().is_empty());
+            }
+            "copy mode" => {
+                e.tmux.ok(&["copy-mode", "-t", "=brg-state:=m"]).unwrap();
+                e.control("on_paste=none");
+            }
+            _ => {}
+        }
+        if situation != "restart" {
+            e.wait_for("the lead's notice", |e| e.lead_inbox().len() == 1);
+        }
+        assert_eq!(
+            e.events("enter").len(),
+            usize::from(situation == "Enter sent"),
+            "{situation}"
+        );
+        assert!(e.events("clear").is_empty(), "{situation}");
+    }
 }
 
 #[test]
@@ -1737,6 +2167,81 @@ fn codex_queue_timeout_is_uncertain_and_never_retried() {
             1
         );
         assert!(e.events("paste").is_empty());
+    }
+}
+
+#[test]
+fn idle_codex_queue_timeout_gets_one_wake_with_no_message_body() {
+    let e = Env::recovery(Vendor::Codex);
+    e.fake_codex("exec sleep 60");
+    e.record_session("01a1d300-f48d-7c70-a58a-d5fbea1edd20");
+    assert_eq!(
+        e.send_message("Fictional private task", &[]).1["delivery"],
+        "uncertain"
+    );
+    e.fake_codex("exit 0");
+    e.wait_for("the Codex inbox wake", |e| {
+        e.codex_args().is_some_and(|args| {
+            args.last()
+                .is_some_and(|prompt| prompt.contains("msg list --full"))
+        })
+    });
+    let args = e.codex_args().unwrap();
+    assert_eq!(
+        &args[..4],
+        [
+            "queue",
+            "--thread",
+            "01a1d300-f48d-7c70-a58a-d5fbea1edd20",
+            "--message"
+        ]
+    );
+    assert!(!args[4].contains("Fictional private task"), "{args:?}");
+    assert_eq!(
+        fs::read_to_string(e.dir.path().join("codex-args.calls"))
+            .unwrap()
+            .lines()
+            .count(),
+        2
+    );
+    assert!(e.events("paste").is_empty());
+    assert!(e.events("enter").is_empty());
+    assert!(e.events("key").is_empty());
+}
+
+#[test]
+fn codex_does_not_wake_acked_busy_or_no_ack_recipients_after_a_timeout() {
+    for situation in ["acked", "busy", "restricted"] {
+        let e = Env::recovery(Vendor::Codex);
+        if situation == "restricted" {
+            e.send_setup(Vendor::Codex, true, false);
+        }
+        e.add_lead_inbox();
+        e.fake_codex("exec sleep 60");
+        e.record_session("01a1d300-f48d-7c70-a58a-d5fbea1edd20");
+        assert_eq!(e.send_message("First task", &[]).1["delivery"], "uncertain");
+        e.fake_codex("exit 0");
+        match situation {
+            "acked" => {
+                e.ack_first();
+                std::thread::sleep(Duration::from_millis(2300));
+                assert!(e.lead_inbox().is_empty());
+            }
+            "busy" => e.control("mode=working"),
+            _ => {}
+        }
+        if situation != "acked" {
+            e.wait_for("the lead's notice", |e| e.lead_inbox().len() == 1);
+        }
+        assert_eq!(
+            fs::read_to_string(e.dir.path().join("codex-args.calls"))
+                .unwrap()
+                .lines()
+                .count(),
+            1,
+            "{situation}"
+        );
+        assert!(e.events("key").is_empty(), "{situation}");
     }
 }
 

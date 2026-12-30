@@ -581,6 +581,22 @@ pub fn lookup(paths: &StorePaths, seq: u64) -> Result<Option<Located>, Failure> 
     read::point(paths, seq)
 }
 
+/// Inspect a delivery record and its ack together. A guarded key may be sent
+/// while the shared lock is held, so an ack cannot race the choice of key.
+pub(crate) fn with_delivery_record<T>(
+    paths: &StorePaths,
+    seq: u64,
+    use_record: impl FnOnce(Located) -> T,
+) -> Result<Option<T>, Failure> {
+    let ReadLock::Held(_lock) = read_lock_until(paths, Some(Instant::now()), || true)? else {
+        return Err(Failure::new(
+            Code::Timeout,
+            "messages are unavailable or busy",
+        ));
+    };
+    Ok(read::point(paths, seq)?.map(use_record))
+}
+
 /// For delivery alerts, only a proven acknowledgement clears the old event.
 pub(crate) fn delivery_acknowledged(paths: &StorePaths, id: &str) -> Result<bool, Failure> {
     let seq = parse_record_id(id)

@@ -9,7 +9,7 @@
 //!
 //! `$FAKE_COMPOSER_DIR/control` holds `key=value` lines, re-read while it
 //! runs: `mode=idle|working|dialog|capture`, `enter=submit|ignore`,
-//! `on_paste=none|dialog|append:<text>` (a person typing during the paste),
+//! `on_paste=none|dialog|hide|append:<text>` (hold a draw or model a person typing),
 //! `after_enter=garbage` (an unreadable screen after Enter).
 //! `fold=on` folds Claude pastes over 3 lines or 800 characters.
 //! `footer=<text>` sets the Claude status line.
@@ -50,6 +50,7 @@ struct Fake {
     buffer: String,
     enter_submits: bool,
     on_paste: String,
+    hidden_paste: bool,
     after_enter: String,
     fold: bool,
     control: String,
@@ -112,7 +113,12 @@ impl Fake {
                     }
                 }
                 "enter" => self.enter_submits = v != "ignore",
-                "on_paste" => self.on_paste = v.to_string(),
+                "on_paste" => {
+                    self.on_paste = v.to_string();
+                    if v != "hide" {
+                        self.hidden_paste = false;
+                    }
+                }
                 "after_enter" => self.after_enter = v.to_string(),
                 "fold" => self.fold = v == "on",
                 "footer" => self.footer = Some(v.to_string()),
@@ -131,6 +137,9 @@ impl Fake {
 
     /// The input box's lines, wrapped to the pane width.
     fn box_lines(&self) -> Vec<String> {
+        if self.hidden_paste {
+            return vec![String::new()];
+        }
         let w = self.width.saturating_sub(4).max(10);
         let mut out = Vec::new();
         for line in self.buffer.split('\n') {
@@ -149,7 +158,22 @@ impl Fake {
 
     fn draw(&self) {
         let rule = format!("\x1b[38;5;244m{}\x1b[39m", "─".repeat(self.width.max(20)));
-        let mut lines: Vec<String> = self.history.iter().map(|h| format!("> {h}")).collect();
+        // Render a one-row summary per submission. The complete text is in
+        // the log. Embedded newlines or wrapping here would skew the cursor.
+        let mut lines: Vec<String> = self
+            .history
+            .iter()
+            .map(|text| {
+                let summary: String = text
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .chars()
+                    .take(self.width.saturating_sub(2))
+                    .collect();
+                format!("> {summary}")
+            })
+            .collect();
         lines.push(String::new());
         let title;
         let capture;
@@ -305,6 +329,8 @@ impl Fake {
         }
         if self.on_paste == "dialog" {
             self.mode = Mode::Dialog;
+        } else if self.on_paste == "hide" {
+            self.hidden_paste = true;
         } else if let Some(extra) = self.on_paste.strip_prefix("append:") {
             self.buffer.push_str(extra);
         }
@@ -356,6 +382,7 @@ fn main() {
         buffer: String::new(),
         enter_submits: true,
         on_paste: String::new(),
+        hidden_paste: false,
         after_enter: String::new(),
         fold: false,
         control: String::new(),
@@ -425,6 +452,11 @@ fn main() {
                     fake.buffer.push('\n');
                 }
                 0x15 => {
+                    fake.log(serde_json::json!({"event": "clear"}));
+                    fake.buffer.clear();
+                }
+                // Claude's first Ctrl+C clears a draft only while idle.
+                0x03 if fake.mode == Mode::Idle && !fake.buffer.is_empty() => {
                     fake.log(serde_json::json!({"event": "clear"}));
                     fake.buffer.clear();
                 }

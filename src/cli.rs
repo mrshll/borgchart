@@ -381,6 +381,12 @@ enum Command {
         state: PathBuf,
         member: String,
     },
+    #[command(name = "_recheck-delivery", hide = true)]
+    RecheckDelivery {
+        team: String,
+        member: String,
+        id: String,
+    },
 }
 
 /// Print an error and give the failing exit code.
@@ -524,7 +530,11 @@ pub fn main() -> ExitCode {
             ..
         }
     );
-    let skip_pack = explicit_pack || matches!(&cli.command, Command::Doctor { .. });
+    let skip_pack = explicit_pack
+        || matches!(
+            &cli.command,
+            Command::Doctor { .. } | Command::RecheckDelivery { .. }
+        );
     if !skip_pack {
         crate::bus::store::automatic::begin();
     }
@@ -542,6 +552,16 @@ pub fn main() -> ExitCode {
 
 fn run(cli: Cli, started: std::time::Instant) -> ExitCode {
     match cli.command {
+        Command::RecheckDelivery { team, member, id } => {
+            if !matches!(
+                crate::bus::context::caller(None),
+                Ok(crate::bus::context::Caller::External { .. })
+            ) {
+                return fail("delivery follow-up requires an outside process");
+            }
+            runtime::recheck_delivery(&team, &member, &id);
+            ExitCode::SUCCESS
+        }
         Command::Doctor { tree, json } => crate::doctor::run(tree.as_deref(), json),
         Command::Validate {
             template,

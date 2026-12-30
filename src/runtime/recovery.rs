@@ -1,0 +1,418 @@
+//! One follow-up per uncertain delivery, fenced to the original start and pane.
+
+use super::*;
+use crate::bus::record::parse_record_id;
+use crate::bus::store::{Bus, Located};
+use crate::composer::{self, Reading};
+use std::fs;
+use std::io;
+use std::sync::atomic::AtomicBool;
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) enum Action {
+    Claude {
+        pointer: bool,
+        relay: String,
+        awaiting_draw: bool,
+    },
+    Codex {
+        thread: String,
+    },
+    Notice,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Attempt {
+    incarnation: String,
+    pane: PaneIdentity,
+    vendor: String,
+    posture: String,
+    interactive: bool,
+    action: Action,
+    notify: bool,
+    checked: bool,
+    check_at: SystemTime,
+}
+
+impl Attempt {
+    fn read(path: &Path) -> Option<Self> {
+        serde_json::from_slice(&fs::read(path).ok()?).ok()
+    }
+
+    fn save(&self, path: &Path) -> io::Result<()> {
+        write_private(path, &serde_json::to_vec(self)?)
+    }
+
+    fn remaining(&self) -> Duration {
+        self.check_at
+            .duration_since(SystemTime::now())
+            .unwrap_or_default()
+    }
+
+    fn current(&self, state: &StateDir, member: &str) -> Option<(Incarnation, Meta)> {
+        let inc = lifecycle::load_incarnation(state, member).ok()??;
+        let meta = state::read_meta(state).ok()??;
+        let entry = meta.members.get(member)?;
+        (inc.member == member
+            && inc.ended_at.is_none()
+            && inc.incarnation == self.incarnation
+            && inc.pane.as_ref() == Some(&self.pane)
+            && entry.vendor == self.vendor
+            && entry.posture == self.posture
+            && entry.interactive == self.interactive
+            && (entry.posture != "locked" || state.gate_marker(member).exists()))
+        .then_some((inc, meta))
+    }
+
+    fn matches_record(&self, bus: &Bus, member: &str, located: &Located) -> bool {
+        located.record.to == format!("{}/{member}", bus.instance)
+            && located.record.ack_required == (self.posture != "locked")
+    }
+
+    fn acknowledged(&self, bus: &Bus, member: &str, seq: u64) -> Option<bool> {
+        store::with_delivery_record(&bus.paths, seq, |located| {
+            self.matches_record(bus, member, &located)
+                .then_some(located.ack.is_some())
+        })
+        .ok()
+        .flatten()
+        .flatten()
+    }
+}
+
+fn directory(state: &StateDir, member: &str) -> PathBuf {
+    state.member_dir(member).join("delivery-recovery")
+}
+
+fn marker(state: &StateDir, member: &str, id: &str) -> PathBuf {
+    directory(state, member).join(id)
+}
+
+fn delay() -> Duration {
+    #[cfg(feature = "test-support")]
+    if let Some(ms) = std::env::var("BORGCHART_TEST_DELIVERY_DELAY_MS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+    {
+        return Duration::from_millis(ms);
+    }
+    Duration::from_secs(60)
+}
+
+/// Only IDs go to the child. The attempt is written while the send lock is
+/// held, and standard library file handles are closed on exec.
+pub(super) fn schedule(
+    inst: &Instance,
+    member: &str,
+    id: &str,
+    inc: &Incarnation,
+    meta: &MemberMeta,
+    action: Action,
+    notify: bool,
+) -> io::Result<()> {
+    let mut attempt = Attempt {
+        incarnation: inc.incarnation.clone(),
+        pane: inc.pane.clone().expect("an uncertain send had a pane"),
+        vendor: meta.vendor.clone(),
+        posture: meta.posture.clone(),
+        interactive: meta.interactive,
+        action,
+        notify,
+        checked: false,
+        check_at: SystemTime::now() + delay(),
+    };
+    let path = marker(&inst.state, member, id);
+    attempt.save(&path)?;
+    #[cfg(feature = "test-support")]
+    if std::env::var_os("BORGCHART_TEST_LOSE_DELIVERY_CHILD").is_some() {
+        return Ok(());
+    }
+    let mut child = Command::new(brg_path());
+    child
+        .args(["_recheck-delivery", &inst.id, member, id])
+        .env_clear()
+        .envs(base_env())
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(feature = "test-support")]
+    if let Some(ms) = std::env::var_os("BORGCHART_TEST_DELIVERY_DELAY_MS") {
+        child.env("BORGCHART_TEST_DELIVERY_DELAY_MS", ms);
+    }
+    if let Err(error) = child.spawn() {
+        // A later send can still check the draft, but no child will look.
+        if matches!(attempt.action, Action::Claude { .. }) {
+            attempt.checked = true;
+            let _ = attempt.save(&path);
+        } else {
+            let _ = fs::remove_file(&path);
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
+pub(crate) fn recheck_delivery(team: &str, member: &str, id: &str) {
+    let Some(seq) = parse_record_id(id) else {
+        return;
+    };
+    if !team.split('/').all(crate::names::is_valid_member_id)
+        || !crate::names::is_valid_member_id(member)
+    {
+        return;
+    }
+    let state = StateDir::new(team);
+    let path = marker(&state, member, id);
+    let Some(scheduled) = Attempt::read(&path).filter(|attempt| !attempt.checked) else {
+        return;
+    };
+    std::thread::sleep(scheduled.remaining().min(delay()));
+    let Ok(inst) = address::instance(team) else {
+        return;
+    };
+    if address::member(&inst, member).as_deref() != Ok(member) {
+        return;
+    }
+    let Ok(lock) = state::open_lock_file(&state.lock_file(member), false) else {
+        return;
+    };
+    if lock.lock().is_err() {
+        return;
+    }
+    let Some(mut attempt) = Attempt::read(&path).filter(|attempt| {
+        !attempt.checked
+            && attempt.incarnation == scheduled.incarnation
+            && attempt.check_at == scheduled.check_at
+    }) else {
+        return;
+    };
+    let Some((inc, _)) = attempt.current(&state, member) else {
+        let _ = fs::remove_file(&path);
+        return;
+    };
+    let Ok(bus) = store::open(&state) else {
+        return;
+    };
+    attempt.checked = true;
+    if attempt.save(&path).is_err() {
+        return;
+    }
+    let tmux = tmux_for(&state).with_socket(&attempt.pane.socket);
+    let resolved = match &attempt.action {
+        Action::Claude { .. } => recover_claude(&bus, member, seq, &tmux, &path, &mut attempt),
+        Action::Codex { thread } => wake_codex(&bus, member, seq, &tmux, &attempt, thread),
+        Action::Notice => attempt.acknowledged(&bus, member, seq) == Some(true),
+    };
+    if resolved {
+        resolve(&state, member, id, &attempt, &path);
+        return;
+    }
+    if !matches!(attempt.action, Action::Claude { .. }) {
+        let _ = fs::remove_file(&path);
+    }
+    drop(lock);
+    if attempt.notify
+        && attempt.current(&state, member).is_some()
+        && lifecycle::liveness(&state, member, &inc.incarnation) == Liveness::Alive
+        && attempt.acknowledged(&bus, member, seq).is_some()
+        && let Some(parent) = bus.parent(member)
+        && let Ok((parent_bus, lead)) = bus.member(&parent)
+    {
+        let lead_inst = Instance {
+            id: parent_bus.instance,
+            record: parent_bus.record,
+            state: parent_bus.state,
+        };
+        let address = inst.at(member);
+        let notice = format!(
+            "Delivery of {id} to {address} is still unconfirmed. Check brg status or inspect the pane with brg attach {address}."
+        );
+        let _ = send_with_origin(
+            &lead_inst,
+            &lead,
+            &notice,
+            false,
+            None,
+            SendOrigin::RecoveryNotice,
+            &[],
+        );
+    }
+}
+
+/// Try the outstanding guarded paste before a new Claude send. An empty
+/// screen can still be stale until the scheduled observation has happened.
+pub(super) fn before_claude_send(bus: &Bus, member: &str, tmux: &Tmux) -> bool {
+    let Ok(entries) = fs::read_dir(directory(&bus.state, member)) else {
+        return false;
+    };
+    let mut waiting = false;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some((id, seq)) = name
+            .to_str()
+            .and_then(|id| Some((id, parse_record_id(id)?)))
+        else {
+            continue;
+        };
+        let path = entry.path();
+        let Some(mut attempt) = Attempt::read(&path) else {
+            continue;
+        };
+        let Action::Claude { awaiting_draw, .. } = attempt.action else {
+            continue;
+        };
+        if attempt.current(&bus.state, member).is_none() {
+            continue;
+        }
+        if recover_claude(bus, member, seq, tmux, &path, &mut attempt) {
+            resolve(&bus.state, member, id, &attempt, &path);
+        } else if awaiting_draw && !attempt.checked && !attempt.remaining().is_zero() {
+            waiting = true;
+        }
+    }
+    waiting
+}
+
+fn recover_claude(
+    bus: &Bus,
+    member: &str,
+    seq: u64,
+    tmux: &Tmux,
+    path: &Path,
+    attempt: &mut Attempt,
+) -> bool {
+    let Action::Claude { pointer, relay, .. } = &attempt.action else {
+        return false;
+    };
+    let (pointer, relay) = (*pointer, relay.clone());
+    if attempt.vendor != "claude" || attempt.interactive || attempt.posture == "locked" {
+        return false;
+    }
+    let state = &bus.state;
+    // Bound tmux calls while reading the ack under the shared store lock.
+    let cancelled = AtomicBool::new(false);
+    let read = StatusRead::background(&cancelled);
+    let result = store::with_delivery_record(&bus.paths, seq, |located| {
+        if !attempt.matches_record(bus, member, &located)
+            || attempt.current(state, member).is_none()
+        {
+            return None;
+        }
+        let record = located.record;
+        let acked = located.ack.is_some();
+        let text = if pointer { send_pointer } else { send_envelope }(
+            &record.id,
+            &record.from,
+            &relay,
+            &record.body,
+            record.ack_required,
+        );
+        let (snap, activity) =
+            send_snapshot(tmux, state, member, &attempt.pane, false, false, &read).ok()?;
+        let view = composer::view(&snap.screen, Some(snap.geometry)).ok()?;
+        if acked && attempt.checked && view.reading() == Reading::Empty {
+            // The recipient already took responsibility and there is no draft.
+            return Some(None);
+        }
+        if !view.holds_submission(&text) || (acked && (activity != State::Idle || view.busy)) {
+            return None;
+        }
+        attempt.current(state, member)?;
+        // Claim before the key, including tmux failures with an uncertain outcome.
+        attempt.action = Action::Notice;
+        attempt.save(path).ok()?;
+        let key = if acked { "C-c" } else { "Enter" };
+        tmux.status_ok(&["send-keys", "-t", &attempt.pane.pane_id, key], &read)?;
+        Some(Some(acked))
+    });
+    match result.ok().flatten().flatten() {
+        Some(None) => true,
+        Some(Some(false)) => {
+            confirm_submission(tmux, state, member, &attempt.pane, false, &read).is_ok()
+        }
+        Some(Some(true)) => confirm_clear(tmux, state, member, &attempt.pane, &read),
+        None => false,
+    }
+}
+
+fn confirm_clear(
+    tmux: &Tmux,
+    state: &StateDir,
+    member: &str,
+    pane: &PaneIdentity,
+    read: &StatusRead<'_>,
+) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let Ok((snap, _)) = send_snapshot(tmux, state, member, pane, false, false, read) else {
+            return false;
+        };
+        if composer::view(&snap.screen, Some(snap.geometry))
+            .is_ok_and(|view| view.reading() == Reading::Empty)
+        {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn wake_codex(
+    bus: &Bus,
+    member: &str,
+    seq: u64,
+    tmux: &Tmux,
+    attempt: &Attempt,
+    thread: &str,
+) -> bool {
+    if attempt.vendor != "codex" || attempt.posture == "locked" {
+        return false;
+    }
+    let cancelled = AtomicBool::new(false);
+    let read = StatusRead::background(&cancelled);
+    let idle = crate::wake::snapshot_with(tmux, &attempt.pane, &read).is_some_and(|snap| {
+        !snap.in_mode
+            && rules::load(Vendor::Codex).is_ok_and(|rules| {
+                rules
+                    .read(
+                        &snap.title,
+                        &composer::plain(&composer::parse(&snap.screen)),
+                    )
+                    .state
+                    == State::Idle
+            })
+    });
+    let Some((inc, meta)) = attempt.current(&bus.state, member) else {
+        return false;
+    };
+    match attempt.acknowledged(bus, member, seq) {
+        Some(true) => true,
+        Some(false) if idle => queue_send(
+            &bus.state,
+            member,
+            &inc,
+            &meta.base_env,
+            thread,
+            "Read your brg inbox with \"$BORGCHART_BIN\" msg list --full before carrying on.",
+        )
+        .is_ok(),
+        _ => false,
+    }
+}
+
+fn resolve(state: &StateDir, member: &str, id: &str, attempt: &Attempt, marker: &Path) {
+    let status = state.member_dir(member).join("delivery.json");
+    if fs::read(&status)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Delivery>(&bytes).ok())
+        .is_some_and(|delivery| delivery.id == id && delivery.incarnation == attempt.incarnation)
+    {
+        let _ = fs::remove_file(status);
+    }
+    let _ = fs::remove_file(marker);
+}

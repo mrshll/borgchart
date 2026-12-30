@@ -219,6 +219,8 @@ If a start is under 30 seconds old, send waits up to five seconds for its sessio
 
 Claude keeps guarded typing: `interactive: true` makes it inbox-only, even with `--allow-unknown`; default false permits typing. Drafts, copy mode and visible dialogs prevent typed input. The full envelope fits at most 3 lines and 800 bytes, plus the screen-row budget; longer messages get a one-line pointer to read the committed record. The exact pasted composer is checked again before Enter. Claude mid-turn delivery may steer or join the current turn. No guard eliminates the final-check/Enter race.
 
+After an uncertain send, brg starts a separate process to check the original start once about a minute later. If ordinary Claude still holds the exact guarded paste and Enter was withheld, brg submits it while it is unacked or clears it if it is acked and Claude is idle. A subsequent send also checks for that draft before typing. Enter is attempted at most once. For Codex, a follow-up can queue one prompt to read the inbox when the original record is still unacked and the pane is idle. That prompt carries no body and uses the original start's current session. Unconfirmed delivery is reported once to the recipient's recorded lead when available. Restricted deliveries can produce a notice but have no inbox recovery.
+
 A complete box with one input line containing only spaces counts as empty when
 the cursor is back at the first cell. See [guarded Claude input](cli.md#brg-msg-send).
 

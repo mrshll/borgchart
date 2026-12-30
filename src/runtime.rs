@@ -35,6 +35,9 @@ use crate::tmux::{self, StatusRead, Tmux, target};
 use crate::tree;
 use crate::validate::{Validated, validate};
 
+mod recovery;
+pub(crate) use recovery::recheck_delivery;
+
 /// Environment names copied from your shell into every window. Nothing else is.
 pub(crate) const BASE_ENV: &[&str] = &[
     "PATH",
@@ -5915,12 +5918,42 @@ pub fn send(
     external: Option<&str>,
     reply_to: &[String],
 ) -> Result<SendOutcome, SendError> {
+    send_with_origin(
+        inst,
+        recipient,
+        text,
+        force,
+        from,
+        SendOrigin::Caller(external),
+        reply_to,
+    )
+}
+
+enum SendOrigin<'a> {
+    Caller(Option<&'a str>),
+    RecoveryNotice,
+}
+
+fn send_with_origin(
+    inst: &Instance,
+    recipient: &str,
+    text: &str,
+    force: bool,
+    from: Option<&str>,
+    origin: SendOrigin<'_>,
+    reply_to: &[String],
+) -> Result<SendOutcome, SendError> {
     use crate::bus::{
         record::{Draft, Recipient},
         store,
     };
     check_text(text)?;
-    let caller = context::caller(external).map_err(send_failure)?;
+    let caller = match origin {
+        SendOrigin::Caller(external) => context::caller(external).map_err(send_failure)?,
+        SendOrigin::RecoveryNotice => context::Caller::External {
+            name: "delivery".into(),
+        },
+    };
     if matches!(caller, context::Caller::Operator) {
         return Err(SendError::Usage(
             "a plugin process with no member identity must pass --external NAME to send".into(),
@@ -6026,13 +6059,14 @@ pub fn send(
         let pane = pane
             .as_ref()
             .ok_or_else(|| SendError::NotAlive(format!("`{to}` is not running")))?;
-        let before = send_snapshot(
+        let (before, _) = send_snapshot(
             &tmux.with_socket(&pane.socket),
             &inst.state,
             &to,
             pane,
             force,
             true,
+            &StatusRead::default(),
         )?;
         let mut view = crate::composer::view(&before.screen, Some(before.geometry))
             .map_err(SendError::Refused)?;
@@ -6111,6 +6145,7 @@ pub fn send(
     );
     let mut send_lock = None;
     let mut queued_block = None;
+    let mut recovery_action = recovery::Action::Notice;
     let typed = (|| {
         let pane = pane
             .as_ref()
@@ -6133,11 +6168,11 @@ pub fn send(
         let meta = state::read_meta(&inst.state)
             .map_err(SendError::Refused)?
             .ok_or_else(|| SendError::Refused("recipient metadata unavailable".into()))?;
-        if meta
-            .members
-            .get(&to)
-            .is_none_or(|m| m.interactive != interactive || (m.posture == "locked") != locked)
-        {
+        if meta.members.get(&to).is_none_or(|m| {
+            target_meta
+                .is_none_or(|original| m.posture != original.posture || m.vendor != original.vendor)
+                || m.interactive != interactive
+        }) {
             return Err(SendError::Refused(
                 "recipient delivery restrictions changed after commit".into(),
             ));
@@ -6154,7 +6189,13 @@ pub fn send(
                     ))
                 });
             let inc = current.as_ref().expect("checked above");
-            return queue_send(&inst.state, &to, inc, &meta.base_env, &envelope).map(|()| {
+            let thread = wait_codex_session(&inst.state, &to, &inc.started_at)
+                .map_err(SendError::Refused)?;
+            let result = queue_send(&inst.state, &to, inc, &meta.base_env, &thread, &envelope);
+            if record.ack_required {
+                recovery_action = recovery::Action::Codex { thread };
+            }
+            return result.map(|()| {
                 if queued_block.is_some() {
                     "blocked"
                 } else {
@@ -6163,7 +6204,16 @@ pub fn send(
             });
         }
         let tmux = tmux.with_socket(&pane.socket);
-        let before = send_snapshot(&tmux, &inst.state, &to, pane, force, locked)?;
+        let waiting_for_paste = !locked && recovery::before_claude_send(&target_bus, &to, &tmux);
+        let (before, _) = send_snapshot(
+            &tmux,
+            &inst.state,
+            &to,
+            pane,
+            force,
+            locked,
+            &StatusRead::default(),
+        )?;
         let mut view = crate::composer::view(&before.screen, Some(before.geometry))
             .map_err(SendError::Refused)?;
         view.busy = false; // Working is allowed; the input box must still be empty.
@@ -6185,6 +6235,11 @@ pub fn send(
                 )));
             }
             _ => {}
+        }
+        if waiting_for_paste {
+            return Err(SendError::Refused(
+                "a previous paste has not drawn yet; this message stays in the inbox".into(),
+            ));
         }
         let pointer = !view.can_verify_submission(&envelope, before.screen.lines().count());
         if pointer && locked {
@@ -6208,8 +6263,16 @@ pub fn send(
                 "message pointer exceeds the screen-verification budget; no text pasted".into(),
             ));
         }
-        paste_send(&tmux, &inst.state, &to, pane, locked, &text)
-            .map(|()| if pointer { "pointer" } else { "typed" })
+        let mut progress = PasteProgress::AwaitingDraw;
+        let result = paste_send(&tmux, &inst.state, &to, pane, locked, &text, &mut progress);
+        if progress != PasteProgress::EnterAttempted && record.ack_required {
+            recovery_action = recovery::Action::Claude {
+                pointer,
+                relay,
+                awaiting_draw: progress == PasteProgress::AwaitingDraw,
+            };
+        }
+        result.map(|()| if pointer { "pointer" } else { "typed" })
     })();
     let (delivery, reason) = match &typed {
         Ok("queued") => ("queued", "codex queue: the member's next turn"),
@@ -6276,6 +6339,15 @@ pub fn send(
         if let Err(error) = saved {
             reason.push_str(&format!("; cannot save delivery status: {error}"));
         }
+        let notify = matches!(origin, SendOrigin::Caller(_));
+        if delivery == "uncertain"
+            && (notify || !matches!(recovery_action, recovery::Action::Notice))
+            && let Some(meta) = target_meta
+            && let Err(error) =
+                recovery::schedule(inst, &to, &record.id, inc, meta, recovery_action, notify)
+        {
+            reason.push_str(&format!("; cannot schedule delivery follow-up: {error}"));
+        }
     }
     match typed {
         Ok(_) => {
@@ -6337,9 +6409,9 @@ fn queue_send(
     member: &str,
     inc: &lifecycle::Incarnation,
     env: &BTreeMap<String, String>,
+    thread: &str,
     envelope: &str,
 ) -> Result<(), SendError> {
-    let id = wait_codex_session(state, member, &inc.started_at).map_err(SendError::Refused)?;
     if lifecycle::load_incarnation(state, member)
         .map_err(SendError::Refused)?
         .is_none_or(|current| {
@@ -6348,6 +6420,7 @@ fn queue_send(
                 || current.pane != inc.pane
         })
         || lifecycle::liveness(state, member, &inc.incarnation) != Liveness::Alive
+        || codex_session(state, member, &inc.started_at).as_deref() != Some(thread)
     {
         return Err(SendError::NotAlive(
             "recipient stopped or changed before queueing".into(),
@@ -6357,7 +6430,7 @@ fn queue_send(
     command
         .env_clear()
         .envs(env)
-        .args(["queue", "--thread", &id, "--message", envelope]);
+        .args(["queue", "--thread", thread, "--message", envelope]);
     let limits = crate::bounded_process::Limits {
         deadline: Instant::now() + Duration::from_secs(10),
         stdout_bytes: 64 * 1024,
@@ -6431,17 +6504,19 @@ fn send_snapshot(
     pane: &PaneIdentity,
     force: bool,
     locked: bool,
-) -> Result<crate::wake::Snapshot, SendError> {
+    read: &StatusRead<'_>,
+) -> Result<(crate::wake::Snapshot, State), SendError> {
     if locked && !state.gate_marker(member).exists() {
         return Err(SendError::Refused(
             "the member's restricted-access gate is not active".into(),
         ));
     }
-    let snap = crate::wake::snapshot(tmux, pane)
+    let snap = crate::wake::snapshot_with(tmux, pane, read)
         .ok_or_else(|| SendError::NotAlive("recipient pane is not alive or changed".into()))?;
     let rules = rules::load(Vendor::Claude).map_err(SendError::Refused)?;
     let plain = crate::composer::plain(&crate::composer::parse(&snap.screen));
-    match rules.read(&snap.title, &plain).state {
+    let reading = rules.read(&snap.title, &plain).state;
+    match reading {
         State::Blocked => {
             return Err(SendError::Blocked(format!(
                 "recipient is waiting at a dialog; no input sent: brg attach {}/{member}",
@@ -6461,7 +6536,14 @@ fn send_snapshot(
             tmux::leave_mode_hint(&format!("{}/{member}", state.id))
         )));
     }
-    Ok(snap)
+    Ok((snap, reading))
+}
+
+#[derive(PartialEq, Eq)]
+enum PasteProgress {
+    AwaitingDraw,
+    DraftSeen,
+    EnterAttempted,
 }
 
 fn paste_send(
@@ -6471,6 +6553,7 @@ fn paste_send(
     pane: &PaneIdentity,
     locked: bool,
     text: &str,
+    progress: &mut PasteProgress,
 ) -> Result<(), SendError> {
     let buffer = format!(
         "brg-send-{}-{}",
@@ -6497,26 +6580,59 @@ fn paste_send(
     // After paste, Unknown alone is expected when a vendor hides its idle footer.
     // The exact composer check below and dialog/copy-mode/pane checks still apply.
     let deadline = Instant::now() + Duration::from_secs(3);
+    let read = StatusRead::default();
     loop {
-        let after = send_snapshot(tmux, state, member, pane, true, locked)
+        let (after, _) = send_snapshot(tmux, state, member, pane, true, locked, &read)
             .map_err(|e| SendError::Uncertain(e.message().into()))?;
-        if crate::composer::view(&after.screen, Some(after.geometry))
-            .is_ok_and(|view| view.holds_submission(text))
-        {
+        let mismatch = match crate::composer::view(&after.screen, Some(after.geometry)) {
+            Ok(view) => {
+                if !view.dim_placeholder
+                    && !view.shows_queued_placeholder()
+                    && view.lines.iter().any(|line| !line.trim().is_empty())
+                {
+                    *progress = PasteProgress::DraftSeen;
+                }
+                view.submission_mismatch(text)
+            }
+            Err(_) => Some("input box is unreadable"),
+        };
+        let Some(mismatch) = mismatch else {
             break;
-        }
+        };
         if Instant::now() >= deadline {
-            return Err(SendError::Uncertain(
-                "pasted text cannot be verified exactly; Enter withheld, inspect the draft".into(),
-            ));
+            return Err(SendError::Uncertain(format!(
+                "pasted text cannot be verified exactly ({mismatch}); Enter withheld, inspect the draft"
+            )));
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+    *progress = PasteProgress::EnterAttempted;
+    submit_paste(tmux, state, member, pane, locked)
+}
+
+fn submit_paste(
+    tmux: &Tmux,
+    state: &StateDir,
+    member: &str,
+    pane: &PaneIdentity,
+    locked: bool,
+) -> Result<(), SendError> {
     tmux.ok(&["send-keys", "-t", &pane.pane_id, "Enter"])
         .map_err(SendError::Uncertain)?;
+    confirm_submission(tmux, state, member, pane, locked, &StatusRead::default())
+}
+
+fn confirm_submission(
+    tmux: &Tmux,
+    state: &StateDir,
+    member: &str,
+    pane: &PaneIdentity,
+    locked: bool,
+    read: &StatusRead<'_>,
+) -> Result<(), SendError> {
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
-        let after = send_snapshot(tmux, state, member, pane, true, locked)
+        let (after, _) = send_snapshot(tmux, state, member, pane, true, locked, read)
             .map_err(|e| SendError::Uncertain(e.message().into()))?;
         if crate::wake::after_enter(Some(&after)).is_ok() {
             return Ok(());
