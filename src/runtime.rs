@@ -6331,6 +6331,17 @@ fn wait_codex_session(state: &StateDir, member: &str, started_at: &str) -> Resul
     }
 }
 
+fn delivery_wait(seconds: u64) -> Duration {
+    let wait = Duration::from_secs(seconds);
+    #[cfg(feature = "test-support")]
+    if let Ok(ms) = std::env::var("BORGCHART_TEST_DELIVERY_WAIT_MS")
+        && let Ok(ms) = ms.parse()
+    {
+        return wait.min(Duration::from_millis(ms));
+    }
+    wait
+}
+
 /// Queue the next turn using the recipient's recorded environment.
 fn queue_send(
     state: &StateDir,
@@ -6359,7 +6370,9 @@ fn queue_send(
         .envs(env)
         .args(["queue", "--thread", &id, "--message", envelope]);
     let limits = crate::bounded_process::Limits {
-        deadline: Instant::now() + Duration::from_secs(10),
+        // Restricted delivery can spend 5 s in each of two session waits.
+        // Leave room for overhead under the 30 s plugin send deadline.
+        deadline: Instant::now() + delivery_wait(18),
         stdout_bytes: 64 * 1024,
         stderr_bytes: 64 * 1024,
     };
@@ -6496,19 +6509,21 @@ fn paste_send(
     }
     // After paste, Unknown alone is expected when a vendor hides its idle footer.
     // The exact composer check below and dialog/copy-mode/pane checks still apply.
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + delivery_wait(20);
     loop {
         let after = send_snapshot(tmux, state, member, pane, true, locked)
             .map_err(|e| SendError::Uncertain(e.message().into()))?;
-        if crate::composer::view(&after.screen, Some(after.geometry))
-            .is_ok_and(|view| view.holds_submission(text))
-        {
+        let Some(mismatch) = crate::composer::view(&after.screen, Some(after.geometry))
+            .map_or(Some("input box is unreadable"), |view| {
+                view.submission_mismatch(text)
+            })
+        else {
             break;
-        }
+        };
         if Instant::now() >= deadline {
-            return Err(SendError::Uncertain(
-                "pasted text cannot be verified exactly; Enter withheld, inspect the draft".into(),
-            ));
+            return Err(SendError::Uncertain(format!(
+                "pasted text cannot be verified exactly ({mismatch}); Enter withheld, inspect the draft"
+            )));
         }
         std::thread::sleep(Duration::from_millis(100));
     }

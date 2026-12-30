@@ -139,7 +139,7 @@ using its recorded base environment and current session. Interactive and
 --allow-unknown have no effect for Codex. Stopped or replaced starts are
 never queued; queue never gets --resume. A start under 30 s old gets up to 5
 s for its session. A nonzero queue exit leaves ordinary messages stored; no
-answer within 10 s is uncertain: may have been queued; do not resend. Queue
+answer within 18 s is uncertain: may have been queued; do not resend. Queue
 leaves UI pickers unanswered and drafts alone. A recognized blocked pane
 reports blocked with its rule and an attach command: its queued turn waits
 for a person.
@@ -161,6 +161,8 @@ Claude typing uses at most 3 envelope lines and 800 bytes, plus a screen-row
 budget. Larger ordinary Claude messages get a one-line pointer to `msg read ID`;
 restricted Claude messages outside that budget refuse before committing. Drafts,
 dialogs, copy mode and unverified pasted text never get Enter or clearing.
+Send waits up to 20 s for exact paste rendering before Enter, then up to 3 s
+to confirm submission.
 A complete Claude box with one blank line and the cursor at the first input
 cell is treated as empty, including if the line holds only spaces.
 

@@ -335,6 +335,7 @@ struct Env {
     socket: String,
     tmux: Tmux,
     state: StateDir,
+    short_delivery_wait: bool,
 }
 
 impl Env {
@@ -388,11 +389,17 @@ impl Env {
             dir,
             socket,
             tmux,
+            short_delivery_wait: false,
         };
         e.wait_for("the fake to draw", |e| {
             e.log().iter().any(|l| l["event"] == "ready")
         });
         e
+    }
+
+    fn with_short_delivery_wait(mut self) -> Self {
+        self.short_delivery_wait = true;
+        self
     }
 
     fn pane(&self) -> PaneIdentity {
@@ -590,6 +597,9 @@ impl Env {
             .env("BORGCHART_STATE_HOME", self.dir.path())
             .env("BORGCHART_CONFIG", self.dir.path().join("unused.yaml"))
             .args(args);
+        if self.short_delivery_wait {
+            cmd.env("BORGCHART_TEST_DELIVERY_WAIT_MS", "1000");
+        }
         self.private.brg_env(&mut cmd, &self.socket);
         cmd.output().unwrap()
     }
@@ -930,7 +940,7 @@ fn claude_sends_without_insert(mode: &str, footer: &str, restricted: bool) {
 
 #[test]
 fn claude_changed_normal_editor_paste_withholds_enter() {
-    let e = Env::new(Vendor::Claude);
+    let e = Env::new(Vendor::Claude).with_short_delivery_wait();
     e.send_setup(Vendor::Claude, false, false);
     e.control("on_paste=append:changed");
     e.keys(&["Escape"]);
@@ -1116,7 +1126,7 @@ fn acked_block_does_not_hide_next_episode(packed: bool) {
 
 #[test]
 fn claude_draft_makes_later_sends_blocked_and_status_keeps_the_first_cause() {
-    let e = Env::new(Vendor::Claude);
+    let e = Env::new(Vendor::Claude).with_short_delivery_wait();
     e.send_setup(Vendor::Claude, false, false);
     e.control("on_paste=append: leftover");
     let (code, first) = e.send_message("first", &[]);
@@ -1483,6 +1493,32 @@ fn enter_without_observed_submission_is_uncertain_and_never_retried() {
 }
 
 #[test]
+fn claude_paste_rendered_after_five_seconds_is_submitted_once() {
+    let e = Env::new(Vendor::Claude);
+    e.send_setup(Vendor::Claude, false, false);
+    e.control("on_paste=delay:5");
+    let (code, out) = e.send_message("check the sample", &[]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["delivery"], "typed", "{out}");
+    assert_eq!(e.events("paste").len(), 1);
+    assert_eq!(e.events("enter").len(), 1);
+    assert_eq!(e.submissions().len(), 1);
+}
+
+#[test]
+fn claude_paste_that_never_renders_withholds_enter() {
+    let e = Env::new(Vendor::Claude).with_short_delivery_wait();
+    e.send_setup(Vendor::Claude, false, false);
+    e.control("on_paste=hidden");
+    let (code, out) = e.send_message("check the sample", &[]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["delivery"], "uncertain", "{out}");
+    assert_eq!(e.events("paste").len(), 1);
+    assert!(e.events("enter").is_empty());
+    assert!(e.events("clear").is_empty());
+}
+
+#[test]
 fn locked_oversize_refuses_before_commit_or_paste() {
     let e = Env::new(Vendor::Claude);
     e.send_setup(Vendor::Claude, true, false);
@@ -1719,7 +1755,7 @@ fn codex_queue_failure_preserves_the_record_and_reports_locked_failure() {
 #[test]
 fn codex_queue_timeout_is_uncertain_and_never_retried() {
     for locked in [false, true] {
-        let e = Env::new(Vendor::Codex);
+        let e = Env::new(Vendor::Codex).with_short_delivery_wait();
         e.send_setup(Vendor::Codex, locked, !locked);
         e.fake_codex("exec sleep 60");
         e.record_session("01a1d300-f48d-7c70-a58a-d5fbea1edd20");
@@ -1727,7 +1763,7 @@ fn codex_queue_timeout_is_uncertain_and_never_retried() {
         let (code, out) = e.send_message("hello", &[]);
         assert_eq!(code, if locked { 5 } else { 0 }, "{out}");
         assert_eq!(out["delivery"], "uncertain", "{out}");
-        assert!(start.elapsed() < Duration::from_secs(20));
+        assert!(start.elapsed() < Duration::from_secs(5));
         assert!(e.codex_args().is_some());
         assert_eq!(
             fs::read_to_string(e.dir.path().join("codex-args.calls"))
@@ -1738,6 +1774,21 @@ fn codex_queue_timeout_is_uncertain_and_never_retried() {
         );
         assert!(e.events("paste").is_empty());
     }
+}
+
+#[test]
+fn codex_queue_reply_after_twelve_seconds_is_delivered_once() {
+    let e = Env::new(Vendor::Codex);
+    e.send_setup(Vendor::Codex, false, false);
+    e.fake_codex("sleep 12");
+    e.record_session("01a1d300-f48d-7c70-a58a-d5fbea1edd20");
+    let (code, out) = e.send_message("check the sample", &[]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["delivery"], "queued", "{out}");
+    assert_eq!(
+        fs::read_to_string(e.dir.path().join("codex-args.calls")).unwrap(),
+        "call\n"
+    );
 }
 
 #[test]

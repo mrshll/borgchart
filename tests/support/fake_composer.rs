@@ -291,6 +291,12 @@ impl Fake {
 
     fn paste(&mut self, text: &str) {
         self.log(serde_json::json!({"event": "paste", "text": text}));
+        if self.on_paste == "hidden" {
+            return;
+        }
+        if let Some(seconds) = self.on_paste.strip_prefix("delay:") {
+            std::thread::sleep(Duration::from_secs(seconds.parse().unwrap()));
+        }
         self.pasted = true;
         if self.vendor == Vendor::Claude
             && self.fold
