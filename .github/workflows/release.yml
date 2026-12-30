@@ -43,7 +43,7 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           mkdir -p package/bin dist
-          for name in brg brg-seat brg-slack brg-timer brg-github; do
+          for name in brg brg-seat brg-slack brg-telegram brg-timer brg-github; do
             cp "target/$TARGET/release/$name" package/bin/
           done
           cp -R templates package/

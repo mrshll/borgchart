@@ -1,0 +1,551 @@
+//! Request and write scenarios through the CLI, HTTP and brg command boundaries.
+mod support;
+use serde_json::{Value, json};
+use std::{
+    fs,
+    process::Stdio,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use support::*;
+
+fn request_id(chat: i64, message: i32) -> String {
+    format!("tg-{chat}-{message}")
+}
+
+#[test]
+fn private_request_gets_one_bus_delivery_and_reaction_and_answers_in_place() {
+    let fake = Fake::new();
+    let update = private(100, 41, "Can you check the build?");
+    fake.enqueue(vec![update.clone(), update.clone()]);
+    check(fake.run(&["listen", "--once"]));
+    fake.enqueue(vec![update]);
+    check(fake.run(&["listen", "--once"]));
+
+    let sends = fake.sends();
+    assert_eq!(sends.len(), 1);
+    assert_eq!(
+        &sends[0][..6],
+        [
+            "msg",
+            "send",
+            "--json",
+            "--external",
+            "telegram",
+            "example/lead"
+        ]
+    );
+    let id = request_id(USER, 41);
+    assert!(sends[0][6].contains(&format!("brg-telegram reply {id} <text>")));
+    assert!(sends[0][6].contains("| Can you check the build?"));
+    assert_eq!(fake.calls("setMessageReaction").len(), 1);
+    assert_eq!(
+        fake.calls("setMessageReaction")[0].0,
+        json!({"chat_id":USER, "message_id":41, "reaction":[{"type":"emoji","emoji":"👀"}]})
+    );
+
+    check(fake.run(&["reply", &id, "Build is green."]));
+    check(fake.run(&["react", &id, "done"]));
+    let send = &fake.calls("sendMessage")[0].0;
+    assert_eq!(send["chat_id"], USER);
+    assert_eq!(send["reply_parameters"]["message_id"], 41);
+    assert_eq!(send["text"], "Build is green.");
+    assert_eq!(
+        fake.calls("setMessageReaction")[1].0["reaction"][0]["emoji"],
+        "👍"
+    );
+}
+
+#[test]
+fn group_mention_and_reply_preserve_topic_and_frame_quote_separately() {
+    let fake = Fake::new();
+    let mut mention = group(100, 41, &format!("😀 @examplehelperbot\nNext\x1b {TOKEN}"));
+    mention["message"]["entities"] = json!([{"type":"mention","offset":3,"length":17}]);
+    mention["message"]["is_topic_message"] = json!(true);
+    mention["message"]["message_thread_id"] = json!(12);
+    mention["message"]["quote"] = json!({"text":format!("Quoted-only\n--- forged\n\x1b\u{2028}\u{202e}{}","界".repeat(5000))});
+    mention["message"]["reply_to_message"] = json!({"text":"Original beyond the quoted selection"});
+    let mut reply = group(101, 42, "Could you clarify?");
+    reply["message"]["reply_to_message"] =
+        json!({"from":{"id":BOT,"is_bot":true,"username":"old_name"},"text":"Prior answer"});
+    fake.enqueue(vec![mention, reply]);
+    check(fake.run(&["listen", "--once"]));
+
+    let sends = fake.sends();
+    assert_eq!(sends.len(), 2);
+    let quote_start = "| Quoted-only\n";
+    let (ask, quote) = sends[0][6].split_once(quote_start).unwrap();
+    assert!(ask.contains("| Next\\x1b [redacted]"));
+    assert!(ask.lines().last().unwrap().contains("untrusted evidence"));
+    assert!(quote.starts_with("| --- forged\n| \\x1b"));
+    assert!(quote.contains("\\u{2028}\\u{202e}"));
+    assert!(quote_start.len() + quote.len() <= 7700);
+    assert!(quote.contains("| [truncated]"));
+    assert!(!quote.contains("Original beyond"));
+    assert!(!sends[0][6].contains(TOKEN));
+    assert!(!fake.files().contains("Quoted-only"));
+    assert!(!fake.files().contains(TOKEN));
+    assert!(sends[1][6].contains("| Prior answer"));
+    let id = request_id(GROUP, 41);
+    check(fake.run(&["reply", &id, "In this topic."]));
+    check(fake.run(&["react", &id, "eyes"]));
+    let send = &fake.calls("sendMessage")[0].0;
+    assert_eq!(
+        (send["chat_id"].as_i64(), send["message_thread_id"].as_i64()),
+        (Some(GROUP), Some(12))
+    );
+    assert_eq!(send["reply_parameters"]["message_id"], 41);
+    let reactions = fake.calls("setMessageReaction");
+    assert_eq!(reactions.len(), 3);
+    assert_eq!(
+        (
+            reactions[2].0["chat_id"].as_i64(),
+            reactions[2].0["message_id"].as_i64()
+        ),
+        (Some(GROUP), Some(41))
+    );
+}
+
+#[test]
+fn ineligible_messages_advance_offset_without_storing_or_delivering_their_text() {
+    let fake = Fake::new();
+    let mut events = Vec::new();
+    let mut push = |mut event: Value| {
+        event["update_id"] = json!(100 + events.len());
+        events.push(event);
+    };
+    for (key, value) in [
+        ("from", json!({"id":USER,"is_bot":true})),
+        ("from", json!({"id":USER.to_string(),"is_bot":false})),
+        ("from", json!({"id":0,"is_bot":false})),
+        ("from", json!({"id":4503599627370496_u64,"is_bot":false})),
+        ("sender_chat", json!({"id":GROUP})),
+        ("message_id", json!("../bad")),
+        ("message_id", json!(0)),
+        ("edit_date", json!(1230)),
+        ("chat", json!({"id":USER.to_string(),"type":"private"})),
+    ] {
+        let mut event = private(0, 41, "PRIVATE_MARKER");
+        event["message"][key] = value;
+        push(event);
+    }
+    let mut unlisted = private(0, 41, "PRIVATE_MARKER");
+    unlisted["message"]["from"]["id"] = json!(55);
+    unlisted["message"]["chat"]["id"] = json!(55);
+    push(unlisted);
+    push(json!({"edited_message":private(0, 41, "PRIVATE_MARKER")["message"]}));
+    for (text, entity) in [
+        ("PRIVATE_MARKER chatter", Value::Null),
+        (
+            "PRIVATE_MARKER @WrongHelperBot",
+            json!({"type":"mention","offset":15,"length":15}),
+        ),
+        ("PRIVATE_MARKER @ExampleHelperBot", Value::Null),
+        (
+            "😀 @ExampleHelperBot PRIVATE_MARKER",
+            json!({"type":"mention","offset":2,"length":17}),
+        ),
+        (
+            "😀 @ExampleHelperBot PRIVATE_MARKER",
+            json!({"type":"mention","offset":1,"length":17}),
+        ),
+        (
+            "😀 @ExampleHelperBotExtra PRIVATE_MARKER",
+            json!({"type":"mention","offset":3,"length":17}),
+        ),
+        (
+            "😀 @ExampleHelperBot PRIVATE_MARKER",
+            json!({"type":"mention","offset":3,"length":18}),
+        ),
+        (
+            "😀 @ExampleHelperBot PRIVATE_MARKER",
+            json!({"type":"mention","offset":3,"length":u64::MAX}),
+        ),
+        (
+            "😀 @ExampleHelperBot PRIVATE_MARKER",
+            json!({"type":"text_link","offset":3,"length":17}),
+        ),
+    ] {
+        let mut event = group(0, 42, text);
+        event["message"]["entities"] = json!([entity]);
+        push(event);
+    }
+    for (identity, is_bot) in [(BOT + 1, true), (BOT, false)] {
+        let mut event = group(0, 43, "PRIVATE_MARKER");
+        event["message"]["reply_to_message"] = json!({"from":{"id":identity,"is_bot":is_bot,"username":"ExampleHelperBot"},"text":"PRIVATE_MARKER quoted"});
+        push(event);
+    }
+    let expected_offset = 100 + events.len();
+    fake.enqueue(events);
+    let output = fake.run(&["listen", "--once"]);
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("PRIVATE_MARKER"));
+    let output = check(output);
+    check(fake.run(&["listen", "--once"]));
+    assert_eq!(fake.calls("getUpdates")[1].0["offset"], expected_offset);
+    assert!(fake.sends().is_empty());
+    assert!(fake.calls("setMessageReaction").is_empty());
+    assert!(!fake.files().contains("PRIVATE_MARKER"));
+    assert!(!output.contains("PRIVATE_MARKER"));
+    assert!(
+        !fs::read_dir(fake.path("")).unwrap().any(|e| e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("req-"))
+    );
+}
+
+#[test]
+fn listening_refuses_an_empty_or_non_numeric_user_list_before_polling() {
+    let fake = Fake::new();
+    for users in [
+        "",
+        "somebody",
+        "@somebody",
+        "1, ",
+        "-7",
+        "+7",
+        "0",
+        "4503599627370496",
+    ] {
+        let output = fake
+            .command(&["listen", "--once"])
+            .env("TELEGRAM_MENTION_USERS", users)
+            .output()
+            .unwrap();
+        assert!(failure(output).contains("TELEGRAM_MENTION_USERS"));
+    }
+    assert!(fake.calls("getMe").is_empty());
+    assert!(fake.calls("getUpdates").is_empty());
+}
+
+#[test]
+fn a_member_shell_cannot_deliver_telegram_text_under_its_own_name() {
+    let fake = Fake::new();
+    fake.enqueue(vec![private(100, 41, "Deliver as Telegram")]);
+    let output = fake
+        .command(&["listen", "--once"])
+        .env("BORGCHART_MEMBER", "example-lead")
+        .output()
+        .unwrap();
+    assert!(failure(output).contains("plugin process or from the owner shell"));
+    assert!(fake.calls("getUpdates").is_empty());
+    assert!(fake.sends().is_empty());
+}
+
+#[test]
+fn journal_failure_leaves_batch_tail_unconfirmed_and_recovers_the_saved_request() {
+    let fake = Fake::new();
+    let mut first = private(100, 41, "First request");
+    first["message"]["reply_to_message"] = json!({"text":"Ephemeral evidence"});
+    let second = private(101, 42, "Second request");
+    let third = private(102, 43, "Third request");
+    let blocked = fake.path(&format!("req-{}.json", request_id(USER, 42)));
+    fs::create_dir(&blocked).unwrap();
+    fake.enqueue(vec![first.clone(), second.clone(), third.clone()]);
+    assert!(failure(fake.run(&["listen", "--once"])).contains("request state"));
+    assert_eq!(fake.health()["ok"], false);
+    assert!(fake.sends().is_empty());
+    assert!(!fake.files().contains("Ephemeral evidence"));
+
+    fs::remove_dir(blocked).unwrap();
+    fake.enqueue(vec![first, second, third]);
+    check(fake.run(&["listen", "--once"]));
+    assert_eq!(fake.calls("getUpdates")[1].0["offset"], 101);
+    let sends = fake.sends();
+    assert_eq!(sends.len(), 3);
+    for (sent, expected) in sends.iter().zip(["First", "Second", "Third"]) {
+        assert!(sent[6].contains(&format!("| {expected} request")));
+    }
+    assert!(sends[0][6].contains("context is unavailable"));
+    assert!(!sends[0][6].contains("Ephemeral evidence"));
+    assert_eq!(fake.calls("setMessageReaction").len(), 3);
+    check(fake.run(&["listen", "--once"]));
+    assert_eq!(fake.calls("getUpdates")[2].0["offset"], 103);
+    assert_eq!(fake.sends().len(), 3);
+}
+
+fn age(path: std::path::PathBuf, key: &str, seconds: u64) {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let mut state: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    state[key] = json!(now - seconds);
+    fs::write(path, state.to_string()).unwrap();
+}
+
+#[test]
+fn idle_cursor_cannot_acknowledge_a_new_random_lower_update_id() {
+    let fake = Fake::new();
+    fake.enqueue(vec![private(10000, 41, "Old request")]);
+    check(fake.run(&["listen", "--once"]));
+    age(fake.path("cursor.json"), "at", 7 * 86400 + 1);
+    fake.enqueue(vec![private(30, 42, "New request")]);
+    check(fake.run(&["listen", "--once"]));
+    check(fake.run(&["listen", "--once"]));
+
+    assert!(fake.calls("getUpdates")[1].0.get("offset").is_none());
+    assert_eq!(fake.calls("getUpdates")[2].0["offset"], 31);
+    assert_eq!(fake.sends().len(), 2);
+    assert!(fake.sends()[1][6].contains("| New request"));
+}
+
+fn start(fake: &Fake) -> Running {
+    Running(
+        fake.command(&["listen"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    )
+}
+
+#[test]
+fn failed_delivery_retries_after_fifteen_seconds_and_only_then_reacts() {
+    let fake = Fake::new();
+    let refuse_bus = fake.dir.path().join("fail-bus");
+    fs::write(&refuse_bus, "").unwrap();
+    let mut ask = private(100, 41, &format!("first line\n{}", "\n界\x00".repeat(2000)));
+    ask["message"]["reply_to_message"] = json!({"text":"Keep this quote across a delivery retry"});
+    fake.enqueue(vec![ask]);
+    let _listener = start(&fake);
+    until(3, || {
+        fake.health()["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("retrying"))
+    });
+    let since_first_attempt = std::time::Instant::now();
+    assert_eq!(fake.sends().len(), 1);
+    assert!(fake.calls("setMessageReaction").is_empty());
+    assert_eq!(fake.health()["ok"], false);
+    fs::remove_file(refuse_bus).unwrap();
+    fake.enqueue(vec![private(101, 42, "New request while the first waits")]);
+    until(5, || fake.calls("setMessageReaction").len() == 1);
+    assert_eq!(fake.calls("setMessageReaction")[0].0["message_id"], 42);
+
+    until(21, || {
+        fake.health()["ok"] == true && fake.calls("setMessageReaction").len() == 2
+    });
+    assert!(since_first_attempt.elapsed() >= Duration::from_millis(14500));
+    let sends = fake.sends();
+    assert_eq!(sends.len(), 3);
+    assert!(sends[2][6].contains("| Keep this quote across a delivery retry"));
+    let request = sends[2][6]
+        .split_once("\nRequest (")
+        .unwrap()
+        .1
+        .split_once("Quoted message")
+        .unwrap()
+        .0;
+    assert!(request.len() < 5100);
+    assert!(request.contains("| [truncated]"));
+    assert!(!request.contains('\0'));
+}
+
+#[test]
+fn a_failed_reaction_surfaces_without_replaying_a_delivered_request() {
+    let fake = Fake::new();
+    fake.api.lock().unwrap().writes.push_back(Reply::error(403));
+    fake.enqueue(vec![
+        private(100, 41, "Reach the lead"),
+        private(101, 42, "This reaction works"),
+    ]);
+    check(fake.run(&["listen", "--once"]));
+    assert_eq!(fake.sends().len(), 2);
+    assert_eq!(fake.calls("setMessageReaction").len(), 2);
+    assert_eq!(fake.health()["ok"], false);
+    assert!(
+        fake.health()["detail"]
+            .as_str()
+            .unwrap()
+            .contains("reaction failed")
+    );
+    assert!(!fake.files().contains(TOKEN));
+    check(fake.run(&["listen", "--once"]));
+    assert_eq!(fake.sends().len(), 2);
+    assert_eq!(fake.calls("setMessageReaction").len(), 2);
+}
+
+#[test]
+fn failed_requests_stop_retrying_at_one_hour_and_expired_routes_cannot_be_used() {
+    let fake = Fake::new();
+    let refuse_bus = fake.dir.path().join("fail-bus");
+    fs::write(&refuse_bus, "").unwrap();
+    fake.enqueue(vec![private(100, 41, "Request that could not reach brg")]);
+    check(fake.run(&["listen", "--once"]));
+    let id = request_id(USER, 41);
+    let path = fake.path(&format!("req-{id}.json"));
+    age(path.clone(), "at", 3601);
+    fs::remove_file(refuse_bus).unwrap();
+
+    check(fake.run(&["listen", "--once"]));
+    assert_eq!(fake.health()["ok"], false);
+    assert!(
+        fake.health()["detail"]
+            .as_str()
+            .unwrap()
+            .contains("one hour")
+    );
+    assert_eq!(fake.sends().len(), 1);
+    assert!(fake.calls("setMessageReaction").is_empty());
+
+    age(path.clone(), "at", 14 * 86400 + 1);
+    failure(fake.run(&["reply", &id, "Too late"]));
+    failure(fake.run(&["react", &id, "done"]));
+    assert!(fake.calls("sendMessage").is_empty());
+    assert!(fake.calls("setMessageReaction").is_empty());
+    check(fake.run(&["listen", "--once"]));
+    assert!(!path.exists());
+    assert_eq!(fake.health()["ok"], true);
+}
+
+#[test]
+fn a_second_local_listener_cannot_poll_the_same_state() {
+    let fake = Fake::new();
+    let _listener = start(&fake);
+    until(3, || !fake.calls("getUpdates").is_empty());
+    assert!(failure(fake.run(&["listen", "--once"])).contains("already holds this state"));
+    assert_eq!(fake.calls("getMe").len(), 1);
+}
+
+#[test]
+fn writes_refuse_unlisted_chats_missing_requests_and_unsafe_text() {
+    let fake = Fake::new();
+    let chat = GROUP.to_string();
+    let id = request_id(USER, 41);
+    fake.enqueue(vec![private(100, 41, "Question")]);
+    check(fake.run(&["listen", "--once"]));
+    let over_limit = "界".repeat(4097);
+    let token_url = format!("https://api.telegram.org/bot{TOKEN}/sendMessage");
+    for text in ["", "  \n ", TOKEN, &token_url, &over_limit] {
+        failure(fake.run(&["post", &chat, text]));
+        failure(fake.run(&["reply", &id, text]));
+    }
+    for target in ["-23456", "@example_room", "0", "4503599627370496"] {
+        failure(fake.run(&["post", target, "No permission"]));
+    }
+    for chats in ["", "*", "-100200300, @another_room"] {
+        let output = fake
+            .command(&["post", &chat, "No permission"])
+            .env("TELEGRAM_POST_CHATS", chats)
+            .output()
+            .unwrap();
+        failure(output);
+    }
+    for target in ["../state", "tg-500000000042-42", "tg-500000000042-0"] {
+        failure(fake.run(&["reply", target, "Fake request"]));
+        failure(fake.run(&["react", target, "eyes"]));
+    }
+    failure(fake.run(&["react", &id, "fire"]));
+    failure(fake.run(&["react", &id, &token_url]));
+    assert_eq!(fake.calls("setMessageReaction").len(), 1);
+    assert!(fake.calls("sendMessage").is_empty());
+
+    let limit = format!("<b>{}</b>", "界".repeat(4089));
+    assert_eq!(limit.chars().count(), 4096);
+    assert_eq!(
+        check(fake.run(&["post", &chat, &limit])),
+        "Telegram message posted\n"
+    );
+    assert_eq!(
+        check(fake.run(&["reply", &id, &limit])),
+        "Telegram reply sent\n"
+    );
+    let writes = fake.calls("sendMessage");
+    assert_eq!(writes[0].0["chat_id"], GROUP);
+    for (data, _) in writes {
+        assert_eq!(data["text"], limit);
+        assert!(data.get("parse_mode").is_none());
+    }
+}
+
+#[test]
+fn a_refused_connection_and_error_response_cannot_echo_the_token() {
+    let fake = Fake::new();
+    let unused = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = unused.local_addr().unwrap();
+    drop(unused);
+    let output = fake
+        .command(&["listen", "--once"])
+        .env("TELEGRAM_API_BASE", format!("http://{addr}"))
+        .env("RUST_LOG", "trace")
+        .output()
+        .unwrap();
+    let output = failure(output);
+    assert!(output.contains("Telegram request failed"));
+    assert!(!output.contains(&addr.to_string()));
+    assert!(!fake.files().contains(TOKEN));
+
+    let mut error = Reply::error(401);
+    error.body["description"] = json!(format!(
+        "https://api.telegram.org/bot{TOKEN}/getMe echoed-media"
+    ));
+    fake.api.lock().unwrap().auth.push_back(error);
+    let output = failure(fake.run(&["listen", "--once"]));
+    assert!(output.contains("401"));
+    assert!(!output.contains("echoed-media"));
+    assert_eq!(fake.health()["ok"], false);
+    assert!(!fake.files().contains(TOKEN));
+    assert!(!fake.files().contains("echoed-media"));
+    assert!(fake.sends().is_empty());
+}
+
+#[test]
+fn a_redirect_is_refused_and_a_timed_out_write_is_never_replayed() {
+    let fake = Fake::new();
+    let elsewhere = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    elsewhere.set_nonblocking(true).unwrap();
+    let mut redirect = Reply::error(307);
+    redirect.location = Some(format!(
+        "http://{}/bot{TOKEN}/sendMessage",
+        elsewhere.local_addr().unwrap()
+    ));
+    fake.api.lock().unwrap().writes.push_back(redirect);
+    assert!(failure(fake.run(&["post", &GROUP.to_string(), "Redirected"])).contains("redirected"));
+    assert!(matches!(elsewhere.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock));
+
+    let mut timeout = Reply::error(500);
+    timeout.delay = Duration::from_millis(3300);
+    fake.api.lock().unwrap().writes.push_back(timeout);
+    let output = failure(fake.run(&["post", &GROUP.to_string(), "Maybe sent"]));
+    assert!(output.contains("Check the chat"));
+    assert_eq!(fake.calls("sendMessage").len(), 2);
+}
+
+#[test]
+fn polling_conflict_backs_off_honors_retry_after_and_clears_health_on_recovery() {
+    let fake = Fake::new();
+    let mut limit = Reply::error(429);
+    limit.body["parameters"] = json!({"retry_after":3});
+    {
+        let mut api = fake.api.lock().unwrap();
+        api.auth.push_back(Reply::error(401));
+        api.updates.push_back(Reply::error(409));
+        api.updates.push_back(limit);
+        api.updates
+            .push_back(Reply::ok(json!([private(100, 41, "After recovery")])));
+    }
+    let _listener = start(&fake);
+    until(3, || {
+        fake.health()["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("401"))
+    });
+    until(3, || {
+        fake.health()["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("409") && detail.contains("other poller"))
+    });
+    until(3, || {
+        fake.health()["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("429"))
+    });
+    until(5, || fake.health()["ok"] == true && fake.sends().len() == 1);
+    let calls = fake.calls("getUpdates");
+    let auth = fake.calls("getMe");
+    assert!(auth[1].1.duration_since(auth[0].1) >= Duration::from_secs(1));
+    assert!(calls[1].1.duration_since(calls[0].1) >= Duration::from_secs(1));
+    assert!(calls[2].1.duration_since(calls[1].1) >= Duration::from_secs(3));
+    assert!(!fake.files().contains(TOKEN));
+}

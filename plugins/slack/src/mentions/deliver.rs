@@ -1,5 +1,6 @@
 //! Bound thread evidence and retry pending requests independently of socket acknowledgements.
 use super::*;
+use borgchart::plugin::requests::delivery_timed_out;
 
 /// A Slack-set name reduced to plain characters, so it cannot pass for brg-slack's own text.
 fn label(value: &Value) -> Option<String> {
@@ -123,7 +124,7 @@ pub(super) fn deliver(
             continue;
         }
         let request: Request = files.read_json(&name);
-        if now().saturating_sub(request.at) > RETENTION {
+        if expired(now(), request.at) {
             fs::remove_file(entry.path())?;
         } else {
             requests.push((name, request));
@@ -159,7 +160,7 @@ pub(super) fn deliver(
                 String::new()
             }
             Err(error) => {
-                if now().saturating_sub(request.at) >= 3600 {
+                if delivery_timed_out(now(), request.at) {
                     request.state = "failed".into();
                     files.write_json(&name, &request)?;
                 }

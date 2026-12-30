@@ -3,7 +3,7 @@ use crate::{
     Error, Result,
     api::{self, Api},
 };
-use borgchart::plugin::State;
+use borgchart::plugin::{State, requests::DELIVERY_INTERVAL};
 use serde_json::{Value, json};
 use std::{
     io::{Read, Write},
@@ -13,7 +13,6 @@ use std::{
 };
 use tungstenite::{Message, WebSocket, client::IntoClientRequest};
 
-const DELIVERY_INTERVAL: Duration = Duration::from_secs(15);
 const PING_INTERVAL: Duration = Duration::from_secs(30);
 const SILENCE_LIMIT: Duration = Duration::from_secs(90);
 const CLOSE_LIMIT: Duration = Duration::from_secs(1);
