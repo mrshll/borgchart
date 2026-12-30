@@ -52,7 +52,7 @@ plugins:
       TELEGRAM_POST_CHATS: "-100200300"
     actions:
       reply: brg-telegram reply <request_id> <text>
-      react: brg-telegram react <request_id> <eyes|done>
+      react: brg-telegram react <request_id> <reaction>
       post: brg-telegram post <chat_id> <text>
 ```
 
