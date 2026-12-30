@@ -5,12 +5,25 @@ use crate::{
     writes,
 };
 use borgchart::plugin::{self, State, requests};
-use std::{collections::BTreeMap, fs, path::Path, time::Instant};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+    time::Instant,
+};
+
+const RETRYING: &str =
+    "Telegram request delivery failed. Check brg routing. The listener is retrying";
+const FAILED: &str = "Telegram request delivery failed after one hour. Check brg routing";
 
 #[derive(Default)]
 pub struct Pending {
     quotes: BTreeMap<Id, String>,
     retry_at: BTreeMap<Id, Instant>,
+    // Keep the bus outcome until the journal durably records it.
+    finishing: BTreeMap<Id, Delivery>,
+    pub damaged: Option<Id>,
+    pub state_problem: bool,
     pub delivery_problem: Option<&'static str>,
     pub reaction_problem: Option<&'static str>,
 }
@@ -35,7 +48,10 @@ impl Pending {
         target: &str,
     ) -> Result<(), Failure> {
         let bad_state = |_| Failure::new(STATE_ERROR);
+        self.damaged = None;
+        self.state_problem = false;
         let mut entries = Vec::new();
+        let mut present = BTreeSet::new();
         for entry in fs::read_dir(root).map_err(bad_state)? {
             let entry = entry.map_err(bad_state)?;
             let name = entry.file_name();
@@ -46,41 +62,44 @@ impl Pending {
             else {
                 continue;
             };
-            let Some(request) = Request::load(files, id)? else {
-                continue;
+            let request = match Request::load(files, id) {
+                Ok(Some(request)) => request,
+                Ok(None) => continue,
+                Err(_) => {
+                    self.damaged.get_or_insert(id);
+                    present.insert(id);
+                    self.retry_at.remove(&id);
+                    continue;
+                }
             };
             if requests::expired(requests::now(), request.at) {
-                fs::remove_file(entry.path()).map_err(bad_state)?;
-                self.quotes.remove(&id);
-                self.retry_at.remove(&id);
+                if let Err(error) = fs::remove_file(entry.path())
+                    && error.kind() != std::io::ErrorKind::NotFound
+                {
+                    self.state_problem = true;
+                }
             } else if request.bot == bot {
+                present.insert(id);
                 entries.push(request);
             }
         }
+        self.quotes.retain(|id, _| present.contains(id));
+        self.retry_at.retain(|id, _| present.contains(id));
+        self.finishing.retain(|id, _| present.contains(id));
+
         entries.sort_by_key(|r| (r.at, r.id()));
         self.delivery_problem = None;
         let mut reacted = false;
         let mut reaction_problem = None;
         for mut request in entries {
             let id = request.id();
-            match request.delivery {
-                Delivery::Sent => continue,
-                Delivery::Failed => {
-                    self.delivery_problem.get_or_insert(
-                        "Telegram request delivery failed after one hour. Check brg routing",
-                    );
-                    continue;
-                }
-                Delivery::Pending => {}
-            }
-            if requests::delivery_timed_out(requests::now(), request.at) {
-                request.delivery = Delivery::Failed;
-                request.save(files)?;
+            let finishing = self.finishing.get(&id).copied();
+            if finishing.is_none() && !matches!(request.delivery, Delivery::Pending) {
                 self.quotes.remove(&id);
                 self.retry_at.remove(&id);
-                self.delivery_problem.get_or_insert(
-                    "Telegram request delivery failed after one hour. Check brg routing",
-                );
+                if matches!(request.delivery, Delivery::Failed) {
+                    self.delivery_problem.get_or_insert(FAILED);
+                }
                 continue;
             }
             if self
@@ -88,23 +107,41 @@ impl Pending {
                 .get(&id)
                 .is_some_and(|next| *next > Instant::now())
             {
-                self.delivery_problem.get_or_insert(
-                    "Telegram request delivery failed. Check brg routing. The listener is retrying",
-                );
+                if finishing.is_some() {
+                    self.state_problem = true;
+                } else {
+                    self.delivery_problem.get_or_insert(RETRYING);
+                }
                 continue;
             }
-            let text = body(api, &request, self.quotes.get(&id).map(String::as_str));
-            if plugin::send("telegram", target, &text, None).is_err() {
+            request.delivery = if let Some(delivery) = finishing {
+                delivery
+            } else {
+                let text = body(api, &request, self.quotes.get(&id).map(String::as_str));
+                if plugin::send("telegram", target, &text, None).is_ok() {
+                    Delivery::Sent
+                } else if requests::delivery_timed_out(requests::now(), request.at) {
+                    Delivery::Failed
+                } else {
+                    self.retry_at
+                        .insert(id, Instant::now() + requests::DELIVERY_INTERVAL);
+                    self.delivery_problem.get_or_insert(RETRYING);
+                    continue;
+                }
+            };
+            if request.save(files).is_err() {
+                self.finishing.insert(id, request.delivery);
                 self.retry_at
                     .insert(id, Instant::now() + requests::DELIVERY_INTERVAL);
-                self.delivery_problem.get_or_insert(
-                    "Telegram request delivery failed. Check brg routing. The listener is retrying",
-                );
+                self.state_problem = true;
+                continue;
+            }
+            self.finishing.remove(&id);
+            self.quotes.remove(&id);
+            self.retry_at.remove(&id);
+            if matches!(request.delivery, Delivery::Failed) {
+                self.delivery_problem.get_or_insert(FAILED);
             } else {
-                request.delivery = Delivery::Sent;
-                request.save(files)?;
-                self.quotes.remove(&id);
-                self.retry_at.remove(&id);
                 reacted = true;
                 if let Err(failure) = writes::react(api, id, "👀") {
                     reaction_problem.get_or_insert(failure.detail);

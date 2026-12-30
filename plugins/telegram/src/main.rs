@@ -28,7 +28,11 @@ enum Action {
         once: bool,
     },
     /// Send a plain-text reply to the original request message.
-    Reply { request_id: String, text: String },
+    Reply {
+        request_id: String,
+        #[arg(allow_hyphen_values = true)]
+        text: String,
+    },
     /// Set a reaction on the original request message.
     React {
         request_id: String,
@@ -38,6 +42,7 @@ enum Action {
     Post {
         #[arg(allow_negative_numbers = true)]
         chat_id: String,
+        #[arg(allow_hyphen_values = true)]
         text: String,
     },
 }

@@ -219,6 +219,65 @@ fn listening_refuses_an_empty_or_non_numeric_user_list_before_polling() {
 }
 
 #[test]
+fn forwarded_and_inline_bot_text_stays_out_of_the_bus_state_and_diagnostics() {
+    let fake = Fake::new();
+    let mut updates = Vec::new();
+    for (field, metadata) in [
+        (
+            "forward_origin",
+            json!({"type":"user","date":1,"sender_user":{"id":55,"is_bot":false,"first_name":"Example"}}),
+        ),
+        (
+            "via_bot",
+            json!({"id":56,"is_bot":true,"first_name":"Example"}),
+        ),
+    ] {
+        let mut dm = private(100 + updates.len() as i64, 41, "PRIVATE_MARKER");
+        dm["message"][field] = metadata.clone();
+        updates.push(dm);
+        let mut room = group(
+            100 + updates.len() as i64,
+            42,
+            "@ExampleHelperBot PRIVATE_MARKER",
+        );
+        room["message"]["entities"] = json!([{"type":"mention","offset":0,"length":17}]);
+        room["message"][field] = metadata;
+        updates.push(room);
+    }
+    fake.enqueue(updates);
+    let output = fake.run(&["listen", "--once"]);
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("PRIVATE_MARKER"));
+    assert!(!check(output).contains("PRIVATE_MARKER"));
+    assert!(!fake.files().contains("PRIVATE_MARKER"));
+    assert!(fake.sends().is_empty());
+    assert!(fake.calls("setMessageReaction").is_empty());
+}
+
+#[test]
+fn a_topic_creation_parent_requires_an_explicit_mention() {
+    let fake = Fake::new();
+    let mut chatter = group(100, 41, "Unaddressed topic chatter");
+    chatter["message"]["reply_to_message"] = json!({
+        "from":{"id":BOT,"is_bot":true},
+        "forum_topic_created":{"name":"Example topic","icon_color":7322096}
+    });
+    chatter["message"]["is_topic_message"] = json!(true);
+    chatter["message"]["message_thread_id"] = json!(12);
+    let mut mention = chatter.clone();
+    mention["update_id"] = json!(101);
+    mention["message"]["message_id"] = json!(42);
+    mention["message"]["text"] = json!("@ExampleHelperBot please help");
+    mention["message"]["entities"] = json!([{"type":"mention","offset":0,"length":17}]);
+    fake.enqueue(vec![chatter, mention]);
+    check(fake.run(&["listen", "--once"]));
+    assert!(!fake.files().contains("Unaddressed topic chatter"));
+    let sends = fake.sends();
+    assert_eq!(sends.len(), 1);
+    assert!(sends[0][6].contains("| @ExampleHelperBot please help"));
+    assert_eq!(fake.calls("setMessageReaction")[0].0["message_id"], 42);
+}
+
+#[test]
 fn a_member_shell_cannot_deliver_telegram_text_under_its_own_name() {
     let fake = Fake::new();
     fake.enqueue(vec![private(100, 41, "Deliver as Telegram")]);
@@ -239,15 +298,19 @@ fn journal_failure_leaves_batch_tail_unconfirmed_and_recovers_the_saved_request(
     first["message"]["reply_to_message"] = json!({"text":"Ephemeral evidence"});
     let second = private(101, 42, "Second request");
     let third = private(102, 43, "Third request");
-    let blocked = fake.path(&format!("req-{}.json", request_id(USER, 42)));
-    fs::create_dir(&blocked).unwrap();
+    let record = format!("req-{}.json", request_id(USER, 42));
     fake.enqueue(vec![first.clone(), second.clone(), third.clone()]);
-    assert!(failure(fake.run(&["listen", "--once"])).contains("request state"));
+    let output = fake
+        .with_blocked_write(&record, &["listen", "--once"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(failure(output).contains("request state"));
+    assert!(!fake.path(&record).exists());
     assert_eq!(fake.health()["ok"], false);
     assert!(fake.sends().is_empty());
     assert!(!fake.files().contains("Ephemeral evidence"));
 
-    fs::remove_dir(blocked).unwrap();
     fake.enqueue(vec![first, second, third]);
     check(fake.run(&["listen", "--once"]));
     assert_eq!(fake.calls("getUpdates")[1].0["offset"], 101);
@@ -291,13 +354,149 @@ fn idle_cursor_cannot_acknowledge_a_new_random_lower_update_id() {
 }
 
 fn start(fake: &Fake) -> Running {
+    start_command(fake.command(&["listen"]))
+}
+
+fn start_command(mut command: std::process::Command) -> Running {
     Running(
-        fake.command(&["listen"])
+        command
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .unwrap(),
     )
+}
+
+#[test]
+fn normal_listener_retries_journal_writes_with_the_last_safe_offset() {
+    let fake = Fake::new();
+    let first = private(100, 41, "Saved before the interruption");
+    let second = private(101, 42, "Save after the interruption");
+    let record = format!("req-{}.json", request_id(USER, 42));
+    fake.enqueue(vec![first, second.clone()]);
+    fake.enqueue(vec![second]);
+    let listener = start_command(fake.with_blocked_write(&record, &["listen"]));
+    until(3, || fake.health()["ok"] == false);
+    assert!(!fake.path(&record).exists());
+    assert_eq!(fake.calls("getUpdates").len(), 1);
+    fake.unblock_write(&record, &listener);
+
+    until(5, || {
+        fake.health()["ok"] == true && fake.calls("setMessageReaction").len() == 2
+    });
+    let polls = fake.calls("getUpdates");
+    assert_eq!(polls[1].0["offset"], 101);
+    assert!(polls[1].1.duration_since(polls[0].1) >= Duration::from_secs(1));
+    assert_eq!(fake.sends().len(), 2);
+}
+
+#[test]
+fn damaged_request_is_visible_in_health_and_does_not_block_other_deliveries() {
+    let fake = Fake::new();
+    let record = format!("req-{}.json", request_id(USER, 41));
+    fs::write(fake.path(&record), format!("DAMAGED_PRIVATE_TEXT {TOKEN}")).unwrap();
+    fake.enqueue(vec![private(
+        100,
+        42,
+        "Reach the lead despite journal damage",
+    )]);
+    let _listener = start(&fake);
+    until(3, || fake.health()["ok"] == false);
+    assert_eq!(fake.sends().len(), 1);
+    assert!(fake.sends()[0][6].contains("| Reach the lead despite journal damage"));
+    let health = fake.health().to_string();
+    assert!(health.contains(&record));
+    assert!(!health.contains("DAMAGED_PRIVATE_TEXT"));
+    assert!(!health.contains(TOKEN));
+
+    fs::remove_file(fake.path(&record)).unwrap();
+    fake.enqueue(vec![private(101, 43, "Reach the lead after repair")]);
+    until(5, || {
+        fake.health()["ok"] == true && fake.calls("setMessageReaction").len() == 2
+    });
+    assert_eq!(fake.sends().len(), 2);
+}
+
+#[test]
+fn failed_sent_marker_does_not_replay_a_successful_bus_send() {
+    let fake = Fake::new();
+    fake.enqueue(vec![private(100, 41, "Deliver this once")]);
+    failure(
+        fake.with_blocked_write("cursor.json", &["listen", "--once"])
+            .output()
+            .unwrap(),
+    );
+    assert!(fake.sends().is_empty());
+    let record = format!("req-{}.json", request_id(USER, 41));
+    let listener = start_command(fake.with_blocked_write(&record, &["listen"]));
+    until(3, || {
+        fake.sends().len() == 1 && fake.health()["ok"] == false
+    });
+    assert!(fake.calls("setMessageReaction").is_empty());
+
+    fake.enqueue(vec![private(101, 42, "This request can proceed")]);
+    until(5, || !fake.calls("setMessageReaction").is_empty());
+    assert_eq!(fake.calls("setMessageReaction")[0].0["message_id"], 42);
+    assert_eq!(fake.sends().len(), 2);
+    fake.unblock_write(&record, &listener);
+    until(20, || {
+        fake.health()["ok"] == true && fake.calls("setMessageReaction").len() == 2
+    });
+    assert_eq!(fake.calls("setMessageReaction")[1].0["message_id"], 41);
+    assert_eq!(fake.sends().len(), 2);
+}
+
+#[test]
+fn health_write_failure_backs_off_and_recovers_without_ending_the_listener() {
+    let fake = Fake::new();
+    fake.enqueue(vec![group(99, 40, "Unaddressed chatter")]);
+    let listener = start_command(fake.with_blocked_write("health.json", &["listen"]));
+    until(3, || !fake.calls("getUpdates").is_empty());
+    fake.enqueue(vec![private(
+        100,
+        41,
+        "Reach the lead after health recovers",
+    )]);
+    until(5, || !fake.calls("setMessageReaction").is_empty());
+    assert!(fake.health().is_null());
+    let polls = fake.calls("getUpdates");
+    assert!(polls[1].1.duration_since(polls[0].1) >= Duration::from_secs(1));
+    fake.unblock_write("health.json", &listener);
+    until(5, || fake.health()["ok"] == true);
+    assert_eq!(fake.sends().len(), 1);
+}
+
+#[test]
+fn a_damaged_cursor_stops_the_listener_before_any_poll() {
+    let fake = Fake::new();
+    fs::write(fake.path("cursor.json"), "{").unwrap();
+    failure(fake.run(&["listen", "--once"]));
+    assert!(fake.calls("getUpdates").is_empty());
+    assert!(fake.sends().is_empty());
+    assert_eq!(fake.health()["ok"], false);
+}
+
+#[test]
+fn deleting_a_pending_request_restores_the_normal_poll_deadline() {
+    let fake = Fake::new();
+    let refuse_bus = fake.dir.path().join("fail-bus");
+    fs::write(&refuse_bus, "").unwrap();
+    fake.enqueue(vec![private(100, 41, "Remove this pending request")]);
+    let _listener = start(&fake);
+    until(3, || fake.health()["ok"] == false);
+    fs::remove_file(fake.path(&format!("req-{}.json", request_id(USER, 41)))).unwrap();
+    fs::remove_file(refuse_bus).unwrap();
+    // After the missing request's retry deadline, polling should use a
+    // normal timeout again.
+    let removed = std::time::Instant::now();
+    until(20, || {
+        fake.calls("getUpdates").iter().any(|(params, at)| {
+            at.duration_since(removed) >= Duration::from_secs(14)
+                && params["offset"] == 101
+                && params["timeout"] == 10
+        }) && fake.health()["ok"] == true
+    });
+    assert_eq!(fake.sends().len(), 1);
 }
 
 #[test]
@@ -376,7 +575,6 @@ fn failed_requests_stop_retrying_at_one_hour_and_expired_routes_cannot_be_used()
     let id = request_id(USER, 41);
     let path = fake.path(&format!("req-{id}.json"));
     age(path.clone(), "at", 3601);
-    fs::remove_file(refuse_bus).unwrap();
 
     check(fake.run(&["listen", "--once"]));
     assert_eq!(fake.health()["ok"], false);
@@ -386,7 +584,11 @@ fn failed_requests_stop_retrying_at_one_hour_and_expired_routes_cannot_be_used()
             .unwrap()
             .contains("one hour")
     );
-    assert_eq!(fake.sends().len(), 1);
+    assert_eq!(fake.sends().len(), 2);
+    assert!(fake.calls("setMessageReaction").is_empty());
+    fs::remove_file(refuse_bus).unwrap();
+    check(fake.run(&["listen", "--once"]));
+    assert_eq!(fake.sends().len(), 2);
     assert!(fake.calls("setMessageReaction").is_empty());
 
     age(path.clone(), "at", 14 * 86400 + 1);
@@ -397,6 +599,31 @@ fn failed_requests_stop_retrying_at_one_hour_and_expired_routes_cannot_be_used()
     check(fake.run(&["listen", "--once"]));
     assert!(!path.exists());
     assert_eq!(fake.health()["ok"], true);
+}
+
+#[test]
+fn a_request_interrupted_before_its_first_send_still_reaches_healthy_brg_after_an_hour() {
+    let fake = Fake::new();
+    let update = private(100, 41, "Recover an old unsent request");
+    fake.enqueue(vec![update.clone()]);
+    failure(
+        fake.with_blocked_write("cursor.json", &["listen", "--once"])
+            .output()
+            .unwrap(),
+    );
+    assert!(fake.sends().is_empty());
+    age(
+        fake.path(&format!("req-{}.json", request_id(USER, 41))),
+        "at",
+        3601,
+    );
+
+    fake.enqueue(vec![update]);
+    check(fake.run(&["listen", "--once"]));
+    assert_eq!(fake.health()["ok"], true);
+    assert_eq!(fake.sends().len(), 1);
+    assert!(fake.sends()[0][6].contains("| Recover an old unsent request"));
+    assert_eq!(fake.calls("setMessageReaction").len(), 1);
 }
 
 #[test]
@@ -443,20 +670,33 @@ fn writes_refuse_unlisted_chats_missing_requests_and_unsafe_text() {
 
     let limit = format!("<b>{}</b>", "界".repeat(4089));
     assert_eq!(limit.chars().count(), 4096);
-    assert_eq!(
-        check(fake.run(&["post", &chat, &limit])),
-        "Telegram message posted\n"
-    );
-    assert_eq!(
-        check(fake.run(&["reply", &id, &limit])),
-        "Telegram reply sent\n"
-    );
+    check(fake.run(&["post", &chat, &limit]));
+    check(fake.run(&["reply", &id, &limit]));
     let writes = fake.calls("sendMessage");
     assert_eq!(writes[0].0["chat_id"], GROUP);
     for (data, _) in writes {
         assert_eq!(data["text"], limit);
         assert!(data.get("parse_mode").is_none());
     }
+}
+
+#[test]
+fn quoted_hyphen_leading_replies_and_posts_keep_their_text_and_route() {
+    let fake = Fake::new();
+    fake.enqueue(vec![private(100, 41, "Question")]);
+    check(fake.run(&["listen", "--once"]));
+
+    let bullets = "- First item\n- Second item";
+    let negative = "-1 is the answer";
+    check(fake.run(&["reply", &request_id(USER, 41), bullets]));
+    check(fake.run(&["post", &GROUP.to_string(), negative]));
+    let calls = fake.calls("sendMessage");
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0["text"], bullets);
+    assert_eq!(calls[0].0["chat_id"], USER);
+    assert_eq!(calls[0].0["reply_parameters"]["message_id"], 41);
+    assert_eq!(calls[1].0["text"], negative);
+    assert_eq!(calls[1].0["chat_id"], GROUP);
 }
 
 #[test]

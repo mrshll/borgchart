@@ -101,7 +101,7 @@ pub fn run(api: &Api, once: bool) -> Result<(), Failure> {
     };
     let result = listener.run(once);
     if let Err(failure) = &result {
-        listener.health(Some(failure.detail))?;
+        let _ = listener.health(Some(failure.detail), None);
     }
     result
 }
@@ -114,7 +114,7 @@ impl Listener<'_> {
                 Ok(bot) => break bot,
                 Err(failure) if once => return Err(failure),
                 Err(failure) => {
-                    self.health(Some(failure.detail))?;
+                    let _ = self.health(Some(failure.detail), None);
                     thread::sleep(backoff.delay(&failure));
                 }
             }
@@ -132,9 +132,12 @@ impl Listener<'_> {
         }
 
         backoff = Backoff::default();
+        let mut delivery_backoff = Backoff::default();
+        let mut health_backoff = Backoff::default();
         let mut poll_at = Instant::now();
         let mut deliver_at = poll_at + requests::DELIVERY_INTERVAL;
         let mut poll_problem = None;
+        let mut delivery_problem = None;
         let mut first_poll = true;
         loop {
             let mut deliver = first_poll || Instant::now() >= deliver_at;
@@ -149,10 +152,16 @@ impl Listener<'_> {
                         .saturating_sub(HTTP_GRACE)
                         .min(10)
                 };
-                match self.poll(offset, timeout) {
-                    Ok(updates) => {
-                        let short_empty_poll = timeout == 0 && updates.is_empty();
-                        deliver |= self.journal(&bot, &mut cursor, offset, updates)?;
+                let polled = self.poll(offset, timeout);
+                if once && polled.is_err() {
+                    self.deliver(&bot, true)?;
+                }
+                match polled.and_then(|updates| {
+                    let short_empty_poll = timeout == 0 && updates.is_empty();
+                    deliver |= self.journal(&bot, &mut cursor, offset, updates)?;
+                    Ok(short_empty_poll)
+                }) {
+                    Ok(short_empty_poll) => {
                         backoff = Backoff::default();
                         poll_problem = None;
                         poll_at = Instant::now();
@@ -160,31 +169,35 @@ impl Listener<'_> {
                             poll_at += Duration::from_secs(1);
                         }
                     }
-                    Err(failure) if once => {
-                        self.pending.deliver(
-                            self.api,
-                            &self.state,
-                            &self.root,
-                            bot.id,
-                            &self.target,
-                        )?;
-                        return Err(failure);
-                    }
+                    Err(failure) if once => return Err(failure),
                     Err(failure) => {
                         poll_at = Instant::now() + backoff.delay(&failure);
                         poll_problem = Some(failure.detail);
                     }
                 }
             }
-            if deliver || Instant::now() >= deliver_at || once {
-                self.pending
-                    .deliver(self.api, &self.state, &self.root, bot.id, &self.target)?;
-                deliver_at = Instant::now() + requests::DELIVERY_INTERVAL;
-                if let Some(retry_at) = self.pending.next_retry() {
-                    deliver_at = deliver_at.min(retry_at);
+            if once || Instant::now() >= deliver_at || (deliver && delivery_problem.is_none()) {
+                match self.deliver(&bot, once) {
+                    Ok(()) => {
+                        delivery_problem = None;
+                        delivery_backoff = Backoff::default();
+                        deliver_at = Instant::now() + requests::DELIVERY_INTERVAL;
+                        if let Some(retry_at) = self.pending.next_retry() {
+                            deliver_at = deliver_at.min(retry_at);
+                        }
+                    }
+                    Err(failure) if once => return Err(failure),
+                    Err(failure) => {
+                        delivery_problem = Some(failure.detail);
+                        deliver_at = Instant::now() + delivery_backoff.delay(&failure);
+                    }
                 }
             }
-            self.health(poll_problem)?;
+            match self.health(poll_problem, delivery_problem) {
+                Ok(()) => health_backoff = Backoff::default(),
+                Err(failure) if once => return Err(failure),
+                Err(failure) => thread::sleep(health_backoff.delay(&failure)),
+            }
             if once {
                 return Ok(());
             }
@@ -195,6 +208,20 @@ impl Listener<'_> {
                     .saturating_duration_since(Instant::now()),
             );
         }
+    }
+
+    fn deliver(&mut self, bot: &Bot, once: bool) -> Result<(), Failure> {
+        self.pending
+            .deliver(self.api, &self.state, &self.root, bot.id, &self.target)?;
+        if once && self.pending.damaged.is_some() {
+            return Err(Failure::new(
+                "cannot read a Telegram request. Inspect the journal file named in plugin health",
+            ));
+        }
+        if once && self.pending.state_problem {
+            return Err(Failure::new(STATE_ERROR));
+        }
+        Ok(())
     }
 
     fn poll(&self, offset: Option<u64>, timeout: u64) -> Result<Vec<(u64, Value)>, Failure> {
@@ -254,20 +281,36 @@ impl Listener<'_> {
         Ok(added)
     }
 
-    fn health(&self, poll_problem: Option<&str>) -> Result<(), Failure> {
+    fn health(
+        &self,
+        poll_problem: Option<&str>,
+        delivery_problem: Option<&str>,
+    ) -> Result<(), Failure> {
         let mut problems = Vec::new();
         let reaction = self
             .pending
             .reaction_problem
             .map(|problem| format!("automatic 👀 reaction failed. {problem}"));
-        if let Some(problem) = poll_problem {
-            problems.push(problem);
-        }
-        if let Some(problem) = self.pending.delivery_problem {
-            problems.push(problem);
-        }
-        if let Some(problem) = reaction.as_deref() {
-            problems.push(problem);
+        let damaged = self.pending.damaged.map(|id| {
+            format!(
+                "cannot read Telegram journal file {}. Check permissions or restore it",
+                id.filename()
+            )
+        });
+        for problem in [
+            poll_problem,
+            delivery_problem,
+            self.pending.state_problem.then_some(STATE_ERROR),
+            damaged.as_deref(),
+            self.pending.delivery_problem,
+            reaction.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if !problems.contains(&problem) {
+                problems.push(problem);
+            }
         }
         let ok = problems.is_empty();
         let detail = if ok {

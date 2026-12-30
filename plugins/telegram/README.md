@@ -13,6 +13,8 @@ installer's binary directory on `PATH`.
    root tree. See [registered plugin secrets](../../docs/format.md#registered-plugin-secrets).
 2. Ask each requester to open the bot's private chat and send a short test
    message. Use numeric Telegram user IDs in `TELEGRAM_MENTION_USERS`.
+   Queued setup messages from listed users, including `/start` and the
+   test message, reach the configured lead when the listener starts.
    Before starting the listener, you can read the IDs from your own bot's
    `getUpdates` response. The first column below is the user ID and the
    second is the chat ID. Run it privately with the token already injected
@@ -66,8 +68,10 @@ Set those variables if you run it directly from the owner shell.
 
 In a private chat, a listed person can send a new text message directly to
 the bot. In a group, the new text must contain a Telegram mention entity
-for the bot or reply to a message sent by the bot. The listener skips
-edits, messages sent as a chat, bot senders, and unrelated chatter.
+for the bot or reply to a message sent by the bot. A message with a topic
+creation service message as its reply parent needs an explicit bot mention.
+The listener skips edits, forwards, messages sent via inline bots,
+messages sent as a chat, bot senders, and unrelated chatter.
 Skipped message text stays out of the journal, diagnostics and message bus.
 
 Use the request ID in the message from `external:telegram` when you
@@ -84,7 +88,10 @@ Quote the text as one shell argument. Replies and posts accept up to
 4,096 characters of plain text. Use `brg-telegram --help` for the command list.
 
 The delivered message keeps the person's ask separate from the quoted
-Telegram message. The quote is bounded and line-framed as evidence.
+Telegram message. The ask is clipped at 4,000 characters and fits within
+5,000 bytes after framing, so multibyte characters can reach the byte
+limit sooner. Ask the requester to resend long asks in shorter messages.
+The quote is bounded and line-framed as evidence.
 The listener holds quotes only in memory until delivery, so a pending
 request recovered after a restart may arrive without its quote. **Once
 delivered, quoted text remains in brg's bus history.**
@@ -94,13 +101,32 @@ delivered, quoted text remains in brg's bus history.**
 The listener records each accepted request before polling with a higher
 offset. After a restart it resumes pending deliveries and deduplicates
 messages it already journaled. It retries failed deliveries every 15
-seconds, gives up after an hour and retains requests for 14 days. After
-brg accepts a delivery, the listener attempts the 👀 reaction once.
+seconds. A pending request still gets a delivery attempt after a long
+interruption. If a send fails when the request is at least an hour old,
+the listener marks it failed and stops retrying it. Failed records keep
+plugin health degraded until they expire or are removed. Request records
+expire 14 days after first being journaled, and their IDs stop working
+for replies and reactions.
+
+After brg accepts a delivery and the listener saves that outcome, it
+attempts the 👀 reaction once. Delivery runs serially with polling, so
+a slow brg send delays the next poll.
 A crash during delivery can leave a duplicate copy in the bus. Both
 copies carry the same request ID.
 
 Check the plugin in `brg status` for polling, delivery and automatic
-reaction failures. A 401 calls for checking or rotating the bot token.
+reaction failures. For a failed request, fix brg routing and ask the
+requester to send a new message. To clear the old failure early, move
+only that request's `req-<request_id>.json` file out of the private
+plugin state directory. Keep pending and sent records for retries and
+deduplication. For an unreadable request file, check the file named in
+health and restore it from a known-good copy if possible. If it is
+unrecoverable, move it aside and check whether Telegram still delivers
+the update before asking the requester to resend. An
+unreadable or invalid cursor stops polling. Inspect it before restarting
+and keep it with the same bot's request journal.
+
+A 401 calls for checking or rotating the bot token.
 A different bot account needs its own plugin state directory.
 A 409 calls for stopping the other poller or removing its webhook.
 Polling retries back off from one to 60 seconds and wait longer if

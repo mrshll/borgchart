@@ -64,7 +64,7 @@ impl fmt::Display for Id {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Delivery {
     Pending,
@@ -178,19 +178,22 @@ pub fn accept(
     let user = integer_id(&from["id"])?;
     let id = message_id(&message["message_id"])?;
     let chat = integer_id(&message["chat"]["id"])?;
-    let text = message["text"].as_str().filter(|s| !s.trim().is_empty())?;
     if !message["sender_chat"].is_null()
         || !message["edit_date"].is_null()
         || !update["edited_message"].is_null()
+        || !message["forward_origin"].is_null()
+        || !message["via_bot"].is_null()
         || from["is_bot"] != false
         || user == bot.id
         || !users.contains(&user)
     {
         return None;
     }
+    let text = message["text"].as_str().filter(|s| !s.trim().is_empty())?;
     let previous = &message["reply_to_message"];
     let replies_to_bot = integer_id(&previous["from"]["id"]) == Some(bot.id)
         && previous["from"]["is_bot"] == true
+        && previous["forum_topic_created"].is_null()
         && previous["sender_chat"].is_null();
     let mentions_bot = || {
         message["entities"]

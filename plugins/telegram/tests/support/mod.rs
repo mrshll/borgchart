@@ -94,7 +94,30 @@ impl Fake {
     }
     pub fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_brg-telegram"));
-        command.env_clear().args(args).envs([
+        self.configure(command.args(args));
+        command
+    }
+    // Block the atomic write's scratch file while leaving the record itself
+    // readable or absent. exec preserves the PID used in the scratch filename.
+    pub fn with_blocked_write(&self, name: &str, args: &[&str]) -> Command {
+        let mut command = Command::new("/bin/sh");
+        command
+            .args([
+                "-c",
+                r#"mkdir "$BORGCHART_STATE_DIR/.$1.$$.tmp" || exit 125; shift; exec "$@""#,
+                "block-write",
+                name,
+                env!("CARGO_BIN_EXE_brg-telegram"),
+            ])
+            .args(args);
+        self.configure(&mut command);
+        command
+    }
+    pub fn unblock_write(&self, name: &str, listener: &Running) {
+        fs::remove_dir(self.path(&format!(".{name}.{}.tmp", listener.0.id()))).unwrap();
+    }
+    fn configure(&self, command: &mut Command) {
+        command.env_clear().envs([
             ("TELEGRAM_BOT_TOKEN", TOKEN.to_owned()),
             ("TELEGRAM_MENTION_USERS", USER.to_string()),
             ("TELEGRAM_POST_CHATS", format!("{GROUP}, {USER}")),
@@ -107,7 +130,6 @@ impl Fake {
             ("BORGCHART_DELIVER_TO", "example/lead".into()),
             ("TELEGRAM_TEST_ROOT", self.dir.path().display().to_string()),
         ]);
-        command
     }
     pub fn run(&self, args: &[&str]) -> Output {
         self.command(args).output().unwrap()
