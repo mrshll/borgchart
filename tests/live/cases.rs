@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use borgchart::rules::State;
 
+use super::common::BRG_SEND_LIMIT;
 use super::rules::{CHECK_STATUS_TRUST_DETAIL, Outcome, Who};
 use super::world::{self, World, limited, limited_with_stdin};
 
@@ -972,7 +973,7 @@ pub fn typed_send(w: &World) -> Outcome {
                 "live",
                 "--json",
             ],
-            w.limits.brg,
+            BRG_SEND_LIMIT,
         )?;
         let result: Value = serde_json::from_str(&out).unwrap_or(Value::Null);
         if !ok || result["delivery"] != "typed" {
@@ -1102,7 +1103,7 @@ pub fn background_wait(w: &World) -> Outcome {
         "live",
         "--json",
     ]);
-    let published = match limited_with_stdin(&mut cmd, w.limits.brg, Some(body.as_bytes())) {
+    let published = match limited_with_stdin(&mut cmd, BRG_SEND_LIMIT, Some(body.as_bytes())) {
         Ok(o) => serde_json::from_slice::<Value>(&o.stdout).unwrap_or(Value::Null),
         Err(e) => return Outcome::Fail(format!("send {e}")),
     };

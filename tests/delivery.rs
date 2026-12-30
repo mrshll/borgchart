@@ -129,8 +129,12 @@ fn value(out: Output) -> Value {
     serde_json::from_slice(&out.stdout).unwrap()
 }
 
-fn finish(mut child: Child) -> Output {
-    let deadline = Instant::now() + Duration::from_secs(12);
+fn finish(child: Child) -> Output {
+    finish_within(child, Duration::from_secs(12))
+}
+
+fn finish_within(mut child: Child, limit: Duration) -> Output {
+    let deadline = Instant::now() + limit;
     while child.try_wait().unwrap().is_none() {
         if Instant::now() >= deadline {
             child.kill().unwrap();
@@ -227,7 +231,12 @@ fn concurrent_publishers_in_two_teams_share_contiguous_ids() {
     }
     let mut ids: Vec<_> = processes
         .into_iter()
-        .map(|process| value(finish(process))["id"].as_str().unwrap().to_string())
+        .map(|process| {
+            value(finish_within(process, common::BRG_SEND_LIMIT))["id"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        })
         .collect();
     ids.sort();
     assert_eq!(ids, ["m1", "m2", "m3", "m4", "m5", "m6"]);
@@ -639,7 +648,7 @@ fn stopping_a_child_team_waits_for_a_publication_already_authorized_in_the_tree(
         "stop must wait for the authorized publication"
     );
     fs::write(&gate, b"").unwrap();
-    let sent = value(finish(publishing));
+    let sent = value(finish_within(publishing, common::BRG_SEND_LIMIT));
     let stopped = finish(stopping);
     assert!(stopped.status.success(), "{}", both(&stopped));
     assert_eq!(tree.inbox(false)["records"][0]["id"], sent["id"]);
