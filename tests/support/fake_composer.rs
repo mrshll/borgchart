@@ -9,7 +9,10 @@
 //!
 //! `$FAKE_COMPOSER_DIR/control` holds `key=value` lines, re-read while it
 //! runs: `mode=idle|working|dialog|capture`, `enter=submit|ignore`,
-//! `on_paste=none|dialog|append:<text>` (a person typing during the paste),
+//! `on_paste=none|dialog|append:<text>|hidden|delay:<seconds>`
+//! (`append:<text>` simulates a person typing during the paste,
+//! `hidden` records the paste without showing it, and `delay:<seconds>`
+//! waits that many seconds before showing it),
 //! `after_enter=garbage` (an unreadable screen after Enter).
 //! `fold=on` folds Claude pastes over 3 lines or 800 characters.
 //! `footer=<text>` sets the Claude status line.
