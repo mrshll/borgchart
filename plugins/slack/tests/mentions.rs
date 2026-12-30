@@ -658,21 +658,30 @@ fn reaction_failure_reports_health_without_retrying_the_committed_request() {
 fn slow_startup_delivery_does_not_delay_the_first_socket_ack() {
     let h = Harness::new();
     record(&h, &mention(0), 1, "pending");
-    fs::write(h.dir.path().join("delay"), "").unwrap();
+    let hold_send = h.dir.path().join("hold-send");
+    fs::write(&hold_send, "").unwrap();
     h.slack.lock().unwrap().connections = vec![vec![mention(1)]];
     let start = Instant::now();
     let mut listener = Listener(h.command(&["mentions", "--once"]).spawn().unwrap());
-    // Observe the ack independently of the bus's 30-second deadline, then
-    // release subsequent sends so only the first stalled send must time out.
+    // Hold the send until the socket ack arrives, or release it at the
+    // deadline so the listener and its child can still exit on failure.
     let deadline = start + Duration::from_secs(10);
-    while h.slack.lock().unwrap().acks.is_empty() && Instant::now() < deadline {
+    while (h.slack.lock().unwrap().acks.is_empty() || h.sends().is_empty())
+        && Instant::now() < deadline
+    {
         std::thread::sleep(Duration::from_millis(5));
     }
-    fs::remove_file(h.dir.path().join("delay")).unwrap();
+    let send_started = !h.sends().is_empty();
+    let released = Instant::now();
+    fs::remove_file(hold_send).unwrap();
     assert!(listener.0.wait().unwrap().success());
+    assert!(send_started, "startup send did not begin");
     let slack = h.slack.lock().unwrap();
     assert_eq!(slack.acks.len(), 1);
-    assert!(slack.acks[0].1.duration_since(start) < Duration::from_secs(10));
+    assert!(
+        slack.acks[0].1 < deadline.min(released),
+        "first socket ack did not arrive on time while the send was held"
+    );
 }
 
 #[test]

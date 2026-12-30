@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use super::cases::{Spec, Team};
+use super::common::BRG_SEND_LIMIT;
 use super::rules::{Outcome, Who};
 use super::world::{self, World, limited_with_stdin};
 
@@ -60,7 +61,7 @@ fn wait_for(
     }
 }
 
-fn send(w: &World, t: &Team<'_>, body: &str, delivery: &str) -> Result<Value, Outcome> {
+fn send(t: &Team<'_>, body: &str, delivery: &str) -> Result<Value, Outcome> {
     let mut cmd = t.brg_command();
     cmd.args([
         "msg",
@@ -71,8 +72,8 @@ fn send(w: &World, t: &Team<'_>, body: &str, delivery: &str) -> Result<Value, Ou
         "live",
         "--json",
     ]);
-    let out =
-        limited_with_stdin(&mut cmd, w.limits.brg, Some(body.as_bytes())).map_err(Outcome::Fail)?;
+    let out = limited_with_stdin(&mut cmd, BRG_SEND_LIMIT, Some(body.as_bytes()))
+        .map_err(Outcome::Fail)?;
     let result: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
     if !out.status.success() || result["delivery"] != delivery {
         return Err(Outcome::Fail(format!(
@@ -192,7 +193,7 @@ fn posture(w: &World, locked: bool) -> Result<(), Outcome> {
             );
             return Err(outcome);
         }
-        send(w, &t, &format!("nonce {early}"), "queued")?;
+        send(&t, &format!("nonce {early}"), "queued")?;
         let (ok, text) = up.join().unwrap().map_err(Outcome::Fail)?;
         if !ok {
             return Err(Outcome::Fail(text));
@@ -202,14 +203,14 @@ fn posture(w: &World, locked: bool) -> Result<(), Outcome> {
     reply(w, &t, &early)?;
     wait_for(w, &t, None, "idle before nonce", || t.state().0 == "idle")?;
     let idle = world::nonce();
-    send(w, &t, &format!("nonce {idle}"), "queued")?;
+    send(&t, &format!("nonce {idle}"), "queued")?;
     reply(w, &t, &idle)?;
 
     let hold = world::nonce();
-    send(w, &t, &format!("HOLD nonce {hold}"), "queued")?;
+    send(&t, &format!("HOLD nonce {hold}"), "queued")?;
     wait_for(w, &t, None, "a running turn", || t.state().0 == "working")?;
     let middle = world::nonce();
-    send(w, &t, &format!("nonce {middle}"), "queued")?;
+    send(&t, &format!("nonce {middle}"), "queued")?;
     reply(w, &t, &middle)?;
     // The earlier turn's response must precede the queued turn's response.
     let text = screen(w, &t, &t.member());
@@ -235,7 +236,7 @@ fn posture(w: &World, locked: bool) -> Result<(), Outcome> {
         "x".repeat(padding - padding / 2),
         markers[2]
     );
-    send(w, &t, &body, "queued")?;
+    send(&t, &body, "queued")?;
     for nonce in &large {
         reply(w, &t, nonce)?;
     }
@@ -243,7 +244,7 @@ fn posture(w: &World, locked: bool) -> Result<(), Outcome> {
     if locked {
         let parent = plugin_parent(w, &t)?;
         let timestamp = format!("1700000000.{:06}", std::process::id() % 1_000_000);
-        send(w, &t, &format!("promote {timestamp}"), "queued")?;
+        send(&t, &format!("promote {timestamp}"), "queued")?;
         let want = format!("PROMOTED-{timestamp}");
         wait_for(
             w,
@@ -277,7 +278,7 @@ fn posture(w: &World, locked: bool) -> Result<(), Outcome> {
     }
     let stopped = world::nonce();
     if !locked {
-        send(w, &t, &format!("nonce {stopped}"), "stored")?;
+        send(&t, &format!("nonce {stopped}"), "stored")?;
     }
     let (ok, text) = t
         .brg(&["up", &t.instance(), "--resume"], w.limits.up)
@@ -289,7 +290,7 @@ fn posture(w: &World, locked: bool) -> Result<(), Outcome> {
         reply(w, &t, &stopped)?;
     }
     let resumed = world::nonce();
-    send(w, &t, &format!("nonce {resumed}"), "queued")?;
+    send(&t, &format!("nonce {resumed}"), "queued")?;
     reply(w, &t, &resumed)?;
     if std::fs::read_to_string(state.member_session(&t.member()))
         .ok()

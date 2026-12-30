@@ -26,6 +26,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
+/// Give `brg msg send` time to report its own paste or queue timeout.
+pub const BRG_SEND_LIMIT: Duration = Duration::from_secs(60);
+
 /// Remove every inherited variable that could point at the caller's team or
 /// tmux server. Variables the test sets afterwards still apply.
 pub fn scrub(cmd: &mut Command) -> &mut Command {

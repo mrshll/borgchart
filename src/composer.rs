@@ -223,24 +223,29 @@ impl View {
     /// Verify a submitted message, including hard newlines and soft wrapping.
     /// The caller separately checks pane identity, dialogs and turn state.
     pub fn holds_submission(&self, text: &str) -> bool {
+        self.submission_mismatch(text).is_none()
+    }
+
+    /// A content-free explanation when the exact composer check fails.
+    pub(crate) fn submission_mismatch(&self, text: &str) -> Option<&'static str> {
         if self.lines.is_empty() {
-            return false;
+            return Some("input box is unreadable");
         }
-        let (Some(width), Some(cursor)) = (self.text_width, self.cursor) else {
-            return false;
+        let Some(width) = self.text_width else {
+            return Some("pane width is unavailable");
         };
         let last = self.lines.len() - 1;
-        if cursor != (last, self.lines[last].chars().count()) {
-            return false;
+        if self.cursor != Some((last, self.lines[last].chars().count())) {
+            return Some("cursor is not at the end of the text");
         }
         let mut rest = text;
         for (i, line) in self.lines.iter().enumerate() {
             let Some(tail) = rest.strip_prefix(line) else {
-                return false;
+                return Some("text differs");
             };
             rest = tail;
             if i == last {
-                return rest.is_empty();
+                return (!rest.is_empty()).then_some("text is incomplete");
             }
             if let Some(tail) = rest.strip_prefix('\n') {
                 rest = tail;
@@ -259,10 +264,10 @@ impl View {
             }
             // A word longer than the pane wraps without an inserted space.
             if line.chars().count() != width {
-                return false;
+                return Some("wrapping does not match");
             }
         }
-        false
+        Some("input box is unreadable")
     }
 
     /// Conservative ASCII-width estimate within Claude's paste limits.

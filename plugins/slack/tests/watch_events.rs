@@ -54,11 +54,14 @@ impl Drop for Listener {
         self.0.wait().unwrap();
     }
 }
-fn wait_until(mut condition: impl FnMut() -> bool) {
+fn wait_until(condition: impl FnMut() -> bool) {
+    wait_at_most(Duration::from_secs(40), condition);
+}
+fn wait_at_most(limit: Duration, mut condition: impl FnMut() -> bool) {
     let start = Instant::now();
     while !condition() {
         assert!(
-            start.elapsed() < Duration::from_secs(40),
+            start.elapsed() < limit,
             "watch did not reach the expected state"
         );
         std::thread::sleep(Duration::from_millis(5));
@@ -447,7 +450,7 @@ fn slow_timed_out_delivery_keeps_pending_and_cannot_delay_socket_acks() {
     let s = h.slack.lock().unwrap();
     assert!(s.acks[0].1.duration_since(available) < Duration::from_secs(2));
     drop(s);
-    wait_until(|| {
+    wait_at_most(Duration::from_secs(70), || {
         h.state("cursor.json")["pending"]
             .as_array()
             .unwrap()

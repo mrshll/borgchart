@@ -22,7 +22,7 @@ pub struct Limits {
     pub run: Duration,
     /// One `--version`.
     pub version: Duration,
-    /// One `brg` call other than `up`.
+    /// One `brg` call other than `up` or `msg send`.
     pub brg: Duration,
     pub up: Duration,
     /// For a member to reach idle (or a screen) after `up`.

@@ -471,7 +471,11 @@ fn send_outcome(code: i32, delayed: bool) {
         f.tick();
     }
     if delayed {
-        assert!(before.elapsed() < Duration::from_secs(35));
+        let elapsed = before.elapsed();
+        assert!(
+            (Duration::from_secs(60)..Duration::from_secs(70)).contains(&elapsed),
+            "stalled send returned after {elapsed:?}"
+        );
         fs::remove_file(f.path("state/delay")).unwrap();
     }
     let kept = code != 0 || delayed;
@@ -479,7 +483,7 @@ fn send_outcome(code: i32, delayed: bool) {
     assert_eq!(health["pending_sends"], usize::from(kept));
     assert_eq!(health["ok"], !kept);
     if delayed {
-        assert!(health["detail"].as_str().unwrap().contains("30 s; retry"));
+        assert!(health["detail"].as_str().unwrap().contains("60 s; retry"));
     } else if kept {
         assert!(
             health["detail"]

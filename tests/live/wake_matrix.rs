@@ -1094,7 +1094,7 @@ impl Run {
                 "--json",
             ]);
         self.private.brg_env(&mut cmd, &self.socket);
-        let out = super::world::limited(&mut cmd, Duration::from_secs(20)).unwrap();
+        let out = super::world::limited(&mut cmd, common::BRG_SEND_LIMIT).unwrap();
         assert!(out.status.success(), "send failed: {out:?}");
         serde_json::from_slice(&out.stdout).unwrap()
     }

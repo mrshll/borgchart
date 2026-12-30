@@ -40,12 +40,12 @@ pub fn send(plugin: &str, target: &str, text: &str, from: Option<&str>) -> Resul
     }
     command.args([target, text]);
     let limits = bounded_process::Limits {
-        deadline: Instant::now() + Duration::from_secs(30),
+        deadline: Instant::now() + Duration::from_secs(60),
         stdout_bytes: 65536,
         stderr_bytes: 65536,
     };
     let output = bounded_process::run(&mut command, None, limits).map_err(|error| match error {
-        bounded_process::Error::Deadline => "brg did not answer within 30 s; retry".into(),
+        bounded_process::Error::Deadline => "brg did not answer within 60 s; retry".into(),
         bounded_process::Error::Spawn(
             io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied,
         ) => {
