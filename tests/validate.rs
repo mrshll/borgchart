@@ -61,6 +61,27 @@ fn slack_readme_example_does_not_fail_validation() {
 }
 
 #[test]
+fn telegram_readme_example_validates_with_its_action_grants() {
+    let example = include_str!("../plugins/telegram/README.md")
+        .split_once("```yaml\n")
+        .unwrap()
+        .1
+        .split_once("```")
+        .unwrap()
+        .0;
+    let f = Fixture::new();
+    f.write(
+        "template.yaml",
+        &format!(
+            "{example}\nroles:\n  lead:\n    prompt: lead.md\n    restricted_access: true\n    plugins: {{telegram: [reply, react, post]}}\n"
+        ),
+    );
+    let (report, validated) = f.run();
+    assert!(validated.is_some(), "{}", errors(&report));
+    assert!(!report.has_errors(), "{}", errors(&report));
+}
+
+#[test]
 fn restricted_access_refuses_interactive_members_while_default_and_false_allow_them() {
     let f = Fixture::new();
     for (access, restricted) in [
